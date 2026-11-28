@@ -1,0 +1,15 @@
+{
+  "name": "cbeams",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Node-only agent management dependencies; browser game remains dependency-free.",
+  "engines": { "node": "^20.19.0 || >=22.12.0" },
+  "scripts": {
+    "lint": "node tools/lint-hot-paths.cjs",
+    "test:lint": "node --test tests/hot-path-lint.test.cjs tests/engine-modules.test.cjs",
+    "test:core": "node --test tests/combat-model.test.cjs tests/system-model.test.cjs tests/captains.test.cjs tests/captain-reflexes.test.cjs tests/captain-planning.test.cjs tests/fleet-contact-bubbles.test.cjs tests/fleet-snapshot.test.cjs tests/play-interface.test.cjs tests/play-state-evidence.test.cjs tests/pattern-tools.test.cjs tests/replay-live.test.cjs tests/json-snapshot.test.cjs tests/json-hash.test.cjs tests/hot-path-lint.test.cjs tests/engine-modules.test.cjs",
+    "test": "node --test tests/*.test.cjs",
+    "verify": "npm run lint && npm run test:core"
+  },
+  "dependencies": { "@github/copilot-sdk": "1.0.22", "acorn": "8.15.0" }
+}

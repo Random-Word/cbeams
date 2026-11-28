@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sensor lab: bearings to a posterior</title>
+<style>
+:root{color-scheme:dark;--bg:#091116;--panel:#0e1a21;--ink:#d6e5e8;--muted:#94adb4;--accent:#80dcce;--line:#29434d;--warn:#ffcf70;--bad:#ff8d8d;--A:#7fb7ff;--B:#ffb86b;--C:#d4a2ff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,sans-serif}
+header{padding:14px 20px 4px;max-width:1500px;margin:auto}
+h1{font-size:1.2rem;margin:0 0 4px;color:#eef9fa}
+h2{font-size:.78rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0 0 8px;font-weight:600}
+a{color:var(--accent)}
+p{margin:4px 0}
+.muted{color:var(--muted)}
+.frow{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 10px;margin:4px 0}
+.frow select,.frow input{max-width:15em}
+[hidden]{display:none!important}
+.dev{border-left:3px solid #ff8d8d}.ana{border-left:3px solid #7fb7ff}
+.panel .slider{grid-template-columns:minmax(8em,1.2fr) 2fr 3.5em}
+body[aria-busy=true]{cursor:progress}
+.layout{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(320px,1fr);gap:16px;padding:8px 20px 40px;max-width:1500px;margin:auto}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:12px;margin-bottom:12px}
+canvas{display:block;width:100%;height:auto;background:#060c10;border:1px solid var(--line)}
+#plot{aspect-ratio:4/3}
+label{display:inline-flex;align-items:center;gap:6px}
+input[type=number]{width:5.2em;background:#08131a;color:var(--ink);border:1px solid var(--line);border-radius:3px;padding:3px 5px;font:inherit}
+input[type=range]{width:100%;accent-color:var(--accent)}
+select,button{background:#14303a;color:var(--ink);border:1px solid #3a5f6b;border-radius:3px;padding:4px 10px;font:inherit}
+button{cursor:pointer}button:hover:not(:disabled){background:#1b414d}
+:disabled{opacity:.45;cursor:not-allowed}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:6px 0}
+.slider{display:grid;grid-template-columns:7.5em 1fr 3.5em;gap:8px;align-items:center;margin:6px 0}
+.slider output{text-align:right;font-variant-numeric:tabular-nums}
+.sw{display:inline-block;width:11px;height:11px;border-radius:50%}
+.sensor{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:4px 0;border-top:1px solid var(--line)}
+.sensor:first-of-type{border-top:0}
+.notice{border-left:3px solid var(--line);padding:4px 10px;margin:6px 0;background:#0a141a}
+.notice.warn{border-color:var(--warn);color:var(--warn)}
+.notice.bad{border-color:var(--bad);color:var(--bad)}
+.notice.busy{border-color:var(--accent);color:var(--accent)}
+#fatal{display:none;border:1px solid var(--bad);color:var(--bad);padding:8px 12px;margin:8px 20px;max-width:1460px;white-space:pre-wrap}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:13px}
+th,td{text-align:left;padding:3px 6px 3px 0;border-top:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:500}
+.legendrow{display:flex;align-items:center;gap:10px;margin-top:6px}
+#legend{width:260px;height:14px;border:1px solid var(--line)}
+#legendTicks{display:flex;justify-content:space-between;width:260px;color:var(--muted);font-size:11px}
+details{margin:6px 0}summary{cursor:pointer;color:var(--muted)}
+ol,ul{margin:4px 0;padding-left:20px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Sensor lab: what do noisy, delayed bearings allow?</h1>
+  <p class="muted">Three fixed sensors report bearings only. Every bearing refers to an earlier emission epoch than its reception, and arrives later still. The map shows candidate-state mass under a stated model, not a track. See <a href="spec.html">spec.html</a> for the model.</p>
+  <div class="row"><label for="mode">Lab version</label>
+    <select id="mode"><option value="extended">Extended: apertures, active sensing, deception</option><option value="baseline">Baseline: bearings only</option></select>
+    <span id="modeNote" class="muted"></span></div>
+  <details>
+    <summary>How to use</summary>
+    <ol>
+      <li>Start with sensor A only (untick B and C), then add B and C and watch the mass narrow.</li>
+      <li>Drag K (what has been delivered) to replay history. Hold K fixed and drag T to see smoothing (T &lt; K) or prediction (T &gt; K).</li>
+      <li>Drag sensors on the plot, or type exact coordinates. This regenerates the noisy measurements: a new experiment, not just a different evidence subset.</li>
+      <li>Optionally add a reversible range hypothesis on a reference sensor. It is your assumption, not data.</li>
+    </ol>
+    <p class="muted">The lab does not infer what the source is or what it does. It only weighs a fixed bank of straight-line candidates against the bearings.</p>
+  </details>
+</header>
+<div id="fatal" role="alert"></div>
+<div class="layout">
+  <main>
+    <div class="panel">
+      <canvas id="plot" width="960" height="720" role="img" aria-label="Plot of sensors and candidate-state mass. Sensors can be dragged; exact coordinates are in the sensor controls."></canvas>
+      <div class="legendrow">
+        <div><canvas id="legend" width="260" height="14" aria-hidden="true"></canvas>
+          <div id="legendTicks" aria-hidden="true"><span>1e-4</span><span>1e-3</span><span>1e-2</span><span>1e-1</span><span>1</span></div></div>
+        <span class="muted">mass per 5&times;5-unit cell (log scale, fixed; empty below 1e-4)</span>
+      </div>
+      <div id="status" aria-live="polite"></div>
+    </div>
+    <div class="panel">
+      <h2>Delivery timeline</h2>
+      <canvas id="timeline" width="960" height="130" aria-label="Delivery times of observations per sensor with K and T markers"></canvas>
+      <p class="muted" id="baseNote">Ticks mark delivery t<sub>k</sub> of each observation; filled = delivered by K.</p>
+      <p class="muted" id="timelineNote">Extended: filled = delivered detection, hollow ring = delivered empty exposure, faint = not yet delivered.</p>
+    </div>
+  </main>
+  <aside>
+    <div class="panel">
+      <h2>Time</h2>
+      <div class="slider"><label for="K">Knowledge cutoff K</label><input id="K" type="range" min="0" max="142" step="1" value="64"><output id="Kout" for="K"></output></div>
+      <div class="slider"><label for="T">View epoch T</label><input id="T" type="range" min="0" max="142" step="1" value="64"><output id="Tout" for="T"></output></div>
+      <div class="row">
+        <label><input id="linked" type="checkbox" checked> Link T to K</label>
+        <button id="play" type="button" aria-pressed="false">Play</button>
+      </div>
+      <p class="muted">K admits only delivered evidence. Scrubbing T alone reuses the same posterior and only moves the displayed candidates forward or back along their lines.</p>
+    </div>
+    <div class="panel">
+      <h2>Sensors <span class="muted" style="text-transform:none;letter-spacing:0">(moving one regenerates measurements and rebuilds the cache: a new experiment)</span></h2>
+      <div id="sensors"></div>
+      <div class="row">
+        <label for="sigma">Bearing noise &sigma; (&deg;; extended: intrinsic response width = 2&sigma;)</label><input id="sigma" type="number" min="0.1" step="0.5" value="3">
+        <button id="rebuild" type="button">Rebuild experiment</button>
+      </div>
+      <div id="buildInfo" class="muted" aria-live="polite"></div>
+    </div>
+    <div class="panel dev" id="extScenario" hidden>
+      <h2>Scenario (developer truth)</h2>
+      <p class="muted">Changing anything here regenerates the experiment. Effects reach a receiver only if it is inside the geometric cone; there is no per-sensor switch. These are not analyst knowledge.</p>
+      <div class="fields"></div>
+    </div>
+    <div class="panel ana" id="extAnalyst" hidden>
+      <h2>Analyst assumptions (your model, not data)</h2>
+      <p class="muted">Never filled from the scenario automatically. Changing them keeps the measurements and only rebuilds the analysis factors.</p>
+      <div class="fields"></div>
+    </div>
+    <div class="panel" id="extWarn" hidden>
+      <h2>Read before trusting the map</h2>
+      <div class="notice warn"><strong>Finite grid:</strong> mass is on a fixed candidate bank. Low ESS means sparse bank mass, not calibrated uncertainty; hiding, jamming or mis-set assumptions can leave only a few poorly-fitting candidates.</div>
+      <div class="notice warn"><strong>Controlled single-target association:</strong> every return is assumed to come from the one source in a sandbox with clutter and false echoes simplified. Real association is harder; this is not a claim about the source or about deception being present.</div>
+      <p class="muted">Empty exposures count as evidence (a searched window with no return) once delivered; unsearched directions say nothing.</p>
+    </div>
+    <div class="panel">
+      <h2>Range hypothesis (optional, reversible)</h2>
+      <div class="row">
+        <label><input id="rangeOn" type="checkbox"> Apply range assumption</label>
+        <label for="refSensor">Reference</label><select id="refSensor"><option>A</option><option>B</option><option>C</option></select>
+      </div>
+      <div class="slider"><label for="rangeCenter">Centre range</label><input id="rangeCenter" type="range" min="0" max="500" step="1" value="150"><output id="rangeCenterOut" for="rangeCenter"></output></div>
+      <div class="row"><label for="rangeHalf">Half-width &plusmn;</label><input id="rangeHalf" type="number" min="0" step="1" value="50"></div>
+      <div id="rangeInfo"></div>
+    </div>
+    <div class="panel">
+      <h2>Display</h2>
+      <div class="row">
+        <label><input id="showRays" type="checkbox"> Received rays</label>
+        <label><input id="showMean" type="checkbox"> Weighted mean</label>
+      </div>
+      <p class="muted">Rays are each sensor's newest delivered bearing, from its own emission epoch (different per ray): not current-position fixes. The weighted mean is a hedge across the posterior that can sit between modes and differ from the strongest one. Comparing it with the brightest cells is intended.</p>
+      <div class="row"><label><input id="showTruth" type="checkbox"> Developer: reveal true path</label></div>
+    </div>
+    <div class="panel">
+      <h2>Diagnostics</h2>
+      <div id="diag" aria-live="polite"></div>
+    </div>
+    <div class="panel">
+      <h2>Evidence inspector (latest delivered observation per included sensor)</h2>
+      <div id="inspector"></div>
+      <p class="muted">Emission intervals are weighted [5%, 50%, 95%] summaries of the model-conditioned posterior, not measurements; they can span distinct modes.</p>
+    </div>
+  </aside>
+</div>
+<script src="sensor-model.js"></script>
+<script src="sensor-lab.js"></script>
+</body>
+</html>

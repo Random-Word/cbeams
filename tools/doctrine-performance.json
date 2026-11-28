@@ -1,0 +1,624 @@
+{
+  "schema": "doctrine-performance-followup/1",
+  "status": "INVOCATION_TARGETS_MET_INTEGRATED_TARGETS_NOT_MET",
+  "originalPrototype": "5f3d4e6ff59d5df84f68015e6c6756d6499a0569",
+  "requestedMain": "07e41c0cc",
+  "mergedPrototypeBaseline": "a04fd261c",
+  "currentParent": "f3178369d64d3661928057eec3c95d53333a1723",
+  "node": "v25.6.1",
+  "importedCommits": [
+    "ba39b56a4",
+    "3cb4de3cb"
+  ],
+  "sourceFiles": {
+    "captain-doctrine.cjs": "4329bcdc01eff9cfbba2b750c431ec9765890fd655d8211e51ffced27bfcb88f",
+    "captain-model.js": "12e97735f5b34c4b247b69e61551f12370a845a26ac06f2d2d8d0cf668a8f675",
+    "system-model.js": "78897cc189261b6389ae388148d054314cf63ab900e685d308c4d59003754cd6",
+    "tools/cost-relic-worker.cjs": "519af4d7449968aa0143f96d62205fce2bac2cfa97a0cdbe00a643d4362a43d1",
+    "tools/cost-combat-worker.cjs": "10c21ea8d0561c62fd2e3e68e09c0c187e444ae907f9c03dca289f3b657ed218",
+    "tools/doctrine-recorded-cost.cjs": "dab94ecea6a1b4f9d803a1d08924794b222ecc26cc12449ecb641772587a638d"
+  },
+  "design": {
+    "functionShape": "(s)=>patch remains unchanged; no new authoring DSL or model calls.",
+    "runtime": "Compile once with Acorn instrumentation and main-realm Function; shadow admitted names and provide immutable deterministic builtin facades. No per-call VM/context switch or world interchange.",
+    "projection": "Frozen facets, own complex fields, requested module types and band evidence are lazy within one paused invocation; fixed-layout contacts share methods. No cross-epoch view/output memoization.",
+    "validation": "Reuse unchanged patch/authority/relevant settings validation. Validate changed physical eligibility at application. Doctrine system-only checks omit discarded planning diagnostics, not shape/hardware/target validation. Flight safety remains.",
+    "integration": "Share admitted frozen receiver evidence in private validation worlds, reuse empty-intel templates and build target lookup pools once per multi-target check.",
+    "fuel": "js-fuel-v2 additionally charges string concatenation/interpolation growth and demanded contact/data projection. v1/v2 fuel totals are intentionally not equal; v2 live/replay results remain deterministic.",
+    "wallBackstop": "25ms non-authoritative elapsed guard every128 fuel calls and on return. DOCTRINE_METERING_FAULT rejects resolution and warns the operator; it never becomes an accepted wall-clock-dependent program timeout. Non-preemptive: cannot interrupt a single native call; not hostile-code isolation."
+  },
+  "targets": {
+    "quietP50Micros": {
+      "limit": 15,
+      "actual": 5.375,
+      "met": true
+    },
+    "sixContactsP50Micros": {
+      "limit": 25,
+      "actual": 14.75,
+      "met": true
+    },
+    "relicLatePercent": {
+      "limit": 2,
+      "actual": 13.857319261324852,
+      "met": false
+    },
+    "smallCombatCost": {
+      "met": false,
+      "reason": "Observed total active-doctrine execution is about5–7x baseline; not a small increase."
+    }
+  },
+  "invocationScope": "Synthetic independent receiver-local review invocations; lazy view projection, metered compiled JS, output copy, authority and structural validation. Excludes physical forecasts, caller packet construction, cadence/engine integration, providers and recording. Fresh state/view each call; no warmup/compile samples or cross-invocation memoization.",
+  "invocations": [
+    {
+      "fixture": "quiet",
+      "callsPerTrial": 2000,
+      "trials": 3,
+      "fuel": 34,
+      "baseline": {
+        "trials": 1,
+        "p50Micros": 110.709,
+        "p99Micros": 276.583,
+        "fuel": 34
+      },
+      "p50Micros": 5.375,
+      "p99Micros": 71.666,
+      "trialP50Micros": [
+        5.375,
+        5.042,
+        5.875
+      ],
+      "trialP99Micros": [
+        71.666,
+        30.042,
+        243.667
+      ],
+      "unreadContactsControlP50Micros": 1.458
+    },
+    {
+      "fixture": "six-contacts",
+      "callsPerTrial": 2000,
+      "trials": 3,
+      "fuel": 123,
+      "baseline": {
+        "trials": 1,
+        "p50Micros": 142.667,
+        "p99Micros": 682.667,
+        "fuel": 117
+      },
+      "p50Micros": 14.75,
+      "p99Micros": 113.875,
+      "trialP50Micros": [
+        14.75,
+        14.209,
+        15.375
+      ],
+      "trialP99Micros": [
+        179.917,
+        46.875,
+        113.875
+      ],
+      "unreadContactsControlP50Micros": 1.541
+    },
+    {
+      "fixture": "128-contacts",
+      "callsPerTrial": 2000,
+      "trials": 3,
+      "fuel": 1497,
+      "baseline": {
+        "trials": 1,
+        "p50Micros": 363.417,
+        "p99Micros": 561.417,
+        "fuel": 1369
+      },
+      "p50Micros": 70.834,
+      "p99Micros": 457.542,
+      "trialP50Micros": [
+        69.875,
+        70.834,
+        71.5
+      ],
+      "trialP99Micros": [
+        319.292,
+        992.75,
+        457.542
+      ],
+      "unreadContactsControlP50Micros": 1.375
+    }
+  ],
+  "stageScope": {
+    "unit": "microseconds",
+    "iterations": 2000,
+    "beforeRuntimeRef": "a04fd261c",
+    "description": "Boundary-clock self time; lazy projection time is charged to view even when accessed during execution. Per-stage medians are not additive; profiling clocks/counters are excluded from the separate unprofiled cost table.",
+    "fuelCalibration": "Isolated charge-function calibration, approximate lower bound; included in execution/output, not an additive stage. No production fuel disabled.",
+    "warning": "Instrumented stage medians are not additive or acceptance latencies. Realm-entry envelope includes minimal function/fuel/output work; fuel calibration is a lower bound, already included elsewhere, not an exact additive stage."
+  },
+  "stages": [
+    {
+      "fixture": "quiet",
+      "before": {
+        "policy": "js-fuel-v1",
+        "view": 38.2080000000542,
+        "execution": 78.33299999998644,
+        "output": 0.37500000001955414,
+        "validation": 0.2920000000017353,
+        "other": 1.834000000087599,
+        "realmEntryEnvelope": 72.16700000003584,
+        "fuelBookkeepingLowerBound": 0.06157574999999992
+      },
+      "after": {
+        "policy": "js-fuel-v2",
+        "view": 3.0840000000296186,
+        "execution": 1.7500000000154614,
+        "output": 0.12499999999704414,
+        "validation": 0.16699999997626946,
+        "other": 0.8339999999975589,
+        "realmEntryEnvelope": 0.5419999999958236,
+        "fuelBookkeepingLowerBound": 0.06537861049999996
+      }
+    },
+    {
+      "fixture": "six-contacts",
+      "before": {
+        "policy": "js-fuel-v1",
+        "view": 46.37500000001182,
+        "execution": 80.08400000005622,
+        "output": 1.1660000000119908,
+        "validation": 4.541000000017448,
+        "other": 1.9990000001826047,
+        "realmEntryEnvelope": 64.16599999988648,
+        "fuelBookkeepingLowerBound": 0.18130637499999977
+      },
+      "after": {
+        "policy": "js-fuel-v2",
+        "view": 5.959000000018477,
+        "execution": 4.792999999978065,
+        "output": 0.6250000000136424,
+        "validation": 3.33299999999781,
+        "other": 1.0000000000047748,
+        "realmEntryEnvelope": 0.33399999995253893,
+        "fuelBookkeepingLowerBound": 0.1858128929999999
+      }
+    },
+    {
+      "fixture": "128-contacts",
+      "before": {
+        "policy": "js-fuel-v1",
+        "view": 206.7500000000564,
+        "execution": 173.9580000000842,
+        "output": 1.2080000001333246,
+        "validation": 4.916999999977634,
+        "other": 3.1259999998383137,
+        "realmEntryEnvelope": 67.6250000001346,
+        "fuelBookkeepingLowerBound": 2.7401208749999966
+      },
+      "after": {
+        "policy": "js-fuel-v2",
+        "view": 46.586000000218064,
+        "execution": 29.332999999951426,
+        "output": 0.6670000000212895,
+        "validation": 7.041999999955806,
+        "other": 1.5430000000833388,
+        "realmEntryEnvelope": 0.3329999999550637,
+        "fuelBookkeepingLowerBound": 2.7596655589999983
+      }
+    }
+  ],
+  "recordedWorkloadScope": {
+    "description": "Existing relic workers: late command+advance+both observations; combat ordinary default host with live capture, command+advance only. No providers; setup excluded.",
+    "pairs": 3,
+    "order": [
+      "none,active",
+      "active,none",
+      "none,active"
+    ],
+    "rulesVersion": 20,
+    "source": "s=>{\n const shields=s.modules(\"shield\"),lasers=s.modules(\"laser\");\n if(!shields.length&&!lasers.length)return s.hold();\n const contacts=s.contacts.filter(c=>c.layer===s.own.layer&&c.ranged&&c.age<=30);\n const shooters=contacts.filter(c=>c.has(\"laser\")).sort((a,b)=>a.range-b.range);\n const fire=contacts.sort((a,b)=>Number(b.has(\"warhead\"))-Number(a.has(\"warhead\"))||a.range-b.range).slice(0,8);\n return s.merge(shields.map((m,i)=>shooters[i]?m.aim(shooters[i],{width:.2}):{}),lasers.length?s.fire(fire):{});\n}",
+    "fuelPerInvocation": 5000,
+    "reviewSeconds": 5,
+    "fixtureDerivation": "Imported deterministic generator3cb4de3cb. It normally retains its two heaviest combat turns (11/14 here). Requested turns12/13 were copied byte-for-byte from that same run before staging cleanup; their manifest/save SHA-256 pins and selection provenance are retained. The generated late fixture was copied unchanged. These v2 fixtures are not old v1 archive identities.",
+    "proof": "All18 runs accepted exact pinned turn/time, consumed every initial journal obligation, had zero doctrine errors, used matching source files and repeated identical observation hashes within each mode.",
+    "comparability": "Late owned poses/HP, cargo and orders match across modes. Combat outcomes differ under real shield/fire changes; added cost includes changed physics/work and must not be called identical-physics kernel overhead.",
+    "memory": "Each worker reports whole-process sampled RSS and heap separately; no thread RSS sums. Max observed peak over three trials is shown. These short windows are not whole-game headroom proof."
+  },
+  "workloads": [
+    {
+      "workload": "relic-late",
+      "repeatableWithinMode": true,
+      "zeroDoctrineErrors": true,
+      "fixture": {
+        "version": "relic-late@2",
+        "rulesVersion": 20,
+        "fixtureHash": "8889f9bc899a1bef4a9cbc72f0f38ab34fed8dfc564b2458d4c38926903a83c2",
+        "descriptorSha256": "4c1e1abb52a10a4366ef216b91eafb385aa0f634a91074c77b9a94a1dca3da2f",
+        "saveSha256": "cdd9101d72e4995e5e04c1a2adcc2d4d50d248fa571820fed60a812f2af4f5a3"
+      },
+      "pairs": 3,
+      "deltas": [
+        {
+          "pair": 1,
+          "baseWallMs": 4583.1252079999995,
+          "activeWallMs": 4830.721625,
+          "seconds": 600,
+          "addedMsPerSimSecond": 0.4126606950000011,
+          "addedCpuMsPerSimSecond": 1.2343316666666668,
+          "overheadPercent": 5.402348959784309
+        },
+        {
+          "pair": 2,
+          "baseWallMs": 3869.6442500000003,
+          "activeWallMs": 4405.873208,
+          "seconds": 600,
+          "addedMsPerSimSecond": 0.8937149299999995,
+          "addedCpuMsPerSimSecond": 0.9910966666666657,
+          "overheadPercent": 13.857319261324852
+        },
+        {
+          "pair": 3,
+          "baseWallMs": 4126.835375,
+          "activeWallMs": 4961.612999999999,
+          "seconds": 600,
+          "addedMsPerSimSecond": 1.3912960416666662,
+          "addedCpuMsPerSimSecond": 1.6913000000000011,
+          "overheadPercent": 20.2280330845521
+        }
+      ],
+      "medianAddedMsPerSimSecond": 0.8937149299999995,
+      "medianAddedCpuMsPerSimSecond": 1.2343316666666668,
+      "medianOverheadPercent": 13.857319261324852,
+      "modes": {
+        "none": {
+          "medianWallMs": 4126.835375,
+          "medianCpuMs": 4449.123,
+          "maxSampledPeakRSSBytes": 1322500096,
+          "maxSampledPeakHeapBytes": 569048832,
+          "doctrineCallsPerTrial": [
+            0,
+            0,
+            0
+          ],
+          "doctrineTotalMicros": [
+            0,
+            0,
+            0
+          ],
+          "medianInvocationP50Micros": null,
+          "medianInvocationP99Micros": null,
+          "installedArmedHulls": [
+            0,
+            0,
+            0
+          ]
+        },
+        "active": {
+          "medianWallMs": 4830.721625,
+          "medianCpuMs": 5463.903,
+          "maxSampledPeakRSSBytes": 1309655040,
+          "maxSampledPeakHeapBytes": 570107360,
+          "doctrineCallsPerTrial": [
+            960,
+            960,
+            960
+          ],
+          "doctrineTotalMicros": [
+            12540.716999999991,
+            11293.24000000002,
+            14094.521000000004
+          ],
+          "medianInvocationP50Micros": 8.375,
+          "medianInvocationP99Micros": 62.667,
+          "installedArmedHulls": [
+            12,
+            12,
+            12
+          ]
+        }
+      },
+      "physicalProjectionEqual": true,
+      "ownedOutcomeProjection": {
+        "none": {
+          "liveHulls": 28,
+          "totalRemainingModuleHP": 4136
+        },
+        "active": {
+          "liveHulls": 28,
+          "totalRemainingModuleHP": 4136
+        }
+      }
+    },
+    {
+      "workload": "relic-combat/turn-12",
+      "repeatableWithinMode": true,
+      "zeroDoctrineErrors": true,
+      "fixture": {
+        "version": "relic-combat@2",
+        "workload": "turn-12",
+        "rulesVersion": 20,
+        "matchId": "814a6096-4643-4ab4-bb18-4a51eb009cc7",
+        "turn": 12,
+        "descriptorSha256": "9ea598accffa4701c8a10be8dab1e3cf94876123f8f1f77c5b4c1fef654b78b0",
+        "saveSha256": "15edb0049f1667ef89e7e538d1a856a3ab85ebca8afc21daac152cb091712de0",
+        "manifestSha256": "23012dff8f56b3a014dc3b3a2ed29655ee1b5921c7062faeff268f233b2a24a2",
+        "expectedTurn": 13,
+        "expectedTime": 6494.750000000009,
+        "fixtureHash": "49be2383169910e81df32a25f65b60113853e8fa90854afd7a325fdbfde98029"
+      },
+      "pairs": 3,
+      "deltas": [
+        {
+          "pair": 1,
+          "baseWallMs": 31404.822000000004,
+          "activeWallMs": 198689.755416,
+          "seconds": 60,
+          "addedMsPerSimSecond": 2788.0822236,
+          "addedCpuMsPerSimSecond": 2943.6580833333333,
+          "overheadPercent": 532.6727641252033
+        },
+        {
+          "pair": 2,
+          "baseWallMs": 27637.367083,
+          "activeWallMs": 194912.693666,
+          "seconds": 60,
+          "addedMsPerSimSecond": 2787.922109716667,
+          "addedCpuMsPerSimSecond": 2931.34375,
+          "overheadPercent": 605.2505872959679
+        },
+        {
+          "pair": 3,
+          "baseWallMs": 27440.169667,
+          "activeWallMs": 202407.409833,
+          "seconds": 60,
+          "addedMsPerSimSecond": 2916.120669433333,
+          "addedCpuMsPerSimSecond": 3014.839016666667,
+          "overheadPercent": 637.6317722860821
+        }
+      ],
+      "medianAddedMsPerSimSecond": 2788.0822236,
+      "medianAddedCpuMsPerSimSecond": 2943.6580833333333,
+      "medianOverheadPercent": 605.2505872959679,
+      "modes": {
+        "none": {
+          "medianWallMs": 27637.367083,
+          "medianCpuMs": 35605.223,
+          "maxSampledPeakRSSBytes": 1667235840,
+          "maxSampledPeakHeapBytes": 1694999984,
+          "doctrineCallsPerTrial": [
+            0,
+            0,
+            0
+          ],
+          "doctrineTotalMicros": [
+            0,
+            0,
+            0
+          ],
+          "medianInvocationP50Micros": null,
+          "medianInvocationP99Micros": null,
+          "installedArmedHulls": [
+            0,
+            0,
+            0
+          ]
+        },
+        "active": {
+          "medianWallMs": 198689.755416,
+          "medianCpuMs": 214206.216,
+          "maxSampledPeakRSSBytes": 1794572288,
+          "maxSampledPeakHeapBytes": 2945333272,
+          "doctrineCallsPerTrial": [
+            732,
+            732,
+            732
+          ],
+          "doctrineTotalMicros": [
+            7322442.486999998,
+            6463604.969999998,
+            6726602.618000004
+          ],
+          "medianInvocationP50Micros": 9265.417,
+          "medianInvocationP99Micros": 24323,
+          "installedArmedHulls": [
+            12,
+            12,
+            12
+          ]
+        }
+      },
+      "physicalProjectionEqual": false,
+      "ownedOutcomeProjection": {
+        "none": {
+          "liveHulls": 20,
+          "totalRemainingModuleHP": 3247.08051496219
+        },
+        "active": {
+          "liveHulls": 20,
+          "totalRemainingModuleHP": 3241.527087813325
+        }
+      }
+    },
+    {
+      "workload": "relic-combat/turn-13",
+      "repeatableWithinMode": true,
+      "zeroDoctrineErrors": true,
+      "fixture": {
+        "version": "relic-combat@2",
+        "workload": "turn-13",
+        "rulesVersion": 20,
+        "matchId": "814a6096-4643-4ab4-bb18-4a51eb009cc7",
+        "turn": 13,
+        "descriptorSha256": "9ea598accffa4701c8a10be8dab1e3cf94876123f8f1f77c5b4c1fef654b78b0",
+        "saveSha256": "04fbe27e63599a648d5fd988139aec157f48ef9748986e3ba16696a366d5ceb7",
+        "manifestSha256": "a46b31236fab23f54adda8fee32b85e83c327c5e84f2cd3c8a8dc25144d533d6",
+        "expectedTurn": 14,
+        "expectedTime": 6554.750000000009,
+        "fixtureHash": "1a3aca05afd2ad1ed03de97ee6becca94425a95df3959942f1f9119a0f612c92"
+      },
+      "pairs": 3,
+      "deltas": [
+        {
+          "pair": 1,
+          "baseWallMs": 23153.641542,
+          "activeWallMs": 117682.759667,
+          "seconds": 60,
+          "addedMsPerSimSecond": 1575.4853020833334,
+          "addedCpuMsPerSimSecond": 1688.4480333333333,
+          "overheadPercent": 408.26890212292113
+        },
+        {
+          "pair": 2,
+          "baseWallMs": 23243.009417,
+          "activeWallMs": 117228.6925,
+          "seconds": 60,
+          "addedMsPerSimSecond": 1566.4280513833335,
+          "addedCpuMsPerSimSecond": 1667.0380333333335,
+          "overheadPercent": 404.3610764717008
+        },
+        {
+          "pair": 3,
+          "baseWallMs": 21913.765792000002,
+          "activeWallMs": 114229.564792,
+          "seconds": 60,
+          "addedMsPerSimSecond": 1538.59665,
+          "addedCpuMsPerSimSecond": 1663.3687,
+          "overheadPercent": 421.26852991055273
+        }
+      ],
+      "medianAddedMsPerSimSecond": 1566.4280513833335,
+      "medianAddedCpuMsPerSimSecond": 1667.0380333333335,
+      "medianOverheadPercent": 408.26890212292113,
+      "modes": {
+        "none": {
+          "medianWallMs": 23153.641542,
+          "medianCpuMs": 28017.791,
+          "maxSampledPeakRSSBytes": 1666613248,
+          "maxSampledPeakHeapBytes": 1426139600,
+          "doctrineCallsPerTrial": [
+            0,
+            0,
+            0
+          ],
+          "doctrineTotalMicros": [
+            0,
+            0,
+            0
+          ],
+          "medianInvocationP50Micros": null,
+          "medianInvocationP99Micros": null,
+          "installedArmedHulls": [
+            0,
+            0,
+            0
+          ]
+        },
+        "active": {
+          "medianWallMs": 117228.6925,
+          "medianCpuMs": 128248.698,
+          "maxSampledPeakRSSBytes": 1888468992,
+          "maxSampledPeakHeapBytes": 2724734752,
+          "doctrineCallsPerTrial": [
+            646,
+            646,
+            646
+          ],
+          "doctrineTotalMicros": [
+            4196069.081,
+            4187345.6739999983,
+            4033167.639999997
+          ],
+          "medianInvocationP50Micros": 7452.625,
+          "medianInvocationP99Micros": 19236.125,
+          "installedArmedHulls": [
+            12,
+            12,
+            12
+          ]
+        }
+      },
+      "physicalProjectionEqual": false,
+      "ownedOutcomeProjection": {
+        "none": {
+          "liveHulls": 17,
+          "totalRemainingModuleHP": 2842.6807533977217
+        },
+        "active": {
+          "liveHulls": 17,
+          "totalRemainingModuleHP": 2905.3437591647403
+        }
+      }
+    }
+  ],
+  "findings": [
+    "VM entry dominated old quiet execution (~72us empty-entry envelope); main-realm entry is ~0.3–0.5us. Unread contact arrays have flat ~1.4–1.5us hold cost.",
+    "Micro targets pass, but end-to-end goals do not. Relic-late actual added work is ~0.894ms/sim-s (+13.86%) despite ~11–14ms total doctrine invocations per600sim-s.",
+    "Combat12/13 add ~2788/~1566ms/sim-s. Timed doctrine invocations include physical validation and total ~6.5–7.3s/~4.0–4.2s per window; most total added residence is elsewhere or changed physical work. Do not equate microbenchmarks with integrated acceptance.",
+    "The generic review/dispatch/application path still builds receiver observations, private validation worlds and decision packets. A matched-physics evaluate-only control and profiling should isolate that integration tax before another optimization/adoption claim."
+  ],
+  "incidents": [
+    {
+      "code": "DOCTRINE_METERING_FAULT",
+      "scope": "Earlier10000-invocation-per-fixture stress burst",
+      "accepted": false,
+      "sourceSha256": "8e17d494c8b0b54aeb1386acd9d157820b74835abcbc87858ab732c300e68ec3",
+      "note": "The25ms non-authoritative guard fired. Cause was not attributed; scheduler/GC residence cannot be ruled out. No fuel/elapsed limit was raised. Final shorter independent2000-call trials completed; this is not proof the guard cannot fire on legitimate work."
+    },
+    {
+      "code": "COMBAT_JOURNAL_UNCONSUMED",
+      "scope": "Discarded first active combat12 measurement",
+      "accepted": false,
+      "note": "Harness incorrectly counted newly appended runtime decisions as initial replay obligations. Fixed by snapshotting initial entries and counting their exact consumed identities; fresh decisions cannot mask missing originals, and unknown consumption stays null. Full suite and all18 paired runs rerun."
+    }
+  ],
+  "writability": {
+    "newPaidModelCalls": 0,
+    "retainedProgramsRechecked": 46,
+    "classificationsUnchanged": true,
+    "priorResults": "Initial Luna14/15 first try,15/15 with one retry. Refined signature: Luna15/15 and Sonnet5.5 15/15 first try. All46 retained attempts keep their classifications on finalv2.",
+    "historicalReport": "tools/doctrine-evaluation.json"
+  },
+  "validation": {
+    "command": "NODE_PATH=\"$PWD/.test-work/doctrine-deps/node_modules\" node --test tests/*.test.cjs",
+    "tests": 2782,
+    "passed": 2690,
+    "failed": 0,
+    "skipped": 90,
+    "todo": 2,
+    "durationMs": 177794.511167,
+    "note": "Pinned Acorn resolved from isolated worktree-local dependencies; shared node_modules symlink untouched. Two existing TODO assertions remain TODO, not suite failures."
+  },
+  "artifacts": {
+    "micro": [
+      ".test-work/doctrine-cost-accepted-final-1/report.json",
+      ".test-work/doctrine-cost-accepted-final-2/report.json",
+      ".test-work/doctrine-cost-accepted-final-3/report.json"
+    ],
+    "beforeProfile": ".test-work/doctrine-profile-before.json",
+    "afterProfile": ".test-work/doctrine-profile-accepted-final.json",
+    "paired": ".test-work/doctrine-recorded-interleaved-v2/report.json",
+    "fixtures": ".test-work/doctrine-requested-fixtures",
+    "recheck": ".test-work/doctrine-v2-final-writability-recheck.json",
+    "fullSuite": ".test-work/doctrine-full-suite-final.log",
+    "exploratoryFallback": ".test-work/doctrine-workload-interleaved/report.json"
+  },
+  "filesChanged": [
+    "captain-doctrine.cjs",
+    "captain-model.js",
+    "system-model.js",
+    "tests/captain-doctrine.test.cjs",
+    "tests/cost-harness.test.cjs",
+    "spec.html",
+    "tools/COST-HARNESS.md",
+    "tools/cost-combat-worker.cjs",
+    "tools/cost-relic-worker.cjs",
+    "tools/doctrine-cost.cjs",
+    "tools/doctrine-profile.cjs",
+    "tools/doctrine-workload.cjs",
+    "tools/doctrine-recorded-cost.cjs",
+    "tools/doctrine-performance.json"
+  ],
+  "openQuestions": [
+    "Can deterministic doctrines bypass model-style packet copying/hashing/dispatch while retaining simultaneous receiver-local ownership and strict recorded-input obligations?",
+    "How much combat increase comes from changed survival/fire versus integration? Add a separately labelled matched-physics evaluate-only control.",
+    "The25ms wall guard is non-preemptive and may react to scheduler/GC delays. A robust preemptive backstop requires another design; do not claim this is a hostile-code sandbox or a reliable hard wall-time limit."
+  ]
+}

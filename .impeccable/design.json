@@ -1,0 +1,247 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-10-31T21:21:03Z",
+  "title": "Design System: cbeams",
+  "extensions": {
+    "colorMeta": {
+      "accent": {
+        "role": "primary", "displayName": "Holographic Cyan",
+        "tonalRamp": ["oklch(15% 0.0473 209.29)", "oklch(25% 0.0895 209.29)", "oklch(35% 0.1219 209.29)", "oklch(47% 0.1433 209.29)", "oklch(59% 0.1423 209.29)", "oklch(71% 0.1192 209.29)", "oklch(83% 0.0776 209.29)", "oklch(95% 0.0240 209.29)"]
+      },
+      "own": {
+        "role": "secondary", "displayName": "Allied Electric Blue",
+        "tonalRamp": ["oklch(15% 0.0624 257.43)", "oklch(25% 0.1181 257.43)", "oklch(35% 0.1610 257.43)", "oklch(47% 0.1891 257.43)", "oklch(59% 0.1878 257.43)", "oklch(71% 0.1574 257.43)", "oklch(83% 0.1025 257.43)", "oklch(95% 0.0316 257.43)"]
+      },
+      "enemy": {
+        "role": "secondary", "displayName": "Enemy Red-Magenta",
+        "tonalRamp": ["oklch(15% 0.0765 6.03)", "oklch(25% 0.1448 6.03)", "oklch(35% 0.1974 6.03)", "oklch(47% 0.2319 6.03)", "oklch(59% 0.2303 6.03)", "oklch(71% 0.1930 6.03)", "oklch(83% 0.1257 6.03)", "oklch(95% 0.0388 6.03)"]
+      },
+      "amber": {
+        "role": "secondary", "displayName": "Orbital Amber",
+        "tonalRamp": ["oklch(15% 0.0511 80.13)", "oklch(25% 0.0967 80.13)", "oklch(35% 0.1319 80.13)", "oklch(47% 0.1549 80.13)", "oklch(59% 0.1539 80.13)", "oklch(71% 0.1289 80.13)", "oklch(83% 0.0840 80.13)", "oklch(95% 0.0259 80.13)"]
+      },
+      "violet": {
+        "role": "secondary", "displayName": "Intelligence Violet",
+        "tonalRamp": ["oklch(15% 0.0587 300.31)", "oklch(25% 0.1110 300.31)", "oklch(35% 0.1512 300.31)", "oklch(47% 0.1777 300.31)", "oklch(59% 0.1765 300.31)", "oklch(71% 0.1479 300.31)", "oklch(83% 0.0963 300.31)", "oklch(95% 0.0297 300.31)"]
+      },
+      "valid": {
+        "role": "secondary", "displayName": "Confirmation Green",
+        "tonalRamp": ["oklch(15% 0.0603 156.79)", "oklch(25% 0.1141 156.79)", "oklch(35% 0.1555 156.79)", "oklch(47% 0.1827 156.79)", "oklch(59% 0.1815 156.79)", "oklch(71% 0.1521 156.79)", "oklch(83% 0.0990 156.79)", "oklch(95% 0.0306 156.79)"]
+      },
+      "bad": {
+        "role": "secondary", "displayName": "Fault Coral",
+        "tonalRamp": ["oklch(15% 0.0561 35.94)", "oklch(25% 0.1062 35.94)", "oklch(35% 0.1447 35.94)", "oklch(47% 0.1700 35.94)", "oklch(59% 0.1689 35.94)", "oklch(71% 0.1415 35.94)", "oklch(83% 0.0921 35.94)", "oklch(95% 0.0285 35.94)"]
+      },
+      "bg": {
+        "role": "neutral", "displayName": "Deep Space",
+        "tonalRamp": ["oklch(15% 0.0067 235.87)", "oklch(25% 0.0127 235.87)", "oklch(35% 0.0172 235.87)", "oklch(47% 0.0203 235.87)", "oklch(59% 0.0201 235.87)", "oklch(71% 0.0169 235.87)", "oklch(83% 0.0110 235.87)", "oklch(95% 0.0034 235.87)"]
+      },
+      "panel": {
+        "role": "neutral", "displayName": "Panel Blue-Black",
+        "tonalRamp": ["oklch(15% 0.0105 243.99)", "oklch(25% 0.0199 243.99)", "oklch(35% 0.0272 243.99)", "oklch(47% 0.0319 243.99)", "oklch(59% 0.0317 243.99)", "oklch(71% 0.0266 243.99)", "oklch(83% 0.0173 243.99)", "oklch(95% 0.0053 243.99)"]
+      },
+      "instrument": {
+        "role": "neutral", "displayName": "Instrument Blue-Black",
+        "tonalRamp": ["oklch(15% 0.0111 240.50)", "oklch(25% 0.0211 240.50)", "oklch(35% 0.0287 240.50)", "oklch(47% 0.0338 240.50)", "oklch(59% 0.0335 240.50)", "oklch(71% 0.0281 240.50)", "oklch(83% 0.0183 240.50)", "oklch(95% 0.0057 240.50)"]
+      },
+      "ink": {
+        "role": "neutral", "displayName": "Ice Ink",
+        "tonalRamp": ["oklch(15% 0.0127 208.43)", "oklch(25% 0.0240 208.43)", "oklch(35% 0.0326 208.43)", "oklch(47% 0.0384 208.43)", "oklch(59% 0.0381 208.43)", "oklch(71% 0.0319 208.43)", "oklch(83% 0.0208 208.43)", "oklch(95% 0.0064 208.43)"]
+      },
+      "muted": {
+        "role": "neutral", "displayName": "Muted Signal",
+        "tonalRamp": ["oklch(15% 0.0209 217.98)", "oklch(25% 0.0395 217.98)", "oklch(35% 0.0538 217.98)", "oklch(47% 0.0632 217.98)", "oklch(59% 0.0628 217.98)", "oklch(71% 0.0526 217.98)", "oklch(83% 0.0343 217.98)", "oklch(95% 0.0106 217.98)"]
+      },
+      "dim": {
+        "role": "neutral", "displayName": "Dim Signal",
+        "tonalRamp": ["oklch(15% 0.0216 225.32)", "oklch(25% 0.0409 225.32)", "oklch(35% 0.0557 225.32)", "oklch(47% 0.0655 225.32)", "oklch(59% 0.0651 225.32)", "oklch(71% 0.0545 225.32)", "oklch(83% 0.0355 225.32)", "oklch(95% 0.0110 225.32)"]
+      },
+      "line": {
+        "role": "neutral", "displayName": "Reference Teal",
+        "tonalRamp": ["oklch(15% 0.0228 223.34)", "oklch(25% 0.0431 223.34)", "oklch(35% 0.0587 223.34)", "oklch(47% 0.0690 223.34)", "oklch(59% 0.0685 223.34)", "oklch(71% 0.0574 223.34)", "oklch(83% 0.0374 223.34)", "oklch(95% 0.0115 223.34)"]
+      },
+      "line2": {
+        "role": "neutral", "displayName": "Interactive Teal",
+        "tonalRamp": ["oklch(15% 0.0316 219.11)", "oklch(25% 0.0598 219.11)", "oklch(35% 0.0815 219.11)", "oklch(47% 0.0958 219.11)", "oklch(59% 0.0951 219.11)", "oklch(71% 0.0797 219.11)", "oklch(83% 0.0519 219.11)", "oklch(95% 0.0160 219.11)"]
+      },
+      "relic-ink": {
+        "role": "secondary", "displayName": "Pale Relic Violet",
+        "tonalRamp": ["oklch(15% 0.0305 294.54)", "oklch(25% 0.0577 294.54)", "oklch(35% 0.0787 294.54)", "oklch(47% 0.0925 294.54)", "oklch(59% 0.0919 294.54)", "oklch(71% 0.0770 294.54)", "oklch(83% 0.0501 294.54)", "oklch(95% 0.0155 294.54)"]
+      },
+      "field": {
+        "role": "neutral", "displayName": "Field Black",
+        "tonalRamp": ["oklch(15% 0.0072 229.13)", "oklch(25% 0.0136 229.13)", "oklch(35% 0.0186 229.13)", "oklch(47% 0.0218 229.13)", "oklch(59% 0.0217 229.13)", "oklch(71% 0.0182 229.13)", "oklch(83% 0.0118 229.13)", "oklch(95% 0.0037 229.13)"]
+      },
+      "select-bg": {
+        "role": "neutral", "displayName": "Select Glass",
+        "tonalRamp": ["oklch(15% 0.0113 238.67)", "oklch(25% 0.0214 238.67)", "oklch(35% 0.0291 238.67)", "oklch(47% 0.0342 238.67)", "oklch(59% 0.0340 238.67)", "oklch(71% 0.0285 238.67)", "oklch(83% 0.0186 238.67)", "oklch(95% 0.0057 238.67)"]
+      },
+      "hover-bg": {
+        "role": "neutral", "displayName": "Hover Teal",
+        "tonalRamp": ["oklch(15% 0.0117 219.48)", "oklch(25% 0.0220 219.48)", "oklch(35% 0.0300 219.48)", "oklch(47% 0.0353 219.48)", "oklch(59% 0.0351 219.48)", "oklch(71% 0.0294 219.48)", "oklch(83% 0.0191 219.48)", "oklch(95% 0.0059 219.48)"]
+      },
+      "primary-hover": {
+        "role": "primary", "displayName": "Ice Flash",
+        "tonalRamp": ["oklch(15% 0.0265 200.62)", "oklch(25% 0.0500 200.62)", "oklch(35% 0.0682 200.62)", "oklch(47% 0.0801 200.62)", "oklch(59% 0.0796 200.62)", "oklch(71% 0.0667 200.62)", "oklch(83% 0.0434 200.62)", "oklch(95% 0.0134 200.62)"]
+      },
+      "module-drive": {
+        "role": "secondary", "displayName": "Drive Ice",
+        "tonalRamp": ["oklch(15% 0.0065 212.55)", "oklch(25% 0.0122 212.55)", "oklch(35% 0.0167 212.55)", "oklch(47% 0.0196 212.55)", "oklch(59% 0.0194 212.55)", "oklch(71% 0.0163 212.55)", "oklch(83% 0.0106 212.55)", "oklch(95% 0.0033 212.55)"]
+      },
+      "module-sensor": {
+        "role": "secondary", "displayName": "Sensor Mint",
+        "tonalRamp": ["oklch(15% 0.0345 183.17)", "oklch(25% 0.0653 183.17)", "oklch(35% 0.0890 183.17)", "oklch(47% 0.1045 183.17)", "oklch(59% 0.1038 183.17)", "oklch(71% 0.0870 183.17)", "oklch(83% 0.0566 183.17)", "oklch(95% 0.0175 183.17)"]
+      },
+      "module-laser": {
+        "role": "secondary", "displayName": "Laser Peach",
+        "tonalRamp": ["oklch(15% 0.0344 46.10)", "oklch(25% 0.0651 46.10)", "oklch(35% 0.0887 46.10)", "oklch(47% 0.1043 46.10)", "oklch(59% 0.1036 46.10)", "oklch(71% 0.0868 46.10)", "oklch(83% 0.0565 46.10)", "oklch(95% 0.0174 46.10)"]
+      },
+      "module-shield": {
+        "role": "secondary", "displayName": "Shield Periwinkle",
+        "tonalRamp": ["oklch(15% 0.0337 263.90)", "oklch(25% 0.0638 263.90)", "oklch(35% 0.0870 263.90)", "oklch(47% 0.1022 263.90)", "oklch(59% 0.1015 263.90)", "oklch(71% 0.0851 263.90)", "oklch(83% 0.0554 263.90)", "oklch(95% 0.0171 263.90)"]
+      },
+      "module-deceiver": {
+        "role": "secondary", "displayName": "Deceiver Mauve",
+        "tonalRamp": ["oklch(15% 0.0335 329.99)", "oklch(25% 0.0635 329.99)", "oklch(35% 0.0865 329.99)", "oklch(47% 0.1016 329.99)", "oklch(59% 0.1009 329.99)", "oklch(71% 0.0846 329.99)", "oklch(83% 0.0551 329.99)", "oklch(95% 0.0170 329.99)"]
+      },
+      "module-warhead": {
+        "role": "secondary", "displayName": "Warhead Gold",
+        "tonalRamp": ["oklch(15% 0.0338 89.88)", "oklch(25% 0.0639 89.88)", "oklch(35% 0.0871 89.88)", "oklch(47% 0.1023 89.88)", "oklch(59% 0.1016 89.88)", "oklch(71% 0.0852 89.88)", "oklch(83% 0.0554 89.88)", "oklch(95% 0.0171 89.88)"]
+      }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Display", "purpose": "Specification title and large replay result; not a persistent playing-view title." },
+      "title": { "displayName": "Instrument Title", "purpose": "Uppercase glass instrument headings." },
+      "body": { "displayName": "Interface Body", "purpose": "Working labels and controls." },
+      "label": { "displayName": "Compact Label", "purpose": "Secondary labels, compact groups and metadata." },
+      "number": { "displayName": "Measurement", "purpose": "Numeric inputs, time, velocity, delta-v, budgets and identifiers." },
+      "map-label": { "displayName": "Map Name", "purpose": "Medium sans names and mixed-text map annotations." },
+      "help": { "displayName": "Reading Text", "purpose": "Help and specification prose." }
+    },
+    "shadows": [
+      { "name": "glass-shadow", "value": "0 12px 30px -10px #000c", "purpose": "Structural separation under floating glass instruments, menus and dialogs." },
+      { "name": "glyph-filter", "value": "drop-shadow(0 0 1.2px currentColor) drop-shadow(0 0 5px color-mix(in srgb,currentColor 55%,transparent))", "purpose": "SVG filter: sharp glyph core and restrained halo, not a box shadow." },
+      { "name": "heading-halo", "value": "0 0 8px #00e5ff66", "purpose": "Text shadow on instrument headings." },
+      { "name": "hover-halo", "value": "0 0 5px #00e5ff55", "purpose": "Text shadow on eligible hovered controls." },
+      { "name": "deploy-halo", "value": "0 0 7px #53ffa822", "purpose": "Green box shadow around the deploy action." }
+    ],
+    "motion": [
+      { "name": "module-overlay", "value": "opacity 150ms ease,transform 150ms ease,visibility 150ms", "purpose": "Anchored assembly module overlay; translateX(-6px) at entry, then none." },
+      { "name": "seal-confirmation", "value": "seal-confirm 400ms cubic-bezier(.16,1,.3,1)", "purpose": "One green commitment confirmation. End state returns to the ordinary cyan instrument edge." },
+      { "name": "reduced-motion", "value": "none", "purpose": "Under prefers-reduced-motion:reduce, disable transitions/animations and smooth scrolling; replay also disables position interpolation, not playback." }
+    ],
+    "breakpoints": [
+      { "name": "supported-desktop-min-width", "value": "1920px" },
+      { "name": "supported-desktop-min-height", "value": "1080px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Start Action",
+      "kind": "button",
+      "refersTo": "button-start",
+      "description": "Filled cyan Start game action; Ice Flash hover and a visible cyan keyboard ring.",
+      "html": "<button class=\"ds-start\" type=\"button\">Start game</button>",
+      "css": ".ds-start { min-height:var(--target,30px); padding:6px 16px; border:1px solid var(--accent,#00e5ff); border-radius:0; background:var(--accent,#00e5ff); color:var(--bg,#02090f); font:600 var(--fs-body,13px)/1.5 var(--font-ui,\"IBM Plex Sans Condensed\",\"Arial Narrow\",sans-serif); cursor:pointer; } .ds-start:hover { background:#a6faff; color:var(--bg,#02090f); text-shadow:none; } .ds-start:focus-visible { outline:2px solid var(--accent,#00e5ff); outline-offset:2px; } .ds-start[aria-disabled=true] { opacity:.5; cursor:not-allowed; }"
+    },
+    {
+      "name": "Deploy Action",
+      "kind": "button",
+      "refersTo": "button-deploy",
+      "description": "Green uppercase deployment confirmation with a restrained halo.",
+      "html": "<button class=\"ds-deploy\" type=\"button\">◇ Deploy fleet</button>",
+      "css": ".ds-deploy { min-height:var(--target,30px); padding:6px 14px; border:1px solid var(--valid,#53ffa8); border-radius:0; background:#06271fd9; color:var(--valid,#53ffa8); box-shadow:0 0 7px #53ffa822; font:var(--fs-body,13px)/1.5 var(--font-ui,\"IBM Plex Sans Condensed\",\"Arial Narrow\",sans-serif); text-transform:uppercase; letter-spacing:1px; cursor:pointer; } .ds-deploy:hover { text-shadow:0 0 5px #00e5ff55; } .ds-deploy:focus-visible { outline:2px solid var(--accent,#00e5ff); outline-offset:2px; } .ds-deploy[aria-disabled=true] { opacity:.45; cursor:not-allowed; }"
+    },
+    {
+      "name": "Seal Action",
+      "kind": "button",
+      "refersTo": "button-seal",
+      "description": "Green Seal N orders / Continue action in the compact commitment instrument.",
+      "html": "<button class=\"ds-seal\" type=\"button\">Seal 2 orders</button>",
+      "css": ".ds-seal { min-width:112px; min-height:var(--target,30px); padding:7px; border:1px solid #53ffa877; border-radius:0; background:#06271fcc; color:var(--valid,#53ffa8); font:var(--fs-body,13px)/1.5 var(--font-ui,\"IBM Plex Sans Condensed\",\"Arial Narrow\",sans-serif); cursor:pointer; } .ds-seal:hover { text-shadow:0 0 5px #00e5ff55; } .ds-seal:focus-visible { outline:2px solid var(--accent,#00e5ff); outline-offset:2px; } .ds-seal[aria-disabled=true] { opacity:.45; cursor:not-allowed; }"
+    },
+    {
+      "name": "Icon Control",
+      "kind": "button",
+      "refersTo": "button-icon",
+      "description": "Shared fine-stroke glyph in a compact square target, including pressed, hover and focus states.",
+      "html": "<button class=\"ds-icon-button\" type=\"button\" aria-label=\"Follow selection\" title=\"Follow selection\" aria-pressed=\"true\"><svg class=\"ds-glyph\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M4 10A8 8 0 1 1 7 19 M4 4L4 10L10 10 M12 9L15 12L12 15L9 12Z\"/></svg></button>",
+      "css": ".ds-icon-button { display:inline-flex; align-items:center; justify-content:center; width:var(--target,30px); height:var(--target,30px); min-width:var(--target,30px); padding:5px; border:1px solid var(--line2,#258ca6); border-radius:0; background:transparent; color:var(--ink,#d4f9ff); cursor:pointer; } .ds-glyph { width:var(--glyph,18px); height:var(--glyph,18px); flex:none; filter:drop-shadow(0 0 1.2px currentColor) drop-shadow(0 0 5px color-mix(in srgb,currentColor 55%,transparent)); } .ds-icon-button:hover { background:#153038; color:var(--accent,#00e5ff); text-shadow:0 0 5px #00e5ff55; } .ds-icon-button[aria-pressed=true] { border-color:var(--accent,#00e5ff); background:#143339; } .ds-icon-button:focus-visible { outline:2px solid var(--accent,#00e5ff); outline-offset:2px; } .ds-icon-button[aria-disabled=true] { opacity:.45; cursor:not-allowed; } .ds-icon-button[aria-disabled=true]:hover { color:var(--muted,#8cc6d7); text-shadow:none; }"
+    },
+    {
+      "name": "Numeric Field",
+      "kind": "input",
+      "refersTo": "field",
+      "description": "Square numeric precision input using the data face; validation stays visible and unavailable values remain focusable.",
+      "html": "<label class=\"ds-field-label\">Course (deg)<input class=\"ds-field\" type=\"number\" value=\"120\" step=\"0.1\" aria-label=\"Course in degrees\"></label>",
+      "css": ".ds-field-label { display:grid; gap:3px; color:var(--ink,#d4f9ff); font:var(--fs-body,13px)/1.5 var(--font-ui,\"IBM Plex Sans Condensed\",\"Arial Narrow\",sans-serif); } .ds-field { min-height:24px; min-width:0; padding:7px; border:1px solid var(--line2,#258ca6); border-radius:0; background:#08151b; color:var(--ink,#d4f9ff); font:var(--fs-body,13px)/1.5 var(--font-data,\"IBM Plex Mono\",ui-monospace,Menlo,monospace); font-variant-numeric:tabular-nums; caret-color:var(--accent,#00e5ff); } .ds-field:focus-visible { outline:2px solid var(--accent,#00e5ff); outline-offset:2px; } .ds-field[aria-invalid=true] { border-color:#ff5366; } .ds-field[aria-disabled=true] { opacity:.45; cursor:not-allowed; }"
+    },
+    {
+      "name": "Instrument Combobox",
+      "kind": "input",
+      "refersTo": "combobox",
+      "description": "Bottom-stroked select with a glass options list, cyan active outline and selected green diamond.",
+      "html": "<div class=\"ds-select\"><button class=\"ds-combobox\" type=\"button\" role=\"combobox\" aria-label=\"Space layer\" aria-expanded=\"true\" aria-controls=\"ds-layer-options\">0 · normal</button><div id=\"ds-layer-options\" class=\"ds-listbox\" role=\"listbox\" aria-label=\"Space layers\"><div class=\"ds-option ds-active\" role=\"option\" aria-selected=\"true\" tabindex=\"0\">0 · normal</div><div class=\"ds-option\" role=\"option\" aria-selected=\"false\" tabindex=\"0\">1 · fold</div><div class=\"ds-option\" role=\"option\" aria-disabled=\"true\" aria-selected=\"false\" tabindex=\"0\" title=\"Layer unavailable in this archive\">2 · deep fold</div></div></div>",
+      "css": ".ds-select { width:180px; } .ds-combobox { display:flex; align-items:center; justify-content:space-between; gap:12px; width:100%; min-height:30px; padding:4px 8px; border:0; border-bottom:1px solid var(--line2,#258ca6); border-radius:0; background:#061925c9; color:var(--accent,#00e5ff); font:var(--fs-body,13px)/1.4 var(--font-ui,\"IBM Plex Sans Condensed\",\"Arial Narrow\",sans-serif); text-align:left; cursor:pointer; } .ds-combobox::after { content:\"\"; width:5px; height:5px; border-right:1px solid currentColor; border-bottom:1px solid currentColor; transform:rotate(45deg); margin:0 2px 3px 0; } .ds-combobox[aria-expanded=true] { border-bottom-color:var(--accent,#00e5ff); } .ds-combobox:hover { background:#153038; text-shadow:0 0 5px #00e5ff55; } .ds-combobox:focus-visible,.ds-option:focus-visible { outline:2px solid var(--accent,#00e5ff); outline-offset:2px; } .ds-listbox { margin-top:6px; padding:4px; color:var(--ink,#d4f9ff); background:var(--glass,linear-gradient(180deg,#0a2a3ae8,#04121cf5)); border:1px solid var(--line,#17576b); border-top-color:var(--accent,#00e5ff); box-shadow:var(--glass-shadow,0 12px 30px -10px #000c); backdrop-filter:blur(10px) saturate(1.3); font:var(--fs-body,13px)/1.4 var(--font-ui,\"IBM Plex Sans Condensed\",\"Arial Narrow\",sans-serif); } .ds-option { position:relative; min-height:30px; padding:6px 24px 6px 8px; cursor:pointer; } .ds-option:hover,.ds-option.ds-active { background:#00e5ff24; outline:1px solid var(--accent,#00e5ff); outline-offset:-1px; color:var(--accent,#00e5ff); } .ds-option[aria-selected=true]::after { content:\"\"; position:absolute; right:9px; top:12px; width:5px; height:5px; border:1px solid var(--valid,#53ffa8); transform:rotate(45deg); } .ds-option[aria-disabled=true],.ds-combobox[aria-disabled=true] { opacity:.45; cursor:not-allowed; }"
+    },
+    {
+      "name": "Layer Strip",
+      "kind": "nav",
+      "refersTo": "layer-strip",
+      "description": "Compact layer navigation with scale, gateway tick and distinct allied/enemy pips.",
+      "html": "<nav aria-label=\"Space layers\"><button class=\"ds-layer\" type=\"button\" aria-pressed=\"true\" aria-label=\"Layer 0, normal space\"><b>L0</b><span class=\"ds-layer-scale\">1×</span><span class=\"ds-gateway\" title=\"Adjacent-layer gateways\">↕</span><span class=\"ds-layer-pips\"><span class=\"ds-own\">▸2</span><span class=\"ds-enemy\">◇1</span></span></button></nav>",
+      "css": ".ds-layer { display:flex; align-items:center; gap:7px; width:204px; min-height:30px; padding:3px 6px; border:0; border-left:1px solid transparent; border-radius:0; background:transparent; color:var(--ink,#d4f9ff); font:var(--fs-meta,11px)/1.5 var(--font-ui,\"IBM Plex Sans Condensed\",\"Arial Narrow\",sans-serif); text-align:left; cursor:pointer; } .ds-layer b { font-weight:600; } .ds-layer-scale { width:37px; color:var(--muted,#8cc6d7); } .ds-gateway { color:var(--amber,#ffbd38); } .ds-layer-pips { display:flex; gap:4px; margin-left:auto; font:var(--fs-meta,11px) var(--font-data,\"IBM Plex Mono\",ui-monospace,Menlo,monospace); } .ds-own { color:var(--own,#348aff); } .ds-enemy { color:var(--enemy,#ff367d); } .ds-layer[aria-pressed=true] { border-color:var(--accent,#00e5ff); background:#006b9c60; color:var(--ink,#d4f9ff); } .ds-layer:hover { color:var(--accent,#00e5ff); text-shadow:0 0 5px #00e5ff55; } .ds-layer:focus-visible { outline:2px solid var(--accent,#00e5ff); outline-offset:2px; }"
+    },
+    {
+      "name": "Capture Module Bubble",
+      "kind": "chip",
+      "refersTo": "module-bubble",
+      "description": "Circular paid-hardware bubble with the shared pale-violet capture glyph and a pickup outline.",
+      "html": "<button class=\"ds-module\" type=\"button\" aria-label=\"Capture module\" aria-pressed=\"true\" title=\"Capture module\"><svg class=\"ds-module-glyph\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M9 3L3 9L3 15L9 21 M15 3L21 9L21 15L15 21 M8 12L12 8L16 12L12 16Z\"/></svg></button>",
+      "css": ".ds-module { display:inline-flex; align-items:center; justify-content:center; flex:none; width:var(--target,30px); height:var(--target,30px); padding:0; border:1px solid var(--own,#348aff); border-radius:50%; background:#031e34; color:#5ac7ff; cursor:pointer; } .ds-module-glyph { width:var(--glyph,18px); height:var(--glyph,18px); color:#baabed; filter:drop-shadow(0 0 1.2px currentColor) drop-shadow(0 0 5px color-mix(in srgb,currentColor 55%,transparent)); } .ds-module:hover { border-color:var(--accent,#00e5ff); background:#153038; } .ds-module[aria-pressed=true] { outline:2px solid var(--accent,#00e5ff); } .ds-module:focus-visible { outline:2px solid var(--accent,#00e5ff); outline-offset:2px; } .ds-module[aria-disabled=true] { opacity:.45; cursor:not-allowed; }"
+    },
+    {
+      "name": "Selected Ship Callout",
+      "kind": "card",
+      "refersTo": "selected-callout",
+      "description": "Square hard-light glass callout with fixed Flight, Relic and Layer groups; specimen buttons do not issue game commands.",
+      "html": "<section class=\"ds-callout\" aria-label=\"Selected ship\"><div class=\"ds-callout-heading\"><h2>Surveyor</h2><button class=\"ds-callout-button\" type=\"button\" aria-label=\"Clear selection\" title=\"Clear selection\"><svg class=\"ds-callout-glyph\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\" aria-hidden=\"true\"><path d=\"M5 5L19 19 M5 19L19 5\"/></svg></button></div><div class=\"ds-verbs\" role=\"toolbar\" aria-label=\"Flight, relic and layer missions\"><div class=\"ds-verb-group\" role=\"group\" aria-label=\"Flight\"><span>Flight</span><button class=\"ds-callout-button\" type=\"button\" aria-label=\"Burn\" title=\"Burn\"><svg class=\"ds-callout-glyph\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M4 19L18 5 M10 5L18 5L18 13 M3 13L7 17\"/></svg></button></div><div class=\"ds-verb-group\" role=\"group\" aria-label=\"Relic\"><span>Relic</span><button class=\"ds-callout-button\" type=\"button\" aria-label=\"Extract\" title=\"Extract\"><svg class=\"ds-callout-glyph\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 3A9 9 0 1 0 21 12 M12 12L22 2 M16 2L22 2L22 8\"/></svg></button></div><div class=\"ds-verb-group\" role=\"group\" aria-label=\"Layer\"><span>Layer</span><button class=\"ds-callout-button\" type=\"button\" aria-label=\"Translate through gateway\" title=\"Translate through gateway\"><svg class=\"ds-callout-glyph\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M3 12L21 12 M16 7L21 12L16 17 M8 4L8 20\"/></svg></button></div></div></section>",
+      "css": ".ds-callout { width:278px; padding:12px 14px; border:0; border-top:1px solid #00e5ff99; border-radius:0; background:var(--glass,linear-gradient(180deg,#0a2a3ae8,#04121cf5)); color:var(--ink,#d4f9ff); box-shadow:var(--glass-shadow,0 12px 30px -10px #000c); backdrop-filter:blur(10px) saturate(1.3); font:var(--fs-body,13px)/1.5 var(--font-ui,\"IBM Plex Sans Condensed\",\"Arial Narrow\",sans-serif); } .ds-callout-heading { display:flex; align-items:center; gap:4px; } .ds-callout h2 { flex:1; margin:0 0 6px; color:var(--accent,#00e5ff); font:500 var(--fs-title,16px)/1.3 var(--font-ui,\"IBM Plex Sans Condensed\",\"Arial Narrow\",sans-serif); text-transform:uppercase; letter-spacing:.05em; text-shadow:0 0 8px #00e5ff66; } .ds-verbs { display:flex; flex-wrap:wrap; gap:2px 8px; margin:4px 0 6px; } .ds-verb-group { display:flex; align-items:center; gap:1px; flex:none; } .ds-verb-group>span { margin-right:4px; color:var(--muted,#8cc6d7); font-size:var(--fs-meta,11px); } .ds-callout-button { display:inline-flex; align-items:center; justify-content:center; min-width:28px; width:28px; height:30px; padding:5px; border:1px solid transparent; border-radius:0; background:transparent; color:var(--ink,#d4f9ff); cursor:pointer; } .ds-callout-glyph { width:var(--glyph,18px); height:var(--glyph,18px); flex:none; filter:drop-shadow(0 0 1.2px currentColor) drop-shadow(0 0 5px color-mix(in srgb,currentColor 55%,transparent)); } .ds-callout-button:hover { background:#153038; color:var(--accent,#00e5ff); text-shadow:0 0 5px #00e5ff55; } .ds-callout-button:focus-visible { outline:2px solid var(--accent,#00e5ff); outline-offset:2px; } .ds-callout-button[aria-disabled=true] { opacity:.45; cursor:not-allowed; } .ds-callout-button[aria-disabled=true]:hover { color:var(--muted,#8cc6d7); text-shadow:none; }"
+    },
+    {
+      "name": "Instrument Tooltip",
+      "kind": "custom",
+      "refersTo": "tooltip",
+      "description": "Compact focus/hover explanation with a square stroke and room for every unavailable reason.",
+      "html": "<div class=\"ds-tooltip\" role=\"tooltip\">Orders are sealed at this boundary.\nWait for the current request to finish.</div>",
+      "css": ".ds-tooltip { max-width:270px; padding:7px 10px; border:1px solid var(--line2,#258ca6); border-radius:0; background:#08161ff5; color:var(--ink,#d4f9ff); font:var(--fs-body,13px)/1.5 var(--font-ui,\"IBM Plex Sans Condensed\",\"Arial Narrow\",sans-serif); white-space:pre-line; pointer-events:none; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Holographic CIC",
+    "overview": "Use the fine luminous geometry of early science-fiction vector/holographic CG, including the original *Ghost in the Shell* film. Give players a dark, information-dense tactical instrument with enough negative space to read its map, trajectories and evidence.\n\nKeep the playable geometry two-dimensional. Use hard-light glass for compact controls, sharp cores with restrained halos for active geometry, and unglowed hairlines for reference geometry. Reject fake altitude, parallax, cockpit frames, scanlines, glitch effects and excessive bloom.",
+    "keyCharacteristics": [
+      "Near-black field with role-specific luminous colour.",
+      "Square glass instruments; circular hardware bubbles and geometric map marks.",
+      "Condensed interface type and monospaced measurements.",
+      "Content-sized overlays and ship-anchored command callouts."
+    ],
+    "rules": [
+      { "name": "The Signal Role Rule", "body": "Preserve affiliation, intelligence and confirmation colours; add shape or text for state instead of relying on colour alone.", "section": "colors" },
+      { "name": "The Content Boundary Rule", "body": "End an instrument at its content; do not add empty panel tails or turn short controls into opaque full-height sidebars.", "section": "layout" },
+      { "name": "The Sharp Core Rule", "body": "Retain a crisp geometric stroke beneath its halo; do not glow reference geometry or substitute bloom for legibility.", "section": "elevation" }
+    ],
+    "dos": [
+      "Do reuse shared palette roles, glyphs, type stacks and instrument styles.",
+      "Do keep map geometry two-dimensional and protect it from oversized overlays.",
+      "Do retain sharp luminous cores, unglowed references and the documented cross-layer alpha exception.",
+      "Do pair colour with glyph shape/text, show keyboard focus, and respect reduced motion."
+    ],
+    "donts": [
+      "Don't add fake altitude, parallax, cockpit frames, scanlines, glitches or excessive bloom.",
+      "Don't add explanatory subtitles; use hover/focus tooltips, `?` help or the specification.",
+      "Don't replace bounded glass instruments with full-height sidebars or nested decorative cards.",
+      "Don't recolour shared pale-violet evidence marks or hardware tints to match a simplified palette summary."
+    ]
+  }
+}

@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pattern workshop · cbeams</title>
+<link rel="stylesheet" href="tactical-ui.css">
+<link rel="stylesheet" href="pattern-workshop.css">
+</head>
+<body data-instrument="pattern-workshop">
+<nav class="corner-controls" aria-label="Menu and help">
+  <button id="workshopHelp" class="icon-button" aria-label="Workshop help"></button>
+  <details class="instrument-menu"><summary data-menu-icon aria-label="Menu">Menu</summary><div class="menu-content">
+    <a href="/system.html">Relic Run</a><a href="/game.html">Tactical laboratory</a>
+  </div></details>
+</nav>
+<main id="workshop" aria-label="Pattern workshop">
+  <div id="plot" role="tabpanel" aria-label="Formation diagram" tabindex="0"
+    aria-description="Wheel or plus and minus to zoom. Drag empty space or use the arrow keys to pan. Home fits the formation.">
+    <svg id="geometry" aria-hidden="true"></svg>
+    <div id="markers" role="group" aria-label="Formation slots"></div>
+  </div>
+  <section id="draft-tools" class="work-instrument" aria-label="Pattern draft">
+    <div class="work-row">
+      <button id="library-toggle" aria-expanded="false" aria-controls="library">Library</button>
+      <label class="sr-only" for="pattern-title">Pattern title</label>
+      <input id="pattern-title" type="text" maxlength="60" autocomplete="off" spellcheck="false" aria-describedby="title-error pattern-type title-count">
+      <span id="pattern-type" class="work-muted" tabindex="0"></span>
+      <output id="title-count" for="pattern-title" aria-label="Title length"></output>
+      <button id="new-pattern" class="icon-button" aria-label="New pattern"></button>
+    </div>
+    <div id="title-error" class="field-error" hidden></div>
+    <div class="work-row node-row">
+      <div id="node-path" class="work-row" aria-label="Pattern branch"></div>
+      <button id="composition-toggle" aria-expanded="false" aria-controls="composition">Composition</button>
+      <output id="tree-counts" aria-label="Nesting depth and expanded children"></output>
+    </div>
+    <div class="work-row variant-row">
+      <div id="variants" role="tablist" aria-label="Formation variants"></div>
+      <button id="undo-structure" class="icon-button" aria-label="Undo structural edit"></button>
+      <button id="redo-structure" class="icon-button" aria-label="Redo structural edit"></button>
+      <button id="add-variant" class="icon-button" aria-label="Duplicate formation variant"></button>
+      <button id="fit-plot" class="icon-button" aria-label="Fit formation"></button>
+    </div>
+  </section>
+  <section id="library" class="work-instrument" aria-labelledby="library-title" hidden>
+    <header class="work-row"><h2 id="library-title">Pattern library</h2><button id="library-close" class="icon-button" aria-label="Close library"></button></header>
+    <form id="connect" class="work-row" hidden>
+      <label class="sr-only" for="capability">Workshop capability</label>
+      <input id="capability" type="password" placeholder="Workshop capability" autocomplete="off" spellcheck="false" aria-describedby="library-error">
+      <button>Connect</button>
+    </form>
+    <div id="library-content" hidden>
+      <div class="work-row library-actions">
+        <button id="library-refresh" class="icon-button" aria-label="Refresh library"></button>
+        <output id="library-count" aria-label="Patterns in library"></output>
+        <button id="import-toggle" aria-expanded="false" aria-controls="import-form">Import…</button>
+      </div>
+      <div id="fork-controls" class="work-row" hidden>
+        <label for="fork-title">Fork name</label>
+        <input id="fork-title" maxlength="60">
+        <button type="button" id="confirm-fork">Create fork</button>
+      </div>
+      <form id="import-form" hidden>
+        <div class="work-row"><input id="import-file" type="file" accept=".json,application/json" aria-label="Pattern JSON" hidden>
+          <button type="button" id="pick-import-file" aria-describedby="import-filename import-error">Choose JSON…</button>
+          <span id="import-filename" role="status"></span>
+          <button id="import-pattern">Import</button></div>
+        <div id="import-error" class="field-error" hidden></div>
+      </form>
+      <ul id="library-list" aria-label="Saved patterns"></ul>
+      <div class="work-row page-controls"><button id="library-previous">Previous</button><button id="library-next">Next</button></div>
+      <form id="revision-form" hidden>
+        <label for="library-revision">Revision history</label>
+        <div class="work-row"><input id="library-revision" type="number" min="1" step="1" aria-describedby="revision-range library-error">
+          <span id="revision-range"></span></div>
+        <div class="work-row library-actions">
+          <button id="open-revision">Open revision</button>
+          <button type="button" id="fork-revision">Fork revision</button>
+          <button type="button" id="export-revision">Export</button>
+          <button type="button" id="use-child" hidden>Attach child</button>
+        </div>
+      </form>
+    </div>
+    <div id="library-error" class="field-error" role="alert" hidden></div>
+    <div id="library-status" role="status"></div>
+  </section>
+  <section id="composition" class="work-instrument" aria-labelledby="composition-title" hidden>
+    <header class="work-row"><h2 id="composition-title">Composition</h2><button id="composition-close" class="icon-button" aria-label="Close composition"></button></header>
+    <div id="composition-counts" class="work-row"></div>
+    <form id="add-member">
+      <label for="member-source">Slot source</label>
+      <div class="work-row"><select id="member-source"></select><button id="place-member">Add slot</button></div>
+    </form>
+    <div id="member-list"></div>
+    <div id="node-fields"></div>
+    <div id="composition-error" class="field-error" role="alert" hidden></div>
+  </section>
+  <aside id="formation-note" aria-label="Zone and approach">
+    <button id="formation-precision" aria-label="Formation precision" aria-expanded="false" aria-controls="formation-settings"></button>
+  </aside>
+  <section id="formation-settings" class="work-instrument" aria-label="Formation precision" hidden></section>
+  <section id="selection" class="work-instrument" aria-label="Selected slot" hidden>
+    <header class="work-row"><h2 id="selection-title"></h2><button id="selection-close" class="icon-button" aria-label="Clear selection"></button></header>
+    <div id="selection-coordinate"></div>
+    <div id="selection-error" class="field-error" role="alert" hidden></div>
+    <div class="work-row" id="selection-tools">
+      <button id="slot-precision" class="icon-button" aria-label="Slot precision" aria-expanded="false" aria-controls="selection-editor"></button>
+      <button id="show-kit" aria-expanded="false" aria-controls="selection-editor">Kit</button>
+      <button id="show-doctrine" aria-expanded="false" aria-controls="selection-editor">Doctrine</button>
+      <button id="edit-child" hidden>Edit child</button>
+    </div>
+    <output id="doctrine-role"></output>
+    <div id="selection-editor"></div>
+  </section>
+  <section id="save-tools" class="work-instrument" aria-label="Save pattern" data-tip-placement="above">
+    <div id="conflict" hidden>
+      <strong id="conflict-text"></strong>
+      <div class="work-row"><button id="load-head">Open latest…</button><button id="save-fork">Save draft as fork</button></div>
+    </div>
+    <div id="draft-error" class="field-error" role="alert" hidden></div>
+    <output id="draft-notice" hidden></output>
+    <div class="work-row">
+      <span id="draft-state" role="status"></span>
+      <button id="pattern-count-issue" type="button" class="work-amber" data-tip-placement="above" hidden></button>
+      <button id="test-in-skirmish" type="button" data-tip="Open a SYSTEM test for this saved revision.">Test in skirmish</button>
+      <button id="save" class="confirm-action" data-tip="Save the current draft as an immutable library revision.">Save revision</button>
+    </div>
+  </section>
+  <div id="gesture-status" class="sr-only" role="status"></div>
+  <div id="kit-pickup-status" class="sr-only" role="status"></div>
+</main>
+<dialog id="discard" class="instrument-dialog" aria-labelledby="discard-title">
+  <h2 id="discard-title">Discard unsaved edits?</h2>
+  <form method="dialog" class="work-row"><button value="cancel" autofocus>Keep editing</button><button value="discard">Discard edits</button></form>
+</dialog>
+<dialog id="import-repair" class="instrument-dialog" aria-labelledby="import-repair-title">
+  <h2 id="import-repair-title">Unsaved import draft</h2>
+  <form id="repair-form">
+    <label for="repair-json">Pattern JSON</label>
+    <textarea id="repair-json" spellcheck="false" aria-describedby="repair-error"></textarea>
+    <div id="repair-error" class="field-error" role="alert"></div>
+    <div class="work-row"><button type="button" id="cancel-repair">Discard import</button><button type="submit">Apply draft</button></div>
+  </form>
+</dialog>
+<dialog id="help" class="instrument-dialog" aria-labelledby="help-title">
+  <button data-close-dialog class="dialog-close" aria-label="Close workshop help"></button>
+  <h2 id="help-title">Pattern workshop</h2>
+  <dl class="work-help">
+    <dt>Move a slot</dt><dd>Drag its glyph. On the keyboard, focus a slot, press Space, move with arrows, Enter to drop or Escape to cancel. Shift moves ten steps.</dd>
+    <dt>Frame the map</dt><dd>Scroll to zoom around the pointer; drag empty space to pan. With the map focused, use plus or minus to zoom, arrows to pan, and Home to fit.</dd>
+    <dt>Local frame</dt><dd>Up is forward, right is positive lateral. The reference axis names the binding; no world or receiver data is used.</dd>
+    <dt>Role kit</dt><dd>A kit can hold up to 64 modules. More than eight of a kind requires transfers or merges in fleet assembly. Fix count reopens an unfinished count; Escape clears it.</dd>
+    <dt>Doctrine review</dt><dd>Choose the fields the compiler may edit. Run the synthetic fixtures, then explicitly accept. Structured review works without an optional compiler provider.</dd>
+    <dt>Library access</dt><dd>The workshop capability stays in this tab’s memory. Saving, valid imports and forks create private immutable revisions. Repair invalid imports as drafts before saving.</dd>
+  </dl>
+</dialog>
+<script src="ordinary-parameters.js"></script>
+<script src="module-physics.js"></script>
+<script src="fair-plans.js"></script>
+<script src="tactical-ui.js"></script>
+<script src="pattern-schema.js"></script>
+<script src="pattern-workshop.js"></script>
+</body>
+</html>

@@ -1,0 +1,44 @@
+"use strict";
+const test = require("node:test"), assert = require("node:assert/strict");
+const { setDevFlags } = require("../dev-flags.cjs");
+const off = () => setDevFlags({ checks: false, proof: false, replay: false, metrics: false, experiment: false });
+test.beforeEach(off);
+test.afterEach(off);
+test("disabled tooling never validates, exports, samples, records or hashes supplied data", async () => {
+  const never = () => { throw new Error("disabled producer ran"); };
+  const data = new Proxy({}, { ownKeys: never, get: never });
+  const Resources = require("../resource-monitor.cjs"), Truth = require("../truth-ledger-store.cjs");
+  const Work = require("../officer-work-budget.cjs"), Store = require("../officer-work-store.cjs");
+  assert.equal(Resources.createRecorder({ observeGC: true }), null);
+  assert.equal(Resources.createMonitor(), null);
+  assert.equal(Resources.createOperatorMonitor({ setTimer: never }), null);
+  assert.equal(Resources.recordSafely(data, "anything"), false);
+  Resources.instrumentHTTP(data, data, data);
+  assert.equal(Truth.createTruthLedger({ config: data }), null);
+  assert.deepEqual(Truth.moduleStates(data), []);
+  assert.equal(Store.configuration(data), null);
+  assert.equal(Work.createWorkBudget({ profile: data }), null);
+  const store = Store.createOfficerWorkStore({ config: data, writeJSON: never });
+  store.assertEngine(data, data);
+  assert.equal(await store.open(data), null);
+  const Closeout = require("../system-player-run.cjs");
+  for (const action of ["prepare", "submit", "status"])
+    assert.deepEqual(await Closeout[action]({ playerFile: "must-not-be-read" }), { debriefStatus: "disabled" });
+});
+test("metrics opt-in collects only actual enabled readouts and executes samplers", () => {
+  const Law = require("../spectral-law.js"), before = Law.readoutMeter();
+  const args = { width: Math.PI, signalScale: 1 };
+  const quiet = Law.readout([1], args, 1573);
+  assert.deepEqual(Law.readoutMeter(), before);
+  setDevFlags({ metrics: true });
+  assert.deepEqual(Law.readout([1], args, 1573), quiet);
+  assert.equal(Law.readoutMeter().bandReadouts, before.bandReadouts + 1);
+  const recorder = require("../resource-monitor.cjs").createRecorder();
+  recorder.httpRequest(4);
+  assert.equal(recorder.snapshot().metrics.httpRequestBytes, 4);
+  setDevFlags({ metrics: false });
+  recorder.httpRequest(new Proxy({}, { get() { throw new Error("disabled metrics read"); } }));
+  recorder.recordTurn(new Proxy({}, { ownKeys() { throw new Error("disabled metrics inspected"); } }));
+  assert.equal(recorder.snapshot(), null);
+  recorder.close();
+});

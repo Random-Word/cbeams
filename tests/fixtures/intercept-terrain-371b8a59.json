@@ -1,0 +1,252 @@
+{
+  "source": "371b8a59 a-8 retained staging candidate; 1.0066979986 km minimum surface clearance against 1.2 km hull",
+  "bodies": [
+    {
+      "id": "star",
+      "name": "Cinder",
+      "kind": "star",
+      "parentId": null,
+      "radius": 100000,
+      "mu": 20000000000
+    },
+    {
+      "id": "planet-1",
+      "name": "Ember",
+      "kind": "planet",
+      "parentId": "star",
+      "radius": 1411.9404844241217,
+      "mu": 7695.407550781965,
+      "orbitRadius": 640310.6527985074,
+      "phase": 1.2069360871268422,
+      "direction": 1,
+      "period": 64386.66856806357
+    },
+    {
+      "id": "planet-1-moon-1",
+      "name": "Ember 1",
+      "kind": "moon",
+      "parentId": "planet-1",
+      "radius": 99.84551618341357,
+      "mu": 107.16972009278834,
+      "orbitRadius": 13472.287649009379,
+      "phase": 4.091698931958495,
+      "direction": 1,
+      "period": 316789.7124573369
+    },
+    {
+      "id": "planet-2",
+      "name": "Vesper",
+      "kind": "planet",
+      "parentId": "star",
+      "radius": 857.083020079881,
+      "mu": 14343.121433164924,
+      "orbitRadius": 1070164.1377448104,
+      "phase": 1.1659752440290285,
+      "direction": 1,
+      "period": 139118.68179186355
+    },
+    {
+      "id": "planet-2-moon-1",
+      "name": "Vesper 1",
+      "kind": "moon",
+      "parentId": "planet-2",
+      "radius": 140.08688271511346,
+      "mu": 93.6555579956621,
+      "orbitRadius": 15004.095769859849,
+      "phase": 0.045832900118544594,
+      "direction": 1,
+      "period": 272720.48812219466
+    },
+    {
+      "id": "planet-2-moon-2",
+      "name": "Vesper 2",
+      "kind": "moon",
+      "parentId": "planet-2",
+      "radius": 153.30740994773805,
+      "mu": 66.63157319650054,
+      "orbitRadius": 29282.502755173482,
+      "phase": 4.562285434072342,
+      "direction": 1,
+      "period": 743558.7924323772
+    },
+    {
+      "id": "planet-3",
+      "name": "Morrow",
+      "kind": "planet",
+      "parentId": "star",
+      "radius": 1546.3406723923981,
+      "mu": 23511.272434145212,
+      "orbitRadius": 1757513.2762864232,
+      "phase": 3.707402923390068,
+      "direction": 1,
+      "period": 292791.0422137033
+    },
+    {
+      "id": "planet-3-moon-1",
+      "name": "Morrow 1",
+      "kind": "moon",
+      "parentId": "planet-3",
+      "radius": 130.31120462343097,
+      "mu": 149.4331793859601,
+      "orbitRadius": 14815.885376185179,
+      "phase": 2.822875141474683,
+      "direction": 1,
+      "period": 209015.36316551064
+    },
+    {
+      "id": "planet-3-moon-2",
+      "name": "Morrow 2",
+      "kind": "moon",
+      "parentId": "planet-3",
+      "radius": 67.95716233551502,
+      "mu": 43.86371816508472,
+      "orbitRadius": 34050.986457732506,
+      "phase": 4.517654855121013,
+      "direction": 1,
+      "period": 728251.4229044886
+    },
+    {
+      "id": "planet-4",
+      "name": "Rime",
+      "kind": "planet",
+      "parentId": "star",
+      "radius": 963.1536765489727,
+      "mu": 13009.687561076134,
+      "orbitRadius": 2681165.2970882133,
+      "phase": 0.6179598248957108,
+      "direction": 1,
+      "period": 551690.1733358706
+    },
+    {
+      "id": "planet-4-moon-1",
+      "name": "Rime 1",
+      "kind": "moon",
+      "parentId": "planet-4",
+      "radius": 137.7522906428203,
+      "mu": 128.28011537902057,
+      "orbitRadius": 14703.219553176314,
+      "phase": 3.4923220551057326,
+      "direction": 1,
+      "period": 277785.83228244074
+    },
+    {
+      "id": "planet-4-moon-2",
+      "name": "Rime 2",
+      "kind": "moon",
+      "parentId": "planet-4",
+      "radius": 152.22140323836356,
+      "mu": 56.12367879599333,
+      "orbitRadius": 29384.939562529325,
+      "phase": 2.0106046022320605,
+      "direction": 1,
+      "period": 784835.4859269741
+    }
+  ],
+  "ship": {
+    "x": 168494.14644941216,
+    "y": 1051290.0046667433,
+    "vx": -46.3076447681304,
+    "vy": 7.036605892718204,
+    "layer": 0,
+    "radius": 1.2,
+    "inventory": [
+      {
+        "id": "a-8:drive-1",
+        "type": "drive",
+        "hp": 18,
+        "maxHp": 18,
+        "mass": 1,
+        "structureMass": 0,
+        "coldSignature": 0.09999999999999999,
+        "crossSection": 0.48,
+        "serial": 814357289
+      },
+      {
+        "id": "a-8:drive-2",
+        "type": "drive",
+        "hp": 18,
+        "maxHp": 18,
+        "mass": 1,
+        "structureMass": 0,
+        "coldSignature": 0.09999999999999999,
+        "crossSection": 0.48,
+        "serial": 1592615514
+      },
+      {
+        "id": "a-8:warhead-1",
+        "type": "warhead",
+        "hp": 24,
+        "maxHp": 24,
+        "mass": 1,
+        "structureMass": 0,
+        "coldSignature": 0.09999999999999999,
+        "crossSection": 0.48,
+        "serial": 3146309557
+      }
+    ],
+    "systems": {
+      "navigation": {
+        "mode": "coast",
+        "heading": 5.8904862255,
+        "power": 1,
+        "duration": 10,
+        "targetId": null
+      },
+      "sensor": {
+        "mode": "off",
+        "heading": 5.8904862255,
+        "width": 6.283185307179586,
+        "active": false,
+        "targetId": null
+      },
+      "shield": {
+        "enabled": false,
+        "mode": "fixed",
+        "heading": 5.8904862255,
+        "width": 1.2,
+        "targetId": null,
+        "strategy": "steady"
+      },
+      "deceiver": {
+        "effect": "none",
+        "mode": "fixed",
+        "heading": 5.8904862255,
+        "width": 2.5,
+        "targetId": null,
+        "signalTargetId": "self"
+      },
+      "laser": {
+        "enabled": false,
+        "mode": "auto",
+        "heading": 5.8904862255,
+        "width": 6.283185307179586,
+        "targetId": null,
+        "priority": "time-to-impact",
+        "shieldPriority": "ignore",
+        "firePolicy": "standard"
+      },
+      "launch": {
+        "confidence": 0.85,
+        "priority": "grouped"
+      }
+    }
+  },
+  "target": {
+    "id": "contact-a-8-3",
+    "kind": "track",
+    "layer": 0,
+    "x": 172541.04466910133,
+    "y": 1057094.3785475448,
+    "vx": -57.694368279168984,
+    "vy": 8.895543673793947,
+    "epoch": 5400.017699261962,
+    "positionSigma": 60.1366323177164,
+    "velocitySigma": 1.6111921563043443
+  },
+  "start": 5400.017699261962,
+  "duration": 167.05000000000018,
+  "force": {
+    "x": 0.4611414582027092,
+    "y": 1.3147655617263536
+  }
+}

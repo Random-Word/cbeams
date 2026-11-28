@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cbeams — Relic Run replays</title>
+<link rel="stylesheet" href="tactical-ui.css">
+<link rel="stylesheet" href="replays.css">
+</head>
+<body data-instrument="replay">
+<canvas id="map" aria-label="Replay map. Drag to pan; wheel/trackpad to zoom; click a vessel to inspect." tabindex="0"></canvas>
+<nav class="tools" aria-label="Replay controls">
+  <button id="archive" class="icon-button" title="Choose replay" aria-label="Replays" data-icon="menu"></button>
+  <label class="perspective-control">Perspective <select id="perspective" aria-label="Perspective" data-tip="A/B: evidence delivered at this epoch. Truth: privileged post-match geometry."><option value="a">Side A · evidence</option><option value="b">Side B · evidence</option><option value="truth">TRUTH · post-match</option></select></label>
+  <label>Layer <select id="layer" aria-label="Layer"><option value="0">0 · normal</option><option value="1">1 · fold</option><option value="2">2 · deep fold</option></select></label>
+  <button id="fit" class="icon-button" title="Fit layer (F)" aria-label="Fit layer" data-icon="fit"></button>
+  <button id="focus" class="icon-button" title="Focus selection (C)" aria-label="Focus selection" data-icon="focus"></button>
+  <button id="follow" class="icon-button" title="Follow selection without changing zoom; pan to release. Select a cargo pip to follow its current carrier." aria-label="Follow selection" aria-pressed="false" data-icon="follow"></button>
+  <button id="facings" class="icon-button" title="Hardware facings (V): cyan sensor rings (360°) or wedges (directional); dotted outer = passive listening, solid inner = active emission. Long dashes = legacy coverage, channel unavailable. Inactive sensors omitted. Screen-space glyphs, not detection ranges. Shield close arcs (dashed when lowered/cooling/depleted), deception dashed wedges, laser aim arcs. Own hardware only outside post-match truth." aria-label="Hardware facings" aria-pressed="true" data-icon="sensor"></button>
+  <button id="forensic" class="labelled-icon" title="Raw records, source digests and hardware JSON (D); preference remembered." aria-label="Forensic data" aria-pressed="false" data-icon="precision"><span>Forensic</span></button>
+  <button id="help" class="icon-button" title="Replay help" aria-label="Replay help" data-icon="help"></button>
+</nav>
+<output id="status" aria-live="polite">Choose a recorded expedition.</output>
+<aside id="outcome" hidden aria-label="Post-match result">
+  <button id="outcomeToggle" aria-expanded="false" aria-controls="outcomeDetails" data-tip="Reveal the post-match result, or watch to the end. Explicit expand/collapse choices are remembered."><span>Result</span><span class="outcome-chevron" aria-hidden="true"></span></button>
+  <div id="outcomeDetails" hidden><h2 id="outcomeResult"></h2><dl id="outcomeRows"></dl></div>
+</aside>
+<aside id="selection" hidden aria-label="Selected object"></aside>
+<aside id="forensicPanel" hidden aria-label="Forensic reference">
+  <h2>Forensic reference</h2>
+  <details><summary>Source verification</summary><pre id="source"></pre></details>
+  <details><summary>Past event records</summary><pre id="rawEvents"></pre></details>
+</aside>
+<footer id="transport" data-tip-anchor>
+  <div class="time-row"><output id="clock">0 s</output><output id="epoch" tabindex="0" data-tip="Compatible positions interpolate between recorded samples. Hardware, cargo, score and delivered evidence stay at the actual frame epoch. Reduced motion disables interpolation, not playback.">Actual frame</output><output id="score" aria-label="Extractions at playback time">A 0 : 0 B</output></div>
+  <div class="replay-timeline" data-tip-placement="above">
+    <input id="scrub" type="range" min="0" max="1" step="any" value="0" aria-label="Replay time" data-tip="Drag to seek. Only past ticks appear. Comma/period jump between already-reached events; Home/End explicitly skip to the start/end.">
+    <div id="eventTicks" aria-label="Past replay events" role="group"></div>
+  </div>
+  <div class="play-row">
+    <button id="previous" class="icon-button" aria-label="Previous decision" title="Previous decision ([)" data-icon="previous"></button>
+    <button id="play" class="icon-button" aria-label="Play" title="Play/pause (Space)" data-icon="play"></button>
+    <button id="next" class="icon-button" aria-label="Next decision" title="Next decision (])" data-icon="next"></button>
+    <button id="event" title="Skip to next known/public event (E); reveals the first actual sample at or after its clock.">Skip to event</button>
+    <select id="eventKind" aria-label="Event seek filter"><option value="">Key events</option><option value="relic-extracted|score">Extraction</option><option value="separat|merg">Regroup</option><option value="captur|acquir|pickup|extraction-state">Capture</option><option value="translation">Gateway transit</option><option value="mode|flight-leg|tactical|strategic">Mode</option><option value="destroy|damage|kill|fire|laser|blast">Combat</option></select>
+    <select id="speed" aria-label="Playback speed"><option value="1">1×</option><option value="30">30×</option><option value="300" selected>300× · tactical 10×</option><option value="1800">1800×</option></select>
+    <output id="eventLabel"></output>
+  </div>
+</footer>
+<dialog id="archiveDialog" class="instrument-dialog" aria-label="Replay history">
+  <header><h2>Recorded expeditions</h2><button id="closeArchive" class="icon-button" title="Close history" aria-label="Close history" data-icon="close"></button></header>
+  <label><input id="unfinished" type="checkbox"> Include unfinished / potentially live matches</label>
+  <p id="archiveStatus">Loading archives…</p><div id="matches"></div>
+  <a href="/system.html">Return to Relic Run</a>
+</dialog>
+<dialog id="helpDialog" class="instrument-dialog" aria-label="Replay help">
+  <header><h2>Replay shortcuts</h2><button id="closeHelp" class="icon-button" title="Close help" aria-label="Close help" data-icon="close"></button></header>
+  <dl class="shortcut-list">
+    <dt>Play / pause</dt><dd><kbd>Space</kbd></dd>
+    <dt>Previous / next decision</dt><dd><kbd>[</kbd> / <kbd>]</kbd></dd>
+    <dt>Previous / next reached event</dt><dd><kbd>,</kbd> / <kbd>.</kbd></dd>
+    <dt>Past tick selection / jump</dt><dd>Left / right / <kbd>Enter</kbd></dd>
+    <dt>Skip to next event</dt><dd><kbd>E</kbd></dd>
+    <dt>Start / end</dt><dd><kbd>Home</kbd> / <kbd>End</kbd></dd>
+    <dt>Layer</dt><dd><kbd>0</kbd> / <kbd>1</kbd> / <kbd>2</kbd></dd>
+    <dt>Fit / focus</dt><dd><kbd>F</kbd> / <kbd>C</kbd></dd>
+    <dt>Forensic data</dt><dd><kbd>D</kbd></dd>
+    <dt>Hardware facings</dt><dd><kbd>V</kbd></dd>
+    <dt>Pan / zoom</dt><dd>Arrow keys / <kbd>+</kbd> / <kbd>−</kbd></dd>
+    <dt>Clear selection</dt><dd><kbd>Escape</kbd></dd>
+  </dl>
+  <a href="/spec.html" target="_blank" rel="noopener">Game specification</a>
+</dialog>
+<script src="ordinary-parameters.js"></script>
+<script src="tactical-ui.js"></script>
+<script src="replays.js"></script>
+</body>
+</html>

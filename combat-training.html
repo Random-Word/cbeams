@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Combat training workbench</title>
+<style>
+:root{color-scheme:dark;--bg:#080d10;--panel:#0d171d;--ink:#d8e6e8;--muted:#8fa7ae;--accent:#7fe0cf;--line:#27404a;--warn:#ffcf70;--bad:#ff8d8d;--own:#7fb7ff;--foe:#ff9a7a;--mis:#ffd36b;--dec:#d4a2ff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,sans-serif}
+header{padding:12px 20px 2px;max-width:1600px;margin:auto}
+h1{font-size:1.15rem;margin:0 0 2px;color:#eef9fa}
+h2{font-size:.75rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0 0 6px;font-weight:600}
+a{color:var(--accent)}p{margin:4px 0}.muted{color:var(--muted)}
+[hidden]{display:none!important}
+.layout{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(320px,1fr);gap:14px;padding:8px 20px 40px;max-width:1600px;margin:auto}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:10px 12px;margin-bottom:10px}
+canvas{display:block;width:100%;height:auto;background:#05090c;border:1px solid var(--line)}
+#plot{aspect-ratio:4/3;max-width:min(100%,calc(55vh * 4 / 3));margin:0 auto;cursor:grab}
+#strip{height:46px;margin-top:6px}
+label{display:inline-flex;align-items:center;gap:6px}
+input[type=number],input[type=text]{width:6.5em;background:#08131a;color:var(--ink);border:1px solid var(--line);border-radius:2px;padding:3px 5px;font:inherit}
+input[type=text]{width:11em}
+input[type=range]{width:100%;accent-color:var(--accent)}
+select,button{background:#12303a;color:var(--ink);border:1px solid #3a5f6b;border-radius:2px;padding:4px 10px;font:inherit}
+button{cursor:pointer}button:hover:not(:disabled){background:#1b414d}
+button.primary{border-color:var(--accent)}button.dirty{background:#4a3d12;border-color:var(--warn);color:var(--warn)}
+:disabled{opacity:.45;cursor:not-allowed}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;margin:5px 0}
+.prm{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:4px 0}
+.prm span.u{color:var(--muted);font-size:12px}
+.prm.changed label{color:var(--warn)}
+.notice{border-left:3px solid var(--line);padding:3px 10px;margin:6px 0;background:#0a1318}
+.notice.warn{border-color:var(--warn);color:var(--warn)}.notice.bad{border-color:var(--bad);color:var(--bad)}.notice.busy{border-color:var(--accent);color:var(--accent)}
+.dev{border-left:3px solid var(--bad);padding-left:8px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:13px}
+th,td{text-align:left;padding:2px 8px 2px 0;border-top:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:500}
+details{margin:5px 0}summary{cursor:pointer;color:var(--muted)}
+ol,ul{margin:3px 0;padding-left:20px}
+#events{max-height:300px;overflow:auto}
+#events tr{cursor:pointer}#events tr.past{color:var(--ink)}#events tr.future{color:var(--muted)}#events tr.cur{background:#14303a}
+progress{width:10em}
+#fatal{display:none;border:1px solid var(--bad);color:var(--bad);padding:8px 12px;margin:8px 20px;max-width:1560px;white-space:pre-wrap}
+.brief{border-left:3px solid var(--accent);padding:2px 10px;margin:8px 0;background:#0a1318}.brief h3{margin:0 0 3px;font-size:.95rem;color:#eef9fa}.brief table{font-size:12px}
+.k{cursor:help;border-bottom:1px dotted var(--muted)}
+</style>
+</head>
+<body>
+<header>
+  <h1>Combat training workbench</h1>
+  <p class="muted">Training scenarios built on a stated, uncalibrated model: sneak past or attack ships, defend against missiles with sensors cueing an active targeter, lasers, warheads and shields. Defence decisions use only estimated contacts. Truth is shown only to help you learn. <a href="game.html">Play the tactical game</a> · <a href="spec.html">spec.html</a> · <a href="sensor-lab.html">sensor-lab.html</a>.</p>
+  <a href="pattern-workshop.html?test">Test a pattern in SYSTEM skirmish</a>
+</header>
+<div id="fatal" role="alert"></div>
+<div class="layout">
+<main>
+  <div class="panel">
+    <h2 id="stageTitle">Plan match</h2>
+    <div class="row">
+      <span id="presetWrap"><label for="preset">Preset scenario</label> <select id="preset"></select></span>
+      <button id="run" class="primary" title="Simulate with the staged parameters. Edits do not take effect until you press this.">Run</button>
+      <button id="cancel" disabled>Cancel</button>
+      <progress id="progress" max="1" value="0" hidden></progress>
+      <span id="runState" class="muted"></span>
+    </div>
+    <div id="notes"></div>
+    <canvas id="plot" width="1000" height="750" role="img" aria-label="Plan view of bodies, trails, contacts, laser pulses, shields and blasts at the selected time. Drag to pan, wheel to zoom."></canvas>
+    <canvas id="strip" width="1000" height="46" aria-label="Event timeline"></canvas>
+    <div class="row">
+      <span class="muted">Replay:</span><button id="play" disabled>Play</button>
+      <label for="speed">Rate</label><select id="speed"><option value="1">1×</option><option value="2">2×</option><option value="5" selected>5×</option><option value="10">10×</option><option value="30">30×</option></select>
+      <input id="scrub" type="range" min="0" max="0" step="1" value="0" disabled style="flex:1;min-width:10em" aria-label="Scrub simulated time">
+      <output id="timeOut" class="muted">t = —</output>
+    </div>
+    <div class="row">
+      <label title="Estimated: the defender's contacts with their uncertainty, plus own assets. Truth: developer view of every true body, which defence logic never sees."><input type="checkbox" id="showTruth"> Developer truth (enemy true positions)</label>
+      <label><input type="checkbox" id="showContacts" checked> Estimated contacts</label>
+      <label title="Wedge shows window heading and width. Drawn length is a fixed visual extent, not the sensor range."><input type="checkbox" id="showCones" checked> Sensor windows</label>
+      <label><input type="checkbox" id="showFuture"> Full paths</label>
+      <button id="fit">Fit view</button>
+    </div>
+    <p id="legend" class="muted"></p>
+  </div>
+  <details class="panel" id="evPanel">
+    <summary>Event log: measurement and engagement timeline <span class="muted">(developer-truth diagnostics)</span></summary>
+    <div class="row"><label for="evFilter">Show</label><select id="evFilter"></select><button id="evPrev">◀</button><button id="evNext">▶</button><label><input type="checkbox" id="evFollow" checked> Follow cursor</label><span id="evRange" class="muted"></span><span class="muted">Click a row to seek. Without Developer truth, events about enemy bodies are hidden. Confidence and hit scores are uncalibrated model estimates, conditional on the scenario noise model.</span></div>
+    <div id="events"><table><thead><tr><th>t (s)</th><th>Event</th><th>Actors</th><th>Reason and numbers</th></tr></thead><tbody id="evBody"></tbody></table></div>
+  </details>
+</main>
+<aside>
+  <div class="panel" id="planPanel">
+    <h2>Match <span class="muted">(authored defense vs authored attack)</span></h2>
+    <div class="row"><label for="planMatch">Matchup</label><select id="planMatch" style="max-width:100%"></select></div>
+    <div class="row"><label for="planRatio" title="Attacker budget as a multiple of what the defender spent.">Material</label><select id="planRatio"><option value="0.5">Defensive advantage (0.5×)</option><option value="1" selected>Parity (1×)</option><option value="2">Attacker advantage (2×)</option><option value="4">Overwhelming (4×)</option></select></div>
+    <div id="planErr" role="alert"></div>
+    <p class="muted" id="planFairNote">Fair terminal study: the attacker flies on paid seekers from a coarse public prior and cannot see the fleet in advance; the defense layout is disclosed. Candidates here are representative, not the only legal builds.</p>
+    <p class="muted" id="planLegacyNote" hidden>Legacy catalog: attackers fly pre-solved courses against a disclosed defense; this is not the paid-seeker fair competition.</p>
+    <div id="briefDef" class="brief"></div>
+    <div id="briefAtk" class="brief"></div>
+    <div id="planOutcome"></div>
+    <details id="planAdv"><summary>Advanced: pairing, policy, seed, control, sweeps</summary>
+      <div class="row"><label for="planDef">Defense</label><select id="planDef"></select></div>
+      <div class="row"><label for="planAtk">Attack</label><select id="planAtk"></select></div>
+      <div class="row"><label for="planPolicy">Fire policy</label><select id="planPolicy"></select>
+        <label for="planSeed">Seed</label><input type="number" id="planSeed" step="1" value="1573"></div>
+      <div class="row"><label><input type="checkbox" id="planControl"> Also run no-defense control</label></div>
+      <div class="row"><button id="planSweepBudget" title="Four runs: tiers 0.5, 1, 2, 4 with the staged policy and seed.">Budget sweep (4 runs)</button>
+        <button id="planSweepPolicy" title="Three runs: each fire policy at the staged tier and seed.">Policy sweep (3 runs)</button>
+        <button id="planFire" title="Filter the timeline to fire decisions, which carry target allocation and in-flight shot evidence.">Show fire decisions</button></div>
+      <div id="planPolicyView"></div>
+      <div id="planSweep"></div>
+      <div id="planAdvOut"></div>
+      <div class="notice warn"><b>Disclosed-defense stress test, not a blind competition.</b> The attack authors saw these defense configurations. Developer truth and postmortem views are lab tools, not what a competing player would be shown. Point costs are provisional experiment costs, not a calibrated economy. Scores and probabilities are uncalibrated model heuristics. Randomized target choice does not cure the single-contact angular bias. All coordinates and decisions use delivered estimates only. Sweeps are small bounded comparisons; the evaluator CLI runs the full matrix.</div>
+    </details>
+  </div>
+  <div class="panel"><div class="row"><label for="modeSel">Mode</label><select id="modeSel"><option value="fair">Fair terminal match (paid seekers, coarse prior)</option><option value="plan">Legacy plan match (disclosed defense, pre-solved courses)</option><option value="preset">Preset lab (12 training presets, advanced)</option></select></div></div>
+  <div class="panel"><h2>Scenario</h2><div id="info" class="muted">Loading…</div></div>
+  <div class="panel" id="paramsPanel">
+    <h2>Parameters <span class="muted" id="dirtyNote"></span></h2>
+    <div id="params"></div>
+    <div class="row"><button id="reset" title="Restore this scenario's defaults, keeping the seed.">Defaults</button>
+      <label for="saveName">Save as</label><input type="text" id="saveName" maxlength="40"><button id="save">Save</button>
+      <select id="saved" aria-label="Saved presets"></select><button id="load">Load</button><button id="del">Delete</button></div>
+  </div>
+  <details class="panel" id="diag"><summary>Diagnostics: full summary, report deliveries, run comparison, limitations</summary>
+  <div class="panel"><h2>Report deliveries <span class="muted">(sent → delivered; developer log)</span></h2><div id="reports" class="muted">No run yet.</div></div>
+  <div class="panel"><h2>Outcome of displayed run</h2><div id="summary" class="muted">No run yet.</div><div id="state"></div></div>
+  <div class="panel"><h2>Compare with previous run</h2><div id="compare" class="muted">Needs two completed runs.</div></div>
+  <div class="panel"><details><summary>Limitations of this run</summary><ul id="limits"></ul></details></div>
+  </details>
+</aside>
+</div>
+<script src="module-physics.js"></script>
+<script src="spectral-law.js"></script>
+<script src="ordinary-rules.js"></script>
+<script src="fair-plans.js"></script>
+<script src="orbital-kinematics.js"></script>
+<script src="fair-combat.js"></script>
+<script src="fleet-contact-bubbles.js"></script>
+<script src="ordinary-history.js"></script>
+<script src="contact-targeting.js"></script>
+<script src="combat-passive.js"></script>
+<script src="combat-fire-control.js"></script>
+<script src="signal-history.js"></script>
+<script src="signal-strategy.js"></script>
+<script src="combat-validation.js"></script>
+<script src="combat-helpers.js"></script>
+<script src="combat-model.js"></script>
+<script src="defense-plans.js"></script>
+<script src="attack-plans.js"></script>
+<script src="combat-training.js"></script>
+</body>
+</html>

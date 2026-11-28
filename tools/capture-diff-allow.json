@@ -1,0 +1,32 @@
+{
+  "clearance": [
+    { "id": "rollout-impact-after-capture", "kind": 0, "main": [], "branch": ["PREDICTED_SURFACE_IMPACT"],
+      "reason": "The capture-plus-burn fixture rejects a swept impact during the rollout that main misses." },
+    { "id": "continue-after-translation", "kind": 4, "phase": "repeat", "main": ["NONADJACENT_TRANSLATION"], "branch": [],
+      "reason": "A live sequence continues from its current layer; do not validate completed translations as new departures." },
+    { "id": "continue-after-pickup-leg", "kind": 7, "phase": "repeat", "main": ["PREDICTED_GOAL_TIMEOUT"], "branch": [],
+      "reason": "A live sequence continues its coast after the capture receipt instead of forecasting a second capture of the carried relic." }
+  ],
+  "entries": [
+    {
+      "id": "cancelled-extractor-rebinds-spare",
+      "reason": "An unpinned flight can continue on a spare after the player clears one module, without inheriting that module's coupling time."
+    },
+    {
+      "id": "regrouping-rederives-flight-bindings",
+      "reason": "A coasting receiver cannot work the donor's site. The donor can rebind a spare if its flight was unpinned, starting coupling at the local handoff."
+    },
+    {
+      "id": "timeout-clears-flight-binding",
+      "reason": "A timed-out capture leg cannot continue excavating after flight falls back to coast."
+    },
+    {
+      "id": "post-pickup-forecast-coasts",
+      "reason": "Main forecasts continue capture thrust after pickup and miss the actual surface impact. The captain and both previews must match execution's coast trajectory and swept impact epoch."
+    },
+    {
+      "id": "retasked-extractor-no-pickup",
+      "reason": "Main's forecast reports a pickup at second 300 despite the only extractor having been retasked at 299. The branch must match the executed clear trajectory with no pickup."
+    }
+  ]
+}

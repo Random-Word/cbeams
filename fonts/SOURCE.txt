@@ -1,0 +1,16 @@
+IBM Plex, official @ibm/plex npm package, version 6.4.1.
+Source: https://registry.npmjs.org/@ibm/plex/-/plex-6.4.1.tgz
+Upstream: https://github.com/IBM/plex
+License: SIL Open Font License 1.1; see OFL-ibm-plex-6.4.1.txt.
+
+Unmodified complete WOFF2 assets (including Latin symbols and Greek):
+IBM-Plex-Sans-Condensed/fonts/complete/woff2/IBMPlexSansCondensed-Regular.woff2
+IBM-Plex-Sans-Condensed/fonts/complete/woff2/IBMPlexSansCondensed-Medium.woff2
+IBM-Plex-Sans-Condensed/fonts/complete/woff2/IBMPlexSansCondensed-SemiBold.woff2
+IBM-Plex-Mono/fonts/complete/woff2/IBMPlexMono-Regular.woff2
+IBM-Plex-Mono/fonts/complete/woff2/IBMPlexMono-Medium.woff2
+
+Filenames include package version and weight. Keep published versions immutable:
+future upgrades add new filenames and retain these for archived CSS references.
+Fonts are served as binary presentation assets outside source-pinned ASSETS;
+never add them to the UTF-8 build capture/digest.

@@ -1,0 +1,304 @@
+{
+  "schema": "doctrine-reflex-performance/1",
+  "status": "COMPLETE",
+  "implementationParent": "cf748eb8410af0973de1bc34ed3f07aed91906cd",
+  "historicalReport": "tools/doctrine-performance.json",
+  "design": {
+    "execution": "Synchronous deterministic cue prepass in Captains.review after receiver settlement. Gather same-epoch outputs before applying any. No doctrine decision packet, dispatch, private validation world or recorded result. Replay recomputes installed source.",
+    "view": "Lazy frozen whitelisted receiver-local view over paused own state and shared received contact records. No world object, hidden identities, opposing private state, allied module health, I/O or nondeterministic globals reach the program.",
+    "cadence": "Existing material-evidence/hardware/commander triggers and bounded review cadence, with a one-simulated-second minimum. Primitive read-set memo skips unchanged consumed inputs. Time-dependent facets invalidate at the next admitted epoch; explicit switches bypass the memo.",
+    "output": "Normalize once to owned plain patch data. Equal outputs skip validation and application under unchanged authority. Systems/module missions use changed-field validation and the shared ordinary mutation helper. Only changed/restored flight uses existing flight and safety validation.",
+    "restoration": "Field-level prior values and ownership implement reflex hold/quiet semantics, retain flight clocks and preserve newer commander routes. Invalid invocations keep previous orders. Failed invocations cannot use the successful-input memo until recovery succeeds.",
+    "fuel": "js-fuel-v3: deterministic function/loop/callback/native-length/string/projection/output/spread charges; per-hull per-sim-second limit. Compiled main-realm functions and installed definitions are cached.",
+    "wallDiagnostic": "Non-preemptive elapsed rejection is development-only, explicitly opt-in and off for games/cost measurements. It cannot stop a native call and previously rejected a valid-fuel invocation after an unexplained elapsed pause. Fuel alone determines production success.",
+    "instrumentation": "Bounded invocation samples and inclusive direct-prepass timings are trusted opt-in benchmark counters. No hot-path clocks run by default. Evaluate-only is a trusted WeakMap control, not player or physical state."
+  },
+  "removedMachinery": [
+    "Doctrine captain observations and decision-packet construction, cloning, recursive freezing and request hashing.",
+    "Doctrine action jobs, model dispatch, request/result handoffs and recorded officer-result obligations.",
+    "Private validation worlds and physical forecasts for systems/module/fire-priority changes.",
+    "Repeated validation/application of unchanged output and repeated takeover of an unchanged flight.",
+    "Large all-own/contact memo snapshots; unused facets are not materialized, and time-dependent programs need only the epoch for memo comparison.",
+    "Redundant program/source copies in per-hull memo state and public exposure of internal memo/revision counters.",
+    "Production elapsed-clock rejection and its periodic clock reads."
+  ],
+  "retainedChecksCopiesAndRecords": [
+    {
+      "item": "Compile-time source/parser pin, syntax/name restrictions and deterministic builtin facades",
+      "frequency": "New source at authoring/install; compiled code reused",
+      "gameplayHarmPrevented": "A program accidentally reading ambient hidden state, mutating engine prototypes or using nondeterministic/I/O facilities would violate the recipient's information boundary and replay behavior."
+    },
+    {
+      "item": "Installed-definition source identity lookup",
+      "frequency": "Actual invocation; no source hashing",
+      "gameplayHarmPrevented": "Planning-time validation can reuse an edited definition object; it must not dry-run stale compiled source."
+    },
+    {
+      "item": "Fuel, function-depth and collection/string/spread/output charges",
+      "frequency": "Actual consumed work",
+      "gameplayHarmPrevented": "Accidental runaway programs or growing copies must stop deterministically and discard the whole invocation rather than monopolize play or change outcomes with machine speed."
+    },
+    {
+      "item": "Frozen whitelisted lazy facets and contact wrappers sharing receiver records",
+      "frequency": "Only invoked/read facets; paused lifetime",
+      "gameplayHarmPrevented": "Program code must neither mutate authoritative orders/evidence nor accidentally inspect undeclared private engine fields. Mutable own facets detach only when exposed to code."
+    },
+    {
+      "item": "Producer evidence revision, consumed primitive input snapshots and hardware/authority comparisons",
+      "frequency": "Admitted reviews; only latest per-hull memo retained",
+      "gameplayHarmPrevented": "Same-length evidence replacement and changed own settings/resources must not be missed; unchanged inputs should not repeatedly reset control clocks. A current error bypasses the success memo so recovery cannot leave a stale broken-program warning."
+    },
+    {
+      "item": "Owned plain finite output materialization and allowed patch-root check",
+      "frequency": "Once per actual invocation",
+      "gameplayHarmPrevented": "Malformed, live-reference or accessor-dependent return values must not corrupt orders or change after validation."
+    },
+    {
+      "item": "Equal-output comparison and recheck when delegated authority changes",
+      "frequency": "Actual invocation",
+      "gameplayHarmPrevented": "Identical writes must not restart flight/capture clocks, steal newer settings or repeat validation; changed authority must not inherit stale permission."
+    },
+    {
+      "item": "Operational owned module IDs and delegated system/module/flight fields",
+      "frequency": "Changed output or authority",
+      "gameplayHarmPrevented": "Lost/dead/unowned hardware and unauthorized commands must not be actuated."
+    },
+    {
+      "item": "Changed-field structural/range/schedule/task checks and directly linked shield-sync consistency",
+      "frequency": "Changed systems/module patch only",
+      "gameplayHarmPrevented": "Invalid widths, schedules, mission schemas or linked system combinations would produce unusable hardware orders. Physical firing/capture eligibility stays in those engines."
+    },
+    {
+      "item": "Existing physical flight/safety validation",
+      "frequency": "Actual changed/restored flight only",
+      "gameplayHarmPrevented": "New impossible or unsafe navigation must not bypass ordinary command rules; system-only and equal-flight outputs never forecast."
+    },
+    {
+      "item": "Affected-field prior-value/owner snapshots and shared ordinary mutation copies",
+      "frequency": "Changed applied fields only",
+      "gameplayHarmPrevented": "Quiet restoration must recover the previous setting/flight clocks without undoing newer commander or independent reflex writes. Mutable standing orders must not alias frozen program outputs."
+    },
+    {
+      "item": "Coalesced private error notice with ship/program/field/budget/recovery",
+      "frequency": "New or worsening invocation failure; no successful-result record",
+      "gameplayHarmPrevented": "Captain and commander need to know why an expected reaction failed and how to repair it; repeated identical errors must not flood attention."
+    }
+  ],
+  "measurementProtocol": {
+    "comparison": "Three fresh isolated processes per mode/workload, interleaved as none/evaluate-only/active, evaluate-only/active/none, active/none/evaluate. Report medians of paired deltas, not ratios of unrelated medians.",
+    "none": "Identical installed program/cadence/authority, but evaluation disabled. Installation, compile, dry-run and final streamed physical hash are outside timing.",
+    "evaluateOnly": "Runs projection, metered code, patch validation and memo/equal-output handling; discards outputs before physical application.",
+    "active": "Real shield assignment plus warhead-first laser priority on every surviving armed hull. Can change battle work/outcomes; not an equal-physics kernel estimate.",
+    "program": "cover-and-prioritize; reviewSeconds=5; fuel=5000; twelve armed hulls initially per fixture",
+    "workloads": "Existing rules20 relic-late@2 600s window and exact relic-combat@2 turns12/13, 60s each; original save/manifest SHA pins preserved.",
+    "timedBoundary": "Unchanged workers: late command+advance+both observations; combat ordinary default host with live capture, command+advance. No providers.",
+    "integratedCost": "Inclusive full direct-reflex prepass: nomination/cache scans, lazy view, program, output normalization, validation and application. Microseconds/call is that inclusive total divided by actual doctrine calls, not only function body time.",
+    "matchedPhysics": "Streamed per-root-field terminal JSON hashes, omitting ship captain/captainReview, root events/turnReport and captainLog.requestHash only. Actual captain decisions/counts/times, physical/evidence/history/RNG fields remain included. Not a CORE checkpoint or whole-state recovery proof.",
+    "gates": "Stable measured source hashes; exact workload terminal boundary; within-mode observation repeatability; no doctrine errors; all none/evaluate-only physical comparisons match.",
+    "limitations": "Shared-host wall/CPU/RSS samples are noisy. Aggregate/direct timings include benchmark-clock overhead. Finite fixtures establish neither whole-game scaling nor representative memory headroom. Sampled whole-process RSS is not summed with workers."
+  },
+  "incidents": [
+    {
+      "artifact": ".test-work/doctrine-reflex-smoke",
+      "acceptedMeasurement": false,
+      "reason": "Mixed-source exploratory run; valid-fuel active turn13 encountered DOCTRINE_METERING_FAULT from the old elapsed guard. Resolution rejected rather than silently accepting a clock-dependent patch. The cause of the elapsed pause was not isolated; this is not evidence of an OOM.",
+      "action": "Made non-preemptive wall diagnostics opt-in/off by default; retained deterministic fuel and added spread-growth metering."
+    },
+    {
+      "artifact": ".test-work/doctrine-reflex-interleaved-final",
+      "acceptedMeasurement": false,
+      "reason": "Initial matched-world gate differed only in captainLog. All twelve existing continuation decisions matched exactly except requestHash, whose input contains current doctrine status; orders, receiver evidence and every other world root matched.",
+      "action": "Stopped early and explicitly normalized only captainLog.requestHash, retaining actual decision contents/counts/times in the gate. Added regression tests; original artifacts retained."
+    },
+    {
+      "artifact": ".test-work/doctrine-reflex-interleaved-final-v2",
+      "acceptedMeasurement": false,
+      "reason": "Stopped before source changes when a separate focused regression demonstrated that returning to formerly successful inputs could leave an intervening error stuck behind the memo.",
+      "action": "Reproduced the failing test, bypassed the successful-input memo while an error is present, and reran validation before a fresh comparison."
+    }
+  ],
+  "invocations": {
+    "scope": "Three independent unprofiled 2000-call trials per fixture, with fresh receiver view/state each call. Includes lazy projection, fuel, output copy and authority/structural validation; no caller packet construction, physical forecast or cross-call memoization.",
+    "wallDiagnosticsEnabled": false,
+    "rows": [
+      {
+        "fixture": "quiet",
+        "fuel": 34,
+        "p50Micros": 4.958,
+        "p99Micros": 22.333,
+        "trialP50Micros": [5.208, 4.875, 4.958],
+        "trialP99Micros": [29.625, 21.25, 22.333],
+        "previousFollowupP50Micros": 5.375,
+        "originalVmP50Micros": 110.709
+      },
+      {
+        "fixture": "six-contacts",
+        "fuel": 123,
+        "p50Micros": 14.084,
+        "p99Micros": 50,
+        "trialP50Micros": [13.792, 14.459, 14.084],
+        "trialP99Micros": [46.333, 50, 55.458],
+        "previousFollowupP50Micros": 14.75,
+        "originalVmP50Micros": 142.667
+      },
+      {
+        "fixture": "128-contacts",
+        "fuel": 1497,
+        "p50Micros": 62.25,
+        "p99Micros": 139.333,
+        "trialP50Micros": [64.333, 62.209, 62.25],
+        "trialP99Micros": [166.75, 139.333, 129.584],
+        "previousFollowupP50Micros": 70.834,
+        "originalVmP50Micros": 363.417
+      }
+    ]
+  },
+  "stages": {
+    "scope": "Boundary-clock self-time p50 microseconds; per-stage medians are not additive. Fuel calibration is an approximate lower bound included in execution/output, not an additive stage. Historical v2 measurements are retained, not newly paired. Separate unprofiled invocation table is primary.",
+    "rows": [
+      {
+        "fixture": "quiet",
+        "beforeV2": {"view": 3.084, "execution": 1.75, "output": 0.125, "validation": 0.167, "realmEntry": 0.542},
+        "afterV3": {"view": 1.5, "execution": 3.125, "output": 0.125, "validation": 0.125, "other": 0.708, "realmEntry": 0.459, "fuelEstimated": 0.064506}
+      },
+      {
+        "fixture": "six-contacts",
+        "beforeV2": {"view": 5.959, "execution": 4.793, "output": 0.625, "validation": 3.333, "realmEntry": 0.334},
+        "afterV3": {"view": 4.375, "execution": 6.166, "output": 0.625, "validation": 3.041, "other": 0.709, "realmEntry": 0.25, "fuelEstimated": 0.183333}
+      },
+      {
+        "fixture": "128-contacts",
+        "beforeV2": {"view": 46.586, "execution": 29.333, "output": 0.667, "validation": 7.042, "realmEntry": 0.333},
+        "afterV3": {"view": 39.907, "execution": 25.88, "output": 0.625, "validation": 2.875, "other": 0.749, "realmEntry": 0.208, "fuelEstimated": 2.72284}
+      }
+    ]
+  },
+  "workloads": {
+    "isolatedWindows": 27,
+    "repetitionsPerMode": 3,
+    "stableMeasuredSources": true,
+    "matchedNoneEvaluatePairs": 9,
+    "repeatableWithinEveryMode": true,
+    "doctrineErrors": 0,
+    "wallDiagnosticsEnabled": false,
+    "installedArmedHullsEveryWindow": 12,
+    "statistics": "Mode wall/CPU/calls/inclusive-doctrine values are individual medians. Added ms/sim-s and overhead percentages are medians of paired deltas; therefore do not equal ratios/differences of the displayed mode medians.",
+    "rows": [
+      {
+        "workload": "relic-late",
+        "simulatedSeconds": 600,
+        "saveSha256": "cdd9101d72e4995e5e04c1a2adcc2d4d50d248fa571820fed60a812f2af4f5a3",
+        "matchedNoneEvaluatePhysics": true,
+        "modes": [
+          {"mode": "none", "wallMs": 4344.041, "cpuMs": 4807.452, "calls": 0, "doctrineMicros": 0, "doctrineMicrosPerCall": null, "addedMsPerSimSecond": 0, "addedCpuMsPerSimSecond": 0, "overheadPercent": 0, "maxSampledPeakRSSBytes": 1291173888},
+          {"mode": "evaluate-only", "wallMs": 4371.419, "cpuMs": 5128.581, "calls": 960, "doctrineMicros": 27926.66, "doctrineMicrosPerCall": 29.09, "addedMsPerSimSecond": 0.045631, "addedCpuMsPerSimSecond": 0.535215, "overheadPercent": 0.63026, "pairOverheadPercent": [3.749431, 0.63026, -4.879783], "maxSampledPeakRSSBytes": 1284341760},
+          {"mode": "active", "wallMs": 4247.814, "cpuMs": 5030.162, "calls": 960, "doctrineMicros": 25372.01, "doctrineMicrosPerCall": 26.429, "addedMsPerSimSecond": -0.167326, "addedCpuMsPerSimSecond": 0.260785, "overheadPercent": -2.308889, "pairOverheadPercent": [-1.988503, -4.027856, -2.308889], "maxSampledPeakRSSBytes": 1102413824}
+        ],
+        "endOutcomes": {
+          "none": {"liveHulls": 28, "remainingModuleHP": 4136},
+          "evaluate-only": {"liveHulls": 28, "remainingModuleHP": 4136},
+          "active": {"liveHulls": 28, "remainingModuleHP": 4136}
+        }
+      },
+      {
+        "workload": "relic-combat/turn-12",
+        "simulatedSeconds": 60,
+        "saveSha256": "15edb0049f1667ef89e7e538d1a856a3ab85ebca8afc21daac152cb091712de0",
+        "manifestSha256": "23012dff8f56b3a014dc3b3a2ed29655ee1b5921c7062faeff268f233b2a24a2",
+        "matchedNoneEvaluatePhysics": true,
+        "modes": [
+          {"mode": "none", "wallMs": 44346.318, "cpuMs": 53897.874, "calls": 0, "doctrineMicros": 0, "doctrineMicrosPerCall": null, "addedMsPerSimSecond": 0, "addedCpuMsPerSimSecond": 0, "overheadPercent": 0, "maxSampledPeakRSSBytes": 2593439744},
+          {"mode": "evaluate-only", "wallMs": 47972.675, "cpuMs": 55274.363, "calls": 732, "doctrineMicros": 277820.996, "doctrineMicrosPerCall": 379.537, "addedMsPerSimSecond": -4.63579, "addedCpuMsPerSimSecond": -7.517717, "overheadPercent": -0.630414, "pairOverheadPercent": [-0.630414, 9.47016, -35.100134], "maxSampledPeakRSSBytes": 1901232128},
+          {"mode": "active", "wallMs": 99124.009, "cpuMs": 89247.346, "calls": 732, "doctrineMicros": 449908.87, "doctrineMicrosPerCall": 614.63, "addedMsPerSimSecond": 508.157665, "addedCpuMsPerSimSecond": 458.658133, "overheadPercent": 69.103612, "pairOverheadPercent": [69.103612, 123.522525, 41.18701], "maxSampledPeakRSSBytes": 2610315264}
+        ],
+        "endOutcomes": {
+          "none": {"liveHulls": 20, "remainingModuleHP": 3247.08051496219},
+          "evaluate-only": {"liveHulls": 20, "remainingModuleHP": 3247.08051496219},
+          "active": {"liveHulls": 18, "remainingModuleHP": 3464.478194318607}
+        }
+      },
+      {
+        "workload": "relic-combat/turn-13",
+        "simulatedSeconds": 60,
+        "saveSha256": "04fbe27e63599a648d5fd988139aec157f48ef9748986e3ba16696a366d5ceb7",
+        "manifestSha256": "a46b31236fab23f54adda8fee32b85e83c327c5e84f2cd3c8a8dc25144d533d6",
+        "matchedNoneEvaluatePhysics": true,
+        "modes": [
+          {"mode": "none", "wallMs": 36682.471, "cpuMs": 46126.955, "calls": 0, "doctrineMicros": 0, "doctrineMicrosPerCall": null, "addedMsPerSimSecond": 0, "addedCpuMsPerSimSecond": 0, "overheadPercent": 0, "maxSampledPeakRSSBytes": 2978004992},
+          {"mode": "evaluate-only", "wallMs": 39323.345, "cpuMs": 48310.97, "calls": 647, "doctrineMicros": 247654.828, "doctrineMicrosPerCall": 382.774, "addedMsPerSimSecond": -10.310306, "addedCpuMsPerSimSecond": 12.299733, "overheadPercent": -1.51776, "pairOverheadPercent": [-1.51776, 10.621042, -4.647278], "maxSampledPeakRSSBytes": 2975580160},
+          {"mode": "active", "wallMs": 45680.073, "cpuMs": 52671, "calls": 647, "doctrineMicros": 255170.539, "doctrineMicrosPerCall": 394.39, "addedMsPerSimSecond": 161.447435, "addedCpuMsPerSimSecond": 156.2528, "overheadPercent": 27.2502, "pairOverheadPercent": [28.397673, 27.2502, 24.528342], "maxSampledPeakRSSBytes": 2658336768}
+        ],
+        "endOutcomes": {
+          "none": {"liveHulls": 17, "remainingModuleHP": 2842.6807533977217},
+          "evaluate-only": {"liveHulls": 17, "remainingModuleHP": 2842.6807533977217},
+          "active": {"liveHulls": 17, "remainingModuleHP": 2939.8732580769693}
+        }
+      }
+    ]
+  },
+  "targets": {
+    "quietP50Micros": {"limit": 15, "actual": 4.958, "met": true},
+    "sixContactsP50Micros": {"limit": 25, "actual": 14.084, "met": true},
+    "evaluateLatePercent": {"limit": 2, "actual": 0.63026, "measuredMedianMet": true},
+    "evaluateCombat12Percent": {"limit": 5, "actual": -0.630414, "measuredMedianMet": true},
+    "evaluateCombat13Percent": {"limit": 5, "actual": -1.51776, "measuredMedianMet": true},
+    "interpretation": "All requested point-estimate medians meet targets. Wide shared-host trial ranges, especially combat12, prevent a precise causal overhead or speedup claim. Negative deltas are noise, not evidence that executing more code accelerates unchanged physics. Active combat is costlier and physically different; it is not an integration-only comparison."
+  },
+  "writability": {
+    "newPaidModelCalls": 0,
+    "retainedAttemptsRechecked": 46,
+    "classificationsUnchangedOnV3": true,
+    "historicalScores": "Initial Luna14/15 first try,15/15 with one retry. Refined signature: Luna15/15 and Sonnet5.5 15/15 first try. No new model-authorship score claimed.",
+    "artifact": ".test-work/doctrine-v3-final-writability-recheck.json"
+  },
+  "validation": {
+    "command": "NODE_PATH=\"$PWD/.test-work/doctrine-deps/node_modules\" node --test tests/*.test.cjs",
+    "tests": 2788,
+    "passed": 2696,
+    "failed": 0,
+    "skipped": 90,
+    "todo": 2,
+    "durationMs": 171615.244916,
+    "errorRecoveryRegression": "Demonstrated failure before the memo fix, then passed in the full final suite.",
+    "note": "The two existing TODO assertions remain TODO, not suite failures. Pinned Acorn resolves from isolated worktree-local dependencies; shared node_modules is untouched."
+  },
+  "sourceFiles": {
+    "captain-doctrine.cjs": "ff8e01a9267c3203b16a9caccffbe8f7cf0f76fae6d9ab86262e680ff702d24d",
+    "captain-model.js": "66cb81609bf7293e333e3bbd58d6567d7b34da83cb80399fd101d70acf547616",
+    "system-model.js": "5a12dc2f0b79cb29c8599f6fed8783c919540c96d1230b757f8cf9cc80bd5be5",
+    "fleet-intelligence.js": "1b66c929a7466351083b8cb2d854af94fca5252240231ff669ecabec62018c93",
+    "tools/doctrine-recorded-cost.cjs": "1bb877fbd22e7eb066164c2227b6965f067aa4244c0a71fb6884eebf9b24463b",
+    "tools/cost-relic-worker.cjs": "519af4d7449968aa0143f96d62205fce2bac2cfa97a0cdbe00a643d4362a43d1",
+    "tools/cost-combat-worker.cjs": "10c21ea8d0561c62fd2e3e68e09c0c187e444ae907f9c03dca289f3b657ed218"
+  },
+  "artifacts": {
+    "recordedComparison": ".test-work/doctrine-reflex-interleaved-final-v3/report.json",
+    "micro": [
+      ".test-work/doctrine-reflex-invocations-v3/report.json",
+      ".test-work/doctrine-reflex-invocations-v3-2/report.json",
+      ".test-work/doctrine-reflex-invocations-v3-3/report.json"
+    ],
+    "profile": ".test-work/doctrine-reflex-stages-v3.json",
+    "fullSuite": ".test-work/doctrine-reflex-full-final-v3.log",
+    "errorRecoveryReproduction": ".test-work/doctrine-reflex-recovery-before.log",
+    "historicalWritability": "tools/doctrine-performance.json#writability"
+  },
+  "filesChanged": [
+    "captain-doctrine.cjs",
+    "captain-model.js",
+    "fleet-intelligence.js",
+    "system-model.js",
+    "spec.html",
+    "tests/captain-doctrine.test.cjs",
+    "tests/cost-harness.test.cjs",
+    "tests/system-model.test.cjs",
+    "tools/COST-HARNESS.md",
+    "tools/doctrine-profile.cjs",
+    "tools/doctrine-recorded-cost.cjs",
+    "tools/doctrine-reflex-performance.json"
+  ],
+  "openQuestions": [
+    "Fuel is authoritative, not a preemptive wall-time promise. The optional elapsed diagnostic cannot interrupt one native call.",
+    "These finite frozen-fixture comparisons do not establish whole-game scaling, gameplay/balance acceptance or full-state recovery proof."
+  ]
+}

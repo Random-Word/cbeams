@@ -1,0 +1,110 @@
+{
+  "schema": "doctrine-evaluation/1",
+  "base": "971c4a31f",
+  "status": "PROTOTYPE_WORKLOAD_ACCEPTANCE_INCOMPLETE",
+  "signatureEncoding": "Join signatureLines with newline; this is the exact revision-2 model-facing signature.",
+  "signatureLines": [
+    "JS doctrine: source is \"(s) => patch\"; synchronous, stateless, deterministic. Loops/callbacks/functions consume fuel; timeout discards this invocation, retaining standing orders. No imports, globals/I/O, Date, random, async, new, regex or constructors. Normal JS arrays/Math/Object work. Frozen receiver-local signature (km,s,radians; unknown=null):",
+    "s = {time, own:{id,layer,x,y,vx,vy,mass,acceleration,flight,flightProgress,captureTarget,extraction,cargoModules,incomingBeams,resources},",
+    " inventory:[m], contacts:[c], friendly:[{id,layer,x,y,vx,vy,epoch}], bodies:[{id,name,layer,x,y,vx,vy,radius}], sites:[{bodyId}], authority,",
+    " modules(type?):operational m[], merge(...patches|patch[]):patch, hold():{},",
+    " fire(contactsOrIds[]):laser-priority patch (empty=>{}), evade(contactOrBearing,{seconds=5,power=1}?):away-burn patch,",
+    " escort(friendly,{x=0,y=0}?):station-flight patch}",
+    "m = {id,type,hp,operational,settings,resources:{shieldCharge?,shieldCooldownUntil?,driveHeat?,nextFire?,cargo?},",
+    " aim(contactOrBearing,{width}?):fixed-heading patch, set(settings):patch}",
+    "c = {id,kind,layer,age,ranged,range,bearing,pose:{x,y,vx,vy}|null,sigma,closing:km/s|null,tca:seconds|null,",
+    " bands:{[kind]:{confidence,epoch}}, has(kind,minConfidence=.5):boolean}",
+    "modules() excludes dead hardware. contacts are non-allied delivered hypotheses, not truth; bearing-only range/pose/closing/tca=null. Filter age and layer explicitly; use ranged before range comparisons. has means positive evidence, never absence. m.set/aim support shield/laser/sensor; system patches use existing schemas. Return {systems?,moduleMissions?,flight?,resetModuleMissions?}, null/{} to restore prior writes; merge fragments with s.merge. Flight changes require delegated authority and ordinary safety validation. No program switching in source; watch.options:{id,label,chooseWhen,doctrine:NAME} switches installed names after dwell.",
+    "Examples:",
+    "(s) => s.merge(s.modules(\"shield\").map((m,i) => {const c=s.contacts.filter(c=>c.layer===s.own.layer&&c.ranged&&c.age<=30&&c.has(\"laser\")).sort((a,b)=>a.range-b.range)[i];return c?m.aim(c,{width:.2}):{};}))",
+    "(s) => s.contacts.some(c=>c.layer===s.own.layer&&c.ranged&&c.age<=10&&c.range<500)?{systems:{sensor:{active:true}}}:s.hold()",
+    "(s) => s.fire(s.contacts.filter(c=>c.layer===s.own.layer&&c.ranged&&c.age<=15).sort((a,b)=>a.range-b.range).slice(0,8))"
+  ],
+  "protocol": {
+    "scenarios": 15,
+    "receiverLocalFixturesPerScenario": 3,
+    "fixtureSeed": 1573,
+    "rulesVersion": 19,
+    "firstAttempts": 1,
+    "errorFeedbackRetries": 1,
+    "provider": "existing isolated Copilot SDK callback tools",
+    "modelInput": "Compact signature, three examples, natural-language order, submission schema; no fixtures or reference solutions.",
+    "checks": ["compile", "authority", "ordinary command validation", "deterministic fuel", "scenario-specific semantics"]
+  },
+  "writability": [
+    {
+      "model": "gpt-6-luna",
+      "signatureRevision": 1,
+      "signatureSha256": "f650448ea49d40f52ee12bf832074d93723dd413c383b1b468a75dfebe3e24dc",
+      "firstTry": "14/15",
+      "withOneRetry": "15/15",
+      "artifact": ".test-work/writability-r1-auth/results.json"
+    },
+    {
+      "model": "gpt-6-luna",
+      "signatureRevision": 2,
+      "signatureSha256": "a2aed7bc3bba9a82a540edef5ac353ac0872b011a59b26f0e3127688ca9e391e",
+      "firstTry": "15/15",
+      "withOneRetry": "15/15",
+      "artifact": ".test-work/writability-r2/results.json"
+    },
+    {
+      "model": "claude-sonnet-5.5",
+      "signatureRevision": 2,
+      "signatureSha256": "a2aed7bc3bba9a82a540edef5ac353ac0872b011a59b26f0e3127688ca9e391e",
+      "firstTry": "15/15",
+      "withOneRetry": "15/15",
+      "artifact": ".test-work/writability-r2-sonnet/results.json"
+    }
+  ],
+  "iteration": {
+    "failure": "The initial shield-reserve doctrine guessed m.resources.charge; the field is shieldCharge.",
+    "changes": [
+      "Name the module resource fields in the compact signature.",
+      "Provide an explicit escort helper.",
+      "Explicitly describe operational modules, ranged/age filters and fragment merging."
+    ],
+    "finalRuntimeRecheck": "All 46 recorded programs retain their original success/failure classifications.",
+    "artifact": ".test-work/writability-final-recheck.json"
+  },
+  "invocationCost": {
+    "callsPerFixture": 2000,
+    "warmupCallsExcluded": 100,
+    "unit": "microseconds",
+    "scope": "Synthetic independent review invocations: frozen view construction, metered VM, output copy, authority and structural validation. Excludes physical forecasts, engine cadence, providers and recording. Shared-host measurements, not workload acceptance.",
+    "rows": [
+      { "fixture": "quiet", "p50": 112.959, "p99": 272.667, "fuel": 34 },
+      { "fixture": "six-contacts", "p50": 135.708, "p99": 253, "fuel": 117 },
+      { "fixture": "128-contacts", "p50": 376.834, "p99": 603.708, "fuel": 1369 }
+    ],
+    "artifact": ".test-work/doctrine-cost-verified/report.json",
+    "measurementSelection": "Latest source-identified run after validation; earlier noisier runs remain in .test-work/doctrine-cost and .test-work/doctrine-cost-final. This is not an interleaved median-of-three workload result."
+  },
+  "workloads": {
+    "status": "INCOMPLETE",
+    "requested": ["relic-late@1", "relic-combat@1/turn-12", "relic-combat@1/turn-13"],
+    "interleavedMedianOfThreeAddedMsPerSimSecond": null,
+    "overheadPercent": null,
+    "reason": "The required immutable recorded fixtures are absent from this isolated worktree. No surrogate workloads substituted; the less-than-two-percent relic-late target is not established."
+  },
+  "validation": {
+    "focusedDoctrineTests": 15,
+    "fullSuite": {
+      "command": "node --test tests/*.test.cjs",
+      "tests": 2775,
+      "passed": 2683,
+      "failed": 0,
+      "skipped": 90,
+      "todo": 2,
+      "durationMs": 165509.946417,
+      "artifact": ".test-work/doctrine-full-final.log"
+    },
+    "additional": ["Final source recheck of all 46 model programs", "Offline harness and retained-output overwrite refusal", "node --check", "git diff --check"]
+  },
+  "limits": [
+    "Small fixed synthetic evaluation, not a general AI-writability guarantee.",
+    "Fuel weights and the 25ms infrastructure backstop need real workload calibration.",
+    "Friends-only deterministic execution, not a hostile-code security boundary.",
+    "Published archives are unchanged; reconstruction of new doctrine programs requires the exact pinned Acorn dependency."
+  ]
+}

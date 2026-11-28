@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cbeams · Tactical command</title>
+<link rel="stylesheet" href="game.css">
+<link rel="stylesheet" href="tactical-ui.css">
+</head>
+<body data-instrument="tactical">
+<nav class="corner-controls" aria-label="Menu and help">
+  <button data-glossary>Help</button>
+  <details id="operationDetails" class="instrument-menu"><summary data-menu-icon aria-label="Menu">Menu</summary><div class="menu-content">
+    <button data-open-dialog="scenarioDialog">Scenario setup</button>
+    <button id="editFleet">Edit fleet</button>
+    <button type="button" id="abandonBtn" class="ghost" hidden>Abandon to approach</button>
+    <details><summary>Select vessel</summary><ul id="fleetList" class="fleet" role="listbox" aria-label="Your vessels"></ul></details>
+  <a href="/system.html">Relic Run</a>
+  <a href="/pattern-workshop.html" target="_blank" rel="noopener">Pattern workshop</a>
+  <details id="recordingDetails"><summary>Recording</summary>
+    <div class="build-status">
+      <span id="buildLabel">Loading build...</span>
+      <span id="matchLogStatus" role="status" aria-live="polite"></span>
+      <button type="button" id="retryLogBtn" hidden>Retry save</button>
+    </div>
+  </details>
+  </div></details>
+</nav>
+<dialog id="scenarioDialog" class="instrument-dialog" aria-label="Scenario setup">
+  <button data-close-dialog class="dialog-close" aria-label="Close setup"></button>
+  <label class="field">
+    <span class="lbl">Scenario</span>
+    <select id="scenarioSel" aria-label="Scenario"></select>
+  </label>
+  <div class="seg" role="radiogroup" aria-label="Play as">
+    <button type="button" id="roleAttacker" role="radio" aria-checked="false" data-role="attacker">Attacker</button>
+    <button type="button" id="roleDefender" role="radio" aria-checked="false" data-role="defender">Defender</button>
+  </div>
+    <section class="card" id="briefCard">
+      <details id="briefDetails">
+        <summary id="briefTitle">Briefing</summary>
+        <p id="missionGoal" class="mission-goal"></p>
+        <p id="briefDesc" class="muted"></p>
+        <div id="briefText" class="brief-text"></div>
+        <dl class="facts" id="briefFacts"></dl>
+      </details>
+    </section>
+</dialog>
+<section id="vectorDialog" class="assembly-hull-setup" aria-label="Vector precision" hidden>
+  <header><h2>Vector precision</h2><button id="closeVectorEditor" class="icon-button" aria-label="Close vector editor"></button></header>
+  <div id="vectorFields"></div>
+  <small id="skirmishSpeedError" class="setup-field-error" role="alert"></small>
+</section>
+<section id="assemblyHullSetup" class="assembly-hull-setup" aria-label="Hull setup" hidden>
+  <header><h2>Hull setup</h2><button id="closeAssemblyHull" class="icon-button" aria-label="Close hull setup"></button></header>
+  <div id="assemblyHullFields"></div>
+</section>
+<div id="fatal" class="fatal" role="alert" hidden></div>
+<div class="shell">
+  <aside class="side left" aria-label="Fleet assembly">
+    <section class="card" id="fleetCard">
+      <div class="instrument-heading">
+        <h2>Assemble</h2><span id="fleetCount" class="sr-only"></span>
+        <div class="budget" id="budget" title="Points spent / scenario budget">
+          <div class="budget-bar"><div id="budgetFill"></div></div><span id="budgetText" class="budget-readout"></span>
+        </div>
+        <div class="assembly-history"><button id="undoAssembly" aria-label="Undo assembly"></button><button id="redoAssembly" aria-label="Redo assembly"></button></div>
+      </div>
+      <div id="skirmishBudgetWarning" class="assembly-budget-warning" hidden><button id="skirmishRefund" type="button">Choose modules to refund…</button></div>
+      <div id="fleetComposer"><div id="tacticalFleetBuilder"></div></div>
+      <div class="row tight" id="fleetActions">
+        <button type="button" id="addShipBtn" title="Assemble a vessel; only its functional modules cost points">+ Vessel</button>
+        <button type="button" id="addReserveBtn" title="Add a paid reserve mounted on the selected vessel">+ Mounted reserve</button>
+        <button type="button" id="resetFleetBtn" class="ghost" title="Restore the scenario's starter layout">Reset starter</button>
+      </div>
+    </section>
+    <p id="storageNote" class="note" hidden></p>
+  </aside>
+
+  <main class="mapwrap" id="mapwrap">
+    <canvas id="map" tabindex="0" role="application"
+      aria-label="Tactical map. Drag vessels and handles to edit; numeric controls are in the vessel panel. Wheel to zoom, drag empty space to pan."></canvas>
+
+    <div class="map-tools" role="toolbar" aria-label="Map layers">
+      <button type="button" id="fitBtn" title="Fit field (Home)">Fit</button>
+      <button type="button" id="focusBtn" title="Fit selection (F)">Focus</button>
+      <button type="button" id="followBtn" aria-pressed="false" title="Keep the selected vessel centred (L)">Follow</button>
+      <button type="button" id="zoomInBtn">Zoom in</button><button type="button" id="zoomOutBtn">Zoom out</button>
+      <details id="layerDetails" class="instrument-menu"><summary aria-label="Map layers" data-tip="Map layers">Layers</summary><div class="menu-content layer-options">
+      <button type="button" id="arcsBtn" aria-pressed="false" title="Show arcs for all vessels, not just the selected one (A)">All arcs</button>
+      <button type="button" id="pathsBtn" aria-pressed="true" title="Show muted paths for non-selected vessels (P)">Fleet paths</button>
+      <button type="button" id="contactsBtn" aria-pressed="false" title="Show every vessel's contacts (muted), not just the selected observer's (K)">Fleet contacts</button>
+      <button type="button" id="bearingsBtn" aria-pressed="true" title="Show or hide bearing-only rays; this changes the display, not sensing">Bearings</button>
+      </div></details>
+      <select id="perspectiveSel" aria-label="Replay sensor perspective" hidden disabled title="Watch or scrub to the end to unlock both sides' sensor histories">
+        <option value="player">Your sensors</option>
+        <option value="opponent">Opponent sensors</option>
+      </select>
+      <button type="button" id="truthBtn" aria-pressed="false" class="truth" hidden title="Debrief only: reveal true enemy positions after watching the full replay">Debrief truth</button>
+    </div>
+
+    <div class="legend" id="legend" aria-hidden="true">
+      <span><i class="sw own"></i><span id="legendOwn">Your vessel</span></span>
+      <span><i class="sw obj"></i>Objective</span>
+      <span><i class="sw contact"></i>Contact (estimate)</span>
+      <span><i class="sw bearing"></i>Bearing-only</span>
+      <span id="legendTruth" hidden><i class="sw truthsw"></i>Enemy truth (debrief)</span>
+      <span class="muted">Arc lengths are visual, not ranges</span>
+      <span class="muted">Laser traces linger (dashed = aim, not a hit); orange rings = blasts</span>
+    </div>
+
+    <div class="keys" id="keys">
+      <span><kbd>[</kbd><kbd>]</kbd> vessel</span>
+      <span><kbd>F</kbd> fit</span>
+      <span><kbd>L</kbd> follow</span>
+      <span><kbd>A</kbd> arcs</span>
+      <span class="k-replay"><kbd>Space</kbd> play</span>
+      <span><kbd>⌘/Ctrl</kbd><kbd>↵</kbd> go</span>
+      <button type="button" id="keysBtn" class="icon-button" aria-label="All shortcuts" title="All shortcuts (?)">?</button>
+    </div>
+    <div id="keysHelp" class="keys-help" role="dialog" aria-label="Keyboard shortcuts" hidden>
+      <h3>Keyboard</h3>
+      <dl>
+        <dt><kbd>[</kbd> <kbd>]</kbd></dt><dd>Previous / next vessel</dd>
+        <dt><kbd>F</kbd> / <kbd>Home</kbd></dt><dd>Fit selection / field</dd>
+        <dt><kbd>L</kbd></dt><dd>Follow selected vessel</dd>
+        <dt><kbd>A</kbd></dt><dd>Arcs for all vessels</dd>
+        <dt><kbd>P</kbd></dt><dd>Fleet paths</dd>
+        <dt><kbd>K</kbd></dt><dd>Fleet contacts</dd>
+        <dt><kbd>Esc</kbd></dt><dd>Clear contact focus / cancel drag</dd>
+        <dt><kbd>Space</kbd></dt><dd>Replay play / pause</dd>
+        <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Replay step (hold Shift: 10)</dd>
+        <dt><kbd>⌘/Ctrl</kbd>+<kbd>Enter</kbd></dt><dd>Run the phase button</dd>
+        <dt><kbd>?</kbd></dt><dd>Toggle this help</dd>
+      </dl>
+      <p class="muted">Shortcuts are ignored while typing in a field.</p>
+    </div>
+
+    <div class="phase-banner" id="phaseBanner" role="status" aria-live="polite"></div>
+    <button id="vectorReadout" class="vector-readout" aria-controls="vectorDialog" aria-expanded="false" hidden></button>
+
+    <div class="busy" id="busy" hidden>
+      <div class="busy-card" role="status" aria-live="polite">
+        <div id="busyLabel">Working…</div>
+        <progress id="busyProgress" max="1" value="0"></progress>
+        <button type="button" id="cancelBtn">Cancel</button>
+      </div>
+    </div>
+
+    <div class="replay" id="replayBar" hidden>
+      <button type="button" id="playBtn" aria-label="Play">▶</button>
+      <input type="range" id="scrub" min="0" max="0" step="1" value="0" aria-label="Replay time">
+      <output id="timeLabel">t = 0.0 s</output>
+      <button type="button" id="skipResult">Skip to result</button>
+      <select id="speedSel" aria-label="Replay speed">
+        <option value="1">1×</option><option value="2">2×</option><option value="5" selected>5×</option><option value="10">10×</option><option value="20">20×</option>
+      </select>
+    </div>
+  </main>
+
+  <aside class="side right" aria-label="Selected vessel">
+    <button id="clearSelection" class="selection-close" aria-label="Clear selection"></button>
+    <section class="card" id="resultCard" hidden>
+      <div id="resultTitle" class="result-title"></div>
+      <p id="resultDetail" class="muted"></p>
+      <p id="fireSummary" class="hint" hidden></p>
+      <p id="laserTargets" class="hint" hidden></p>
+      <details id="replayActions"><summary>Replan / playback help</summary>
+      <p class="hint">Watch or scrub to the end to unlock Opponent sensors and Truth. In Truth, click a destruction event to jump to its aftermath.</p>
+      <div class="row tight">
+        <button type="button" id="replanBtn" title="Re-runs reconnaissance from the same plan, then restores your previous main orders">Revise orders</button>
+        <button type="button" id="backBtn" class="ghost" title="Return to approach: edit purchases, positions and initial orders">Back to approach</button>
+      </div>
+      </details>
+      <details id="eventsDetails" open>
+        <summary>Events</summary>
+        <ol id="eventsList" class="events"></ol>
+      </details>
+    </section>
+
+    <section class="card" id="ordersBackCard" hidden>
+      <p class="mission-goal" id="ordersGoal"></p>
+    </section>
+
+    <section class="card inspector" id="inspector">
+      <div class="empty muted" id="inspEmpty">Select a vessel on the map or in the fleet list.</div>
+      <div id="insp" hidden></div>
+    </section>
+  </aside>
+  <div class="instrument-alerts">
+    <div id="planErrors" class="errors" role="status" aria-live="polite"></div>
+    <p id="criticalWarning" class="warnline" role="status" hidden></p>
+  </div>
+  <div class="phase-action">
+    <span id="goHint" class="go-hint"></span>
+    <output id="skirmishDeployIssues" class="deploy-issues" role="status" hidden></output>
+    <button id="skirmishCountIssue" type="button" class="deploy-issues" data-tip-placement="above" hidden></button>
+    <button type="button" id="goBtn" class="go deploy-button" aria-describedby="goHint" data-tip-placement="above" data-tip-avoid=".phase-action,#planErrors,#criticalWarning,#skirmishBudgetWarning">Deploy fleet</button>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+<script src="module-physics.js"></script>
+<script src="spectral-law.js"></script>
+<script src="ordinary-rules.js"></script>
+<script src="fair-plans.js"></script>
+<script src="orbital-kinematics.js"></script>
+<script src="fair-combat.js"></script>
+<script src="fleet-contact-bubbles.js"></script>
+<script src="ordinary-history.js"></script>
+<script src="contact-targeting.js"></script>
+<script src="combat-passive.js"></script>
+<script src="combat-fire-control.js"></script>
+<script src="signal-history.js"></script>
+<script src="signal-strategy.js"></script>
+<script src="combat-validation.js"></script>
+<script src="combat-helpers.js"></script>
+<script src="combat-model.js"></script>
+<script src="game-model.js"></script>
+<script src="game-recording.js"></script>
+<script src="ordinary-parameters.js"></script>
+<script src="tactical-ui.js"></script>
+<script src="game.js"></script>
+</body>
+</html>
