@@ -838,8 +838,6 @@ test("detached and coincident entries drag only the selected group, without came
 
 test("instrument combobox keyboard, mouse, live native options and edge placement", { skip: !chromium }, async () => withPage("select", async (page, c) => {
   await page.goto(c.url + "/system.html");
-  await page.locator("#scenarioDialog").waitFor({ state: "visible" });
-  await page.keyboard.press("Escape");
   await page.click("#setupOptions > summary"); await page.click('[data-open-dialog="scenarioDialog"]');
   const button = page.locator("#opponent-combobox");
   assert.equal(await button.getAttribute("role"), "combobox");

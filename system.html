@@ -13,17 +13,22 @@
   <button data-glossary>Help</button>
   <details class="instrument-menu" id="setupOptions"><summary data-menu-icon aria-label="Menu">Menu</summary><div class="menu-content">
     <button data-open-dialog="scenarioDialog">New game…</button>
+    <button data-open-dialog="loadGameDialog">Load game…</button>
+    <button id="menuTutorial" data-tip="Start the Ember Watch tutorial">Tutorial</button>
+    <button data-open-dialog="displayDialog">Settings</button>
     <a href="/replays.html" aria-label="Replays">Replays</a>
-    <a id="openPatternWorkshop" href="/pattern-workshop.html" target="_blank" rel="noopener">Pattern workshop</a>
-    <button data-open-dialog="displayDialog">Display &amp; shortcuts</button>
-    <button data-glossary>Help</button>
-    <button class="menu-secondary" data-open-dialog="evidenceDialog">Observation log</button>
+    <button id="openInviteDialog" hidden>Invite Player B…</button>
+    <button id="copyOpponentLink" data-tip="Share only with Player B." aria-live="polite" hidden>Copy invite link</button>
     <button id="openOpponent" hidden>Open other player in a new tab</button>
-    <button id="copyOpponentLink" data-tip="Share only with Player B." aria-live="polite" hidden>Copy Player B link</button>
     <button id="downloadOpponent" type="button" hidden>Save other player's credential</button>
+    <button class="menu-secondary" data-open-dialog="evidenceDialog">Observation log</button>
+    <details id="menuVessels"><summary>Select vessels</summary><div id="ships"></div></details>
     <button id="openConcession" hidden>Concede match…</button>
-    <details><summary>Select vessels</summary><div id="ships"></div></details>
-    <a href="/game.html">Tactical laboratory</a>
+    <details id="menuTools"><summary>Tools</summary><div>
+      <a id="openPatternWorkshop" href="/pattern-workshop.html" target="_blank" rel="noopener">Pattern workshop</a>
+      <a href="/game.html">Tactical laboratory</a>
+      <button data-glossary>Help</button>
+    </div></details>
   </div></details>
 </nav>
 <dialog id="concessionDialog" class="instrument-dialog" aria-labelledby="concessionTitle" aria-describedby="concessionWarning">
@@ -136,6 +141,7 @@
       <label for="opponent">Opponent</label>
       <div><select id="opponent" aria-describedby="opponentError">
         <option value="external">Human</option>
+        <option value="invite">Invite friend (one-time link)</option>
         <option value="heuristic">Built-in autopilot</option>
         <option value="ai" disabled data-tip="Checking the server's AI runtime and credentials.">AI commander</option>
       </select>
@@ -173,21 +179,57 @@
           <option value="fixed-planning">Fixed planning — 10 minutes</option>
         </select><small id="decisionCadenceError" class="setup-field-error" role="alert" hidden></small></label>
       </div>
-      <div class="setup-credential-actions">
-        <button id="join" type="button">Load player credential…</button>
-        <input id="credentialFile" type="file" accept="application/json,.json" hidden>
-      </div>
     </details>
     <p id="setupError" class="setup-error" role="alert" hidden></p>
     <footer class="setup-footer">
-      <button id="startTutorial" type="button">Tutorial · Ember Watch</button>
-      <div><button type="button" data-close-dialog aria-label="Cancel new game">Cancel</button><button id="newMatch" type="submit">Start game</button></div>
+      <div><button type="button" class="text-button" data-close-dialog aria-label="Cancel new game">Cancel</button>
+        <button type="button" id="newInviteMatch" data-tip="Start this match and generate a one-time Player B invite link.">Invite friend</button>
+        <button id="newMatch" type="submit">Start game</button></div>
     </footer>
   </form>
 </dialog>
-<dialog id="displayDialog" class="instrument-dialog" aria-label="Display and keyboard shortcuts">
-  <button data-close-dialog class="dialog-close" aria-label="Close display settings"></button>
-  <h2>Display &amp; shortcuts <span class="help-hint" tabindex="0" aria-label="Gateway and vector shortcuts" data-tip="Double-click a gateway to view its other side. Shift+V opens assembly vector precision. Hold V to dictate to Adjutant.">?</span></h2>
+<dialog id="loadGameDialog" class="instrument-dialog match-dialog" aria-labelledby="loadGameTitle">
+  <button type="button" data-close-dialog class="dialog-close" aria-label="Close Load game"></button>
+  <h2 id="loadGameTitle">Load game</h2>
+  <section aria-labelledby="recentMatchesTitle">
+    <h3 id="recentMatchesTitle">Recent games</h3>
+    <div id="recentMatchesList"></div>
+  </section>
+  <form id="joinInviteForm" class="match-section">
+    <label for="joinInviteInput">Join by invite link</label>
+    <div class="match-field">
+      <input id="joinInviteInput" type="text" placeholder="Paste invite link" autocomplete="off" spellcheck="false" maxlength="1024" required>
+      <button id="joinInviteBtn" class="primary" type="submit">Join</button>
+    </div>
+  </form>
+  <div class="match-section match-actions">
+    <button id="loadCredential" type="button">Load credential file…</button>
+    <button id="saveOwnCredential" type="button" hidden>Save my credential</button>
+    <input id="credentialFile" type="file" accept="application/json,.json" hidden>
+  </div>
+  <p id="loadGameError" class="setup-error" role="alert" hidden></p>
+</dialog>
+<dialog id="inviteDialog" class="instrument-dialog match-dialog" aria-labelledby="inviteTitle">
+  <button type="button" data-close-dialog class="dialog-close" aria-label="Close Player B invite"></button>
+  <h2 id="inviteTitle">Invite Player B</h2>
+  <output id="inviteStatus" role="status"></output>
+  <input id="inviteUrlField" class="match-url" aria-label="Player B invite link" type="text" readonly hidden>
+  <p id="inviteError" class="setup-error" role="alert" hidden></p>
+  <footer class="match-section match-actions">
+    <button id="copyInviteDialogBtn" class="primary" type="button">Copy invite link</button>
+    <button id="regenerateInviteBtn" type="button">Regenerate link</button>
+    <button type="button" class="text-button" data-close-dialog>Done</button>
+  </footer>
+</dialog>
+<dialog id="displayDialog" class="instrument-dialog" aria-labelledby="settingsTitle">
+  <button data-close-dialog class="dialog-close" aria-label="Close settings"></button>
+  <h2 id="settingsTitle">Settings <span class="help-hint" tabindex="0" aria-label="Gateway and vector shortcuts" data-tip="Double-click a gateway to view its other side. Shift+V opens assembly vector precision. Hold V to dictate to Adjutant.">?</span></h2>
+  <fieldset id="voiceSettingsOptions">
+    <legend>Adjutant audio</legend>
+    <label><input type="checkbox" data-pref="autoSpeak">Auto-speak Adjutant</label>
+    <label><input type="checkbox" data-pref="muted">Mute audio</label>
+    <label><input type="checkbox" data-pref="captainVoices">Captain radio callouts</label>
+  </fieldset>
   <div id="overlayOptions"></div>
   <div id="shortcutOptions"></div>
   <button id="resetShortcuts">Reset display and shortcuts</button>
@@ -604,7 +646,12 @@
     <div id="regroupLinks" aria-label="Regroup eligibility"></div>
     <div id="regroupClusters" aria-label="Regroup physical modules" hidden></div>
     <div id="regroupDraft" class="regroup-draft-instrument" hidden><output id="regroupSummary" role="status"></output><button id="undoRegroup" class="icon-button" aria-label="Undo regroup"></button></div>
-    <div id="intro" class="system-intro" aria-label="Start a game"><button class="primary" data-open-dialog="scenarioDialog">New game</button><button id="loadCredential" type="button">Load credential…</button></div>
+    <div id="intro" class="system-intro" aria-label="Start a game">
+      <button class="primary" data-open-dialog="scenarioDialog">New game</button>
+      <button data-open-dialog="loadGameDialog">Load game</button>
+      <button id="introTutorial" data-tip="Start the Ember Watch tutorial">Tutorial</button>
+      <button data-open-dialog="displayDialog">Settings</button>
+    </div>
     <div id="mapSelection" class="context-note"></div>
   </section>
   <dialog id="evidenceDialog" class="instrument-dialog" aria-label="Delivered observations">

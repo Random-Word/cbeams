@@ -31,7 +31,6 @@ test("CIC assembly, camera, explicit targeting, draft safety and desktop instrum
     await page.route("**/api/system/matches", route => route.continue({
       postData: JSON.stringify({ ...route.request().postDataJSON(), budget: 75, relicCount: 1, victoryTarget: 1, arrivalScenario: "legacy-normal" }),
     }));
-    await page.locator("#scenarioDialog").waitFor({ state: "visible" }); await page.keyboard.press("Escape");
     await page.click("#setupOptions > summary");
     await page.click('[data-open-dialog="scenarioDialog"]');
     await page.click("#newMatch");

@@ -18,7 +18,6 @@ test("contextual hull deception preserves flight and capture warnings remain vis
     await page.route("**/api/system/matches", route => route.continue({
       postData: JSON.stringify({ ...route.request().postDataJSON(), relicCount: 1, victoryTarget: 1, arrivalScenario: "legacy-normal" }),
     }));
-    await page.locator("#scenarioDialog").waitFor({ state: "visible" }); await page.keyboard.press("Escape");
     await page.click("#setupOptions > summary"); await page.click('[data-open-dialog="scenarioDialog"]'); await page.click("#newMatch");
     await page.waitForFunction(() => window.__systemUI.state.view?.phase === "deployment" && !window.__systemUI.state.busy);
     const deployment = await page.evaluate(() => window.__systemUI.state.view);

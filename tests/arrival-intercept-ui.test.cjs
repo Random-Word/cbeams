@@ -18,7 +18,6 @@ test("actual deep arrival vectors and compact target-specific intercept profiles
     const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } }), errors = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(url);
-    await page.locator("#scenarioDialog").waitFor({ state: "visible" }); await page.keyboard.press("Escape");
     await page.click("#setupOptions > summary"); await page.click('[data-open-dialog="scenarioDialog"]');
     await page.fill("#pointsBudget", "75"); await page.click("#newMatch");
     await page.waitForFunction(() => window.__systemUI.state.view?.phase === "deployment" && !window.__systemUI.state.busy);

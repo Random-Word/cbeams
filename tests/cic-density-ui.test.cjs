@@ -46,7 +46,6 @@ test("CIC content-sized instruments, contextual controls and unobscured focus at
       postData: JSON.stringify({ ...route.request().postDataJSON(), relicCount: 1, victoryTarget: 1, arrivalScenario: "legacy-normal" }),
     }));
     assert.equal(await page.locator("header:visible").count(), 0, "no persistent header");
-    await page.locator("#scenarioDialog").waitFor({ state: "visible" }); await page.keyboard.press("Escape");
     await page.click("#setupOptions > summary"); await page.click('[data-open-dialog="scenarioDialog"]');
     assert.equal(await page.locator("#scenarioDialog").isVisible(), true);
     await page.fill("#pointsBudget", "75"); await page.click("#newMatch");

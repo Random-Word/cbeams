@@ -27,6 +27,8 @@ test("new-game setup supports keyboard cancellation, inline recovery, persisted 
       await page.screenshot({ path: path.join(process.env.RULES_SETUP_SHOTS, `setup-${name}.png`) });
     };
     await page.goto(url + "/system.html");
+    await page.locator('#intro [data-open-dialog="scenarioDialog"]').click();
+    await page.mouse.move(400, 500);
     await page.locator("#scenarioDialog").waitFor({ state: "visible" });
     await page.evaluate(() => document.fonts.ready);
     assert.equal(await page.inputValue("#pointsBudget"), "125");
@@ -81,7 +83,7 @@ test("new-game setup supports keyboard cancellation, inline recovery, persisted 
     for (const selector of [".mapTools", ".layer-stack", ".planner", "#status"])
       assert.equal(await page.isVisible(selector), false, `${selector} is absent before a game`);
     assert.equal(await page.locator("#map").evaluate(el => el.tabIndex), -1);
-    assert.deepEqual(await page.locator("#intro button").allTextContents(), ["New game", "Load credential…"]);
+    assert.deepEqual(await page.locator("#intro button").allTextContents(), ["New game", "Load game", "Tutorial", "Settings"]);
     for (const button of await page.locator("#intro button").all()) assert.equal((await button.boundingBox()).height, 32);
     const primaryStyles = await page.locator("#intro .primary, #newMatch").evaluateAll(buttons => buttons.map(el => {
       const style = getComputedStyle(el);
@@ -96,7 +98,8 @@ test("new-game setup supports keyboard cancellation, inline recovery, persisted 
     await page.locator("#instrument-tip").waitFor({ state: "hidden" });
     await shot("menu");
     assert.deepEqual(await page.locator("#setupOptions .menu-content > :is(button,a):visible").allTextContents(),
-      ["New game…", "Replays", "Pattern workshop", "Display & shortcuts", "Help", "Observation log", "Tactical laboratory"]);
+      ["New game…", "Load game…", "Tutorial", "Settings", "Replays"]);
+    assert.equal(await page.locator("#menuTools > summary").textContent(), "Tools");
     await page.locator('#setupOptions [data-open-dialog="scenarioDialog"]').focus();
     await page.keyboard.press("Enter");
     assert.equal(await page.inputValue("#pointsBudget"), "125", "cancelled edits are discarded");
@@ -214,6 +217,7 @@ test("setup dropdowns synchronize programmatic native state and keep unavailable
     let creations = 0;
     page.on("request", request => { if (request.method() === "POST") creations++; });
     await page.goto(`http://127.0.0.1:${server.address().port}/system.html`);
+    await page.locator('#intro [data-open-dialog="scenarioDialog"]').click();
     await page.locator("#scenarioDialog").waitFor({ state: "visible" });
     const combo = page.locator("#opponent-combobox");
     await page.evaluate(() => { document.querySelector("#opponent").selectedIndex = 0; });
@@ -289,6 +293,7 @@ test("new-game creation and restore failures stay visible inside setup", { skip:
     browser = await launch({ chromium });
     const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
     await page.goto(`http://127.0.0.1:${server.address().port}/system.html`);
+    await page.locator('#intro [data-open-dialog="scenarioDialog"]').click();
     await page.locator("#scenarioDialog").waitFor({ state: "visible" });
     await page.route("**/api/system/matches", route => route.fulfill({ status: 503,
       contentType: "application/json", body: JSON.stringify({ error: "Storage unavailable." }) }));
@@ -300,13 +305,15 @@ test("new-game creation and restore failures stay visible inside setup", { skip:
     await page.keyboard.press("Escape");
     assert.equal(await page.isVisible("#setupError"), false);
     await page.evaluate(() => localStorage.setItem("cbeams-system-player", JSON.stringify({
-      matchId: "missing-game", token: "missing-token", side: "a", url: location.origin
+      matchId: "a0000000-0000-0000-0000-000000000000", token: "0".repeat(64), side: "a", url: location.origin
     })));
     await page.reload();
-    await page.locator("#scenarioDialog").waitFor({ state: "visible" });
-    assert.match(await page.textContent("#setupError"), /previous game could not be loaded.*Advanced/);
+    await page.locator("#loadGameDialog").waitFor({ state: "visible" });
+    assert.match(await page.textContent("#loadGameError"), /previous game could not be loaded.*Resume a recent game/);
     assert.equal(await page.evaluate(() => window.__systemUI.state.player), null);
     await page.unroute("**/api/system/matches");
+    await page.keyboard.press("Escape");
+    await page.locator('#intro [data-open-dialog="scenarioDialog"]').click();
     await page.click("#newMatch");
     await page.waitForFunction(() => window.__systemUI.state.view?.phase === "deployment");
     assert.equal(await page.textContent("#commitPhase"), "DEPLOYMENT");

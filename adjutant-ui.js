@@ -120,6 +120,10 @@
       </div>`;
     const $ = id => document.getElementById(`adjutant${id}`);
     const panel = $("Panel"), settings = $("Settings"), log = $("Log"), input = $("Input");
+    const voiceOptions = document.getElementById("voiceSettingsOptions");
+    const collapseKey = "cbeams-adjutant-collapsed";
+    let collapsed = false;
+    try { collapsed = sessionStorage.getItem(collapseKey) === "1"; } catch {}
     const voice = window.CbeamsAdjutantVoice.create({ basePath: host.basePath, transport: () => {
       if (!connection?.ttsAvailable) return null;
       return { ttsAvailable: true, endpoint: connection.root + "/api/adjutant/tts",
@@ -141,7 +145,7 @@
     }
     function reserveRail() {
       if (document.body.dataset.phase !== "deployment") return;
-      const ticker = $("Ticker"), gap = ticker.classList.contains("active") ? ticker.offsetHeight + 5 : 0;
+      const ticker = $("Ticker"), gap = panel.hidden && ticker.classList.contains("active") ? ticker.offsetHeight + 5 : 0;
       document.body.style.setProperty("--adjutant-rail-reserve", `${Math.max(70, dock.offsetHeight + 44 + gap)}px`);
     }
     function updateTicker() {
@@ -151,10 +155,18 @@
       if (changed) reserveRail();
       dock.classList.toggle("is-transmitting", !!speaking || listening);
     }
-    function expand(open) {
+    function expand(open, { focus = false } = {}) {
       panel.hidden = !open; $("Toggle").setAttribute("aria-expanded", String(open));
       reserveRail();
-      (open ? input : $("Toggle")).focus({ preventScroll: true });
+      if (focus) (open ? input : $("Toggle")).focus({ preventScroll: true });
+    }
+    function togglePanel(open) {
+      collapsed = !open;
+      try {
+        if (open) sessionStorage.removeItem(collapseKey);
+        else sessionStorage.setItem(collapseKey, "1");
+      } catch {}
+      expand(open, { focus: true });
     }
     function fillVoices() {
       const select = $("Voice"), picked = voice.settings().voiceName;
@@ -165,7 +177,7 @@
     }
     function syncPrefs() {
       const prefs = voice.settings();
-      for (const el of settings.querySelectorAll("[data-pref]")) {
+      for (const el of document.querySelectorAll("#adjutantSettings [data-pref], #voiceSettingsOptions [data-pref]")) {
         if (el.type === "checkbox") el.checked = prefs[el.dataset.pref];
         else el.value = prefs[el.dataset.pref];
       }
@@ -266,6 +278,7 @@
     function onView({ matchId, side, intro, captainLines = [] }) {
       const key = `${matchId}:${side}`;
       if (matchKey !== key) {
+        expand(!collapsed, { focus: false });
         matchKey = key; request?.abort(); request = null; voice.stop(); voice.stopListening({ discard: true });
         heldKey = false; interim = ""; microphoneState("idle");
         pings.forEach(p => p.stop()); pings.clear();
@@ -368,8 +381,8 @@
       }
       mic.onclick = () => { if (voice.sttSupported) listening ? voice.stopListening() : startMic(); };
     }
-    $("Toggle").onclick = () => expand(panel.hidden);
-    $("Collapse").onclick = () => expand(false);
+    $("Toggle").onclick = () => togglePanel(panel.hidden);
+    $("Collapse").onclick = () => togglePanel(false);
     $("SettingsToggle").onclick = () => {
       settings.hidden = !settings.hidden; $("SettingsToggle").setAttribute("aria-expanded", String(!settings.hidden));
     };
@@ -390,20 +403,22 @@
     };
     $("TestBridge").onclick = () => check(true);
     $("Composer").onsubmit = e => { e.preventDefault(); submit(input.value); };
-    settings.onchange = e => {
+    function changePreference(e) {
       const el = e.target, key = el.dataset.pref;
       if (!key) return;
       voice.settings({ [key]: el.type === "checkbox" ? el.checked : el.type === "range" ? el.valueAsNumber : el.value.trim() });
       if (key === "bridgeUrl" || key === "bridgeToken") { connection = null; check(); }
       syncPrefs();
-    };
+    }
+    settings.onchange = changePreference;
+    voiceOptions?.addEventListener("change", changePreference);
     function hotkey(e) {
       if (e.key === "Escape") {
         if (!e.repeat && (voice.isSpeaking() || listening || dock.contains(e.target))) {
           voice.stop();
           if (listening) { voice.stopListening({ discard: true }); heldKey = false; interim = ""; microphoneState("idle"); }
           if (!panel.hidden && panel.contains(e.target)) {
-            e.preventDefault(); e.stopImmediatePropagation(); expand(false);
+            e.preventDefault(); e.stopImmediatePropagation(); togglePanel(false);
           }
         }
         return;

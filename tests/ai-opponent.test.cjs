@@ -240,6 +240,7 @@ test("setup enables allowed AI models, shows private-safe health and keeps unava
     await page.screenshot({ path: path.join(process.env.AI_OPPONENT_SHOTS, name + ".png") });
   };
   await page.goto(f.url + "/system.html");
+  await page.locator('#intro [data-open-dialog="scenarioDialog"]').click();
   await page.waitForFunction(() => !document.querySelector('#opponent option[value="ai"]').disabled);
   assert.equal(await page.getAttribute("#opponentModel-combobox", "aria-disabled"), "true");
   await page.locator("#opponentModel-combobox").focus();
@@ -271,6 +272,9 @@ test("setup enables allowed AI models, shows private-safe health and keeps unava
   assert.equal(await page.isVisible("#openOpponent"), false);
   assert.match(await page.textContent("#aiOpponentStatus"), /AI · Luna · starting/);
   const game = await page.evaluate(() => window.__systemUI.state.player);
+  assert.equal(await page.isVisible("#openInviteDialog"), false);
+  assert.equal((await fetch(`${f.url}/api/system/matches/${game.matchId}/invite`, { method: "POST",
+    headers: { Authorization: `Bearer ${game.token}` } })).status, 400, "Player A cannot rotate an AI-owned credential");
   const controller = path.join(f.dir, "ai-opponents", game.matchId, "b");
   const b = await readJSON(path.join(controller, "player.json"));
   for (const credential of [game, b]) {
@@ -334,6 +338,7 @@ test("setup enables allowed AI models, shows private-safe health and keeps unava
   await unavailable.route("**/api/system", route => route.fulfill({ contentType: "application/json",
     body: JSON.stringify({ aiOpponent: { available: false, reason: "Copilot credentials are not configured; use gh auth login on the server." } }) }));
   await unavailable.goto(f.url + "/system.html");
+  await unavailable.locator('#intro [data-open-dialog="scenarioDialog"]').click();
   await unavailable.waitForFunction(() => document.querySelector('#opponent option[value="ai"]').dataset.tip.includes("credentials"));
   await unavailable.locator("#opponent-combobox").focus(); await unavailable.keyboard.press("Enter");
   await unavailable.keyboard.press("End");

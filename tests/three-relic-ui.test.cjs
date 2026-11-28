@@ -16,7 +16,6 @@ test("three-relic score is a tiny map affordance; selection/cargo context surviv
     const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } }), errors = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/system.html`);
-    await page.locator("#scenarioDialog").waitFor({ state: "visible" }); await page.keyboard.press("Escape");
     await page.click("#setupOptions > summary"); await page.click('[data-open-dialog="scenarioDialog"]'); await page.click("#newMatch");
     await page.waitForFunction(() => window.__systemUI.state.view?.phase === "deployment" && !window.__systemUI.state.busy);
     assert.equal(await page.locator("#objectiveScore").isHidden(), true);

@@ -104,6 +104,11 @@ const hash = value => {
   }
 };
 const tokenHash = value => crypto.createHash("sha256").update(value).digest("hex");
+const newToken = () => crypto.randomBytes(32).toString("hex");
+function newInvite() {
+  const token = newToken(), expiresAt = Date.now() + 24 * 60 * 60 * 1000;
+  return { token, invite: { hash: tokenHash(token), expiresAt, used: false, claimedAt: null } };
+}
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
 // Source-pinned schema-3/4/5 engines may predate per-world cadence limits.
 const defaultDuration = (game, world) => game.commandLimits ? game.commandLimits(world).defaultDuration :
@@ -129,6 +134,7 @@ function protocol(S) {
       planningClock: "Optional per-side Fischer thinking bank (wall clock, separate from simulated time). Observations carry only your own planningClock {remainingSeconds,incrementSeconds,turnElapsedSeconds,state,lowBank,flagged,flagFalls}. The increment is added at each new planning boundary; the bank runs only while your planning decision is unsealed, never during deployment, resolution, operator holds or server downtime. At 0 the server seals continue-standing-orders for every hull, discards unsealed drafts (later orders get 409 PLANNING_CLOCK_EXPIRED) and the next boundary adds only the increment; not a loss. Both histories are post-match only.",
       inspect: "POST .../inspect with named {kind,id?,facet?,cursor?,snapshotId?}. Read-only, authenticated own evidence. Full/history contact and full evidence inspection retain original lineage and raw receiver stores omitted from routine-v1 polls; use returned cursors and controller read_page for oversized results. Cold loading returns 503 MATCH_LOADING with Retry-After:1, never partial observations.",
       history: "GET /api/system/matches/:id/history with the same own player credential. Accepted observations survive browser and server restart. Query from/to or asOf simulation availability epochs; after sequence and limit 1..32 page the exact boundary index. sequence selects an exact snapshot; cursor continues its base64 JSON field-byte pages. Coverage reports pending writes, gaps, caps and unavailable raw supplemental evidence. No interpolation, origin-epoch backdating, operator token, archive truth or gameplay durability barrier.",
+      invite: "For an external human Player B, create with inviteMode:true to receive only Player A's credential and a 24-hour invite. POST .../claim-invite {inviteToken} once to obtain a fresh Player B credential. GET .../invite checks status and POST .../invite replaces an unclaimed link; both require Player A's credential.",
       deploy: "POST .../deploy {plan}. Use observation.plan as a complete editable template. Optional arrivalGroups:[{id,entryBearing,heading,speed}] with ships[].arrivalGroup gives independent group vectors; omit groups for legacy bearing/heading/speed. Each group must be nonempty; IDs unique, ships assigned exactly once. Entry within observation.arrival.bearing ± halfWidth (π/4); local speed 0..arrival.maxSpeed, nonzero velocity inward/tangential. Lateral offsets must avoid overlapping hulls, including across groups. Sealed until the other side deploys.",
       skirmishV3: "Create with {scenario:'skirmish-v3',rulesVersion:21,defenderSide:'a'|'b'}. Defender deployment only: group entryBearing (or implicit plan.bearing) sets the private full-circle phase on the default orbit; ships[].placement:{radiusKm,bearing,mode:'stationary'|'prograde'|'retrograde'} overrides a hull's initial pose relative to the moon. Radius ≤15000 km; clear surfaces and own hulls. Validate before sealing. Neither side sees the other's selected placement.",
       deployFormed: "Pattern-enabled v20: set ships[].deployFormed:{patternId,revision,formation,inputs?,variants?} using your private pattern library. Choose a root formation with slots; validate via {phase:'deployment',plan}. The formed preview returns exact lead and slot poses. Slot geometry must fit the public arrival or scenario bounds and ordinary clearance. Every slot starts on station at the lead's velocity; no slots move or disappear to fit.",
@@ -297,7 +303,7 @@ async function replayActions(saved, game, world, pending, from = 0, to = saved.h
   return { world, pending };
 }
 function createSystemService({ logDir, captureBuild, atomicJSON, model, captainStrategy, captainTimeoutMs, staffOfficer, onStorageWrite, resourceRecorder,
-  officerWorkBudget, onOfficerWorkBudget, recoverOfficerWorkBudget, liveReplay, onLiveReplay,
+  officerWorkBudget, onOfficerWorkBudget, recoverOfficerWorkBudget, liveReplay, onLiveReplay, isManagedOpponent,
   backgroundResolution = false, onOperatorAlarm, truthLedger, onTruthLedgerError, devFlags: flags = {}, saveFault,
   planningClockSource = { now: Date.now, setTimeout, clearTimeout } }) {
   setDevFlags({ checks: false, proof: false, replay: false, metrics: false, experiment: false, ...flags });
@@ -675,6 +681,7 @@ function createSystemService({ logDir, captureBuild, atomicJSON, model, captainS
       boundaryRevision: unsaved ? durability.acceptedRevision : e.saved.boundary?.latest.revision ?? null,
       saved: !!e.saved.boundary && !unsaved,
       operatorPaused: !!e.saved.operatorPause || !!e.restoreFailure,
+      ...(side === "a" && e.saved.controllers.b === "external" && !e.saved.patternTest ? { canInvitePlayerB: true } : {}),
       ...(e.saved.continuation ? { continuation: e.game.clone(e.saved.continuation) } : {}),
       readiness: { a: e.world.phase === "deployment" ? !!e.world.plans.a : !!e.pending.a,
         b: e.world.phase === "deployment" ? !!e.world.plans.b : !!e.pending.b },
@@ -1536,6 +1543,19 @@ function createSystemService({ logDir, captureBuild, atomicJSON, model, captainS
     if (phase === "complete") value.history = Clock.publicHistory(c);
     return value;
   }
+  async function loadInviteMatch(id) {
+    try { return await load(id); }
+    catch (error) {
+      if (error.code === "ENOENT") throw fail("Match not found.", 404);
+      throw error;
+    }
+  }
+  async function fenceInviteWrite(e) {
+    if (e.resolutionDone) await e.resolutionDone;
+    if (e.saving) await e.saving;
+    if (e.restoreFailure || e.transitionFailure?.code === "RECOVERY_PERSIST_FAILED")
+      throw fail("Match storage is unavailable. Try again after the host repairs the save.", 503);
+  }
   const service = {
     async help() { return protocol(require("./system-model.js")); },
     async create(options = {}, patternLibrary) {
@@ -1544,11 +1564,14 @@ function createSystemService({ logDir, captureBuild, atomicJSON, model, captainS
       if (options.resumeMigration !== undefined || options.resumeFrom !== undefined)
         throw fail("Archive migration is retired; restart this host with the same log directory to resume its save.", 409);
       const preset = options.preset;
+      if (options.inviteMode !== undefined && typeof options.inviteMode !== "boolean" ||
+          options.inviteMode && (preset !== undefined || options.patternTest !== undefined || options.controllers?.b !== "external"))
+        throw fail("Invite mode requires an external Player B and a non-preset match.");
       if (preset !== undefined) {
         if (preset !== Tutorial.PRESET_ID) throw fail("Unknown system-match preset.");
         const pinned = { ...Tutorial.SCENARIO_CONFIG, aiOpponent: false };
         for (const [key, value] of Object.entries(options)) {
-          if (key === "preset") continue;
+          if (key === "preset" || key === "inviteMode") continue;
           if (!Object.hasOwn(pinned, key)) throw fail("Ember Watch accepts only its pinned match settings.");
           if (value !== pinned[key]) throw fail(`Ember Watch does not accept a conflicting ${key} override.`);
         }
@@ -1556,10 +1579,10 @@ function createSystemService({ logDir, captureBuild, atomicJSON, model, captainS
         options = { ...config, controllers: { a: "external", b: "heuristic" } };
       }
       const skirmish = require("./skirmish-scenario.js");
-      if (Object.keys(options).some(k => !["seed", "relicSeed", "controllers", "budget", "relicCount", "victoryTarget", "arrivalScenario", "executionWindow", "timeLimit", "decisionCadence", "objectiveVisibility", "signalPropagation", "resumeStateHash", "scenario", "defenderSide", "rulesVersion", "planningClock", "patternSorties", "patternTest", ...skirmish.PARAMETERS].includes(k))) throw fail("Unknown system-match option.");
+      if (Object.keys(options).some(k => !["seed", "relicSeed", "controllers", "budget", "relicCount", "victoryTarget", "arrivalScenario", "executionWindow", "timeLimit", "decisionCadence", "objectiveVisibility", "signalPropagation", "resumeStateHash", "scenario", "defenderSide", "rulesVersion", "planningClock", "patternSorties", "patternTest", "inviteMode", ...skirmish.PARAMETERS].includes(k))) throw fail("Unknown system-match option.");
       let test, testLibrary;
       if (options.patternTest !== undefined) {
-        if (Object.keys(options).some(k => !["seed", "budget", "patternTest"].includes(k)))
+        if (Object.keys(options).some(k => !["seed", "budget", "patternTest", "inviteMode"].includes(k)))
           throw fail("Pattern tests accept only seed, budget and the pinned pattern and side.");
         try { options = skirmish.patternTestOptions(options); }
         catch (error) { throw fail(error.message); }
@@ -1622,9 +1645,11 @@ function createSystemService({ logDir, captureBuild, atomicJSON, model, captainS
         rulesVersion };
       const world = game.create(seed, relicSeed, objectiveOptions), players = {};
       const auth = {};
-      for (const side of ["a", "b"]) { const token = crypto.randomBytes(32).toString("hex"); players[side] = { side, token }; auth[side] = tokenHash(token); }
+      for (const side of ["a", "b"]) { const token = newToken(); players[side] = { side, token }; auth[side] = tokenHash(token); }
+      const link = options.inviteMode ? newInvite() : null;
       const saved = { schemaVersion: SCHEMA, kind: "system-match", id, buildId: build.id, seed, relicSeed, objectiveOptions,
         controllers, auth, history: [], createdAt: new Date().toISOString(),
+        ...(link ? { invite: link.invite } : {}),
         ...(preset ? { preset, tutorialPolicyVersion: DrillDirector.VERSION } : {}),
         ...(options.patternSorties ? { patternSorties: true } : {}),
         ...(test ? { patternTest: test } : {}),
@@ -1645,9 +1670,52 @@ function createSystemService({ logDir, captureBuild, atomicJSON, model, captainS
       entries.set(id, entry);
       await startResolution(entry);
       clockSync(entry);
-      return { matchId: id, buildId: build.id, players: preset ? { a: players.a } : test ? { [test.side]: players[test.side] } : players, logPath: filename(id),
+      return { matchId: id, buildId: build.id, players: preset || link ? { a: players.a } : test ? { [test.side]: players[test.side] } : players, logPath: filename(id),
+        ...(link ? { invite: { token: link.token, expiresAt: link.invite.expiresAt } } : {}),
         ...(saved.continuation ? { continuation: saved.continuation } : {}) };
       } finally { creating--; }
+    },
+    async claimInvite(id, inviteToken) {
+      if (closing) throw fail("Host is closing; no new request can be admitted.", 503);
+      if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id)) throw fail("Invalid match ID.");
+      if (typeof inviteToken !== "string" || !/^[a-f0-9]{64}$/.test(inviteToken)) throw fail("Malformed invite link.");
+      return enqueue(id, async () => {
+        const e = await loadInviteMatch(id);
+        await fenceInviteWrite(e);
+        const { invite } = e.saved;
+        if (!invite) throw fail("This match does not have an invite link.");
+        if (invite.used) throw fail("This invite link has already been used.", 410);
+        if (Date.now() > invite.expiresAt) throw fail("This invite link has expired. Ask Player A to generate a new invite.", 410);
+        if (!crypto.timingSafeEqual(Buffer.from(tokenHash(inviteToken), "hex"), Buffer.from(invite.hash, "hex")))
+          throw fail("Invalid invite link.", 403);
+        const token = newToken(), auth = { ...e.saved.auth, b: tokenHash(token) };
+        const claimed = { ...invite, used: true, claimedAt: new Date().toISOString() };
+        await store.update({ ...e.saved, auth, invite: claimed });
+        Object.assign(e.saved, { auth, invite: claimed });
+        return { matchId: id, side: "b", token };
+      });
+    },
+    async inviteStatus(id, token) {
+      if (closing) throw fail("Host is closing; no new request can be admitted.", 503);
+      const e = await loadInviteMatch(id);
+      if (typeof token !== "string" || tokenHash(token) !== e.saved.auth.a) throw fail("Wrong Player A credential.", 403);
+      const { invite } = e.saved;
+      return { inviteMode: !!invite, claimed: !!invite?.used, claimedAt: invite?.claimedAt || null, expiresAt: invite?.expiresAt || null };
+    },
+    async regenerateInvite(id, token) {
+      if (closing) throw fail("Host is closing; no new request can be admitted.", 503);
+      return enqueue(id, async () => {
+        const e = await loadInviteMatch(id);
+        if (typeof token !== "string" || tokenHash(token) !== e.saved.auth.a) throw fail("Wrong Player A credential.", 403);
+        await fenceInviteWrite(e);
+        if (e.saved.controllers.b !== "external" || await isManagedOpponent?.(id))
+          throw fail("Invite links require an external, human Player B.");
+        if (e.saved.invite?.used) throw fail("Player B has already joined this match.", 409);
+        const link = newInvite();
+        await store.update({ ...e.saved, invite: link.invite });
+        e.saved.invite = link.invite;
+        return { token: link.token, expiresAt: link.invite.expiresAt };
+      });
     },
     async request(id, token, action, body = {}, { nonblockingLoad = false, signal = null, patternLibrary } = {}) {
       if (closing) throw fail("Host is closing; no new request can be admitted.", 503);

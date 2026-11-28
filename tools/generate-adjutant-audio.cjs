@@ -15,17 +15,21 @@ const lines = {
 };
 
 async function main(args) {
-  if (args.length && (args.length !== 2 || args[0] !== "--voice" || !args[1]))
-    throw new Error("Usage: node tools/generate-adjutant-audio.cjs [--voice en-GB-SoniaNeural|Samantha]");
+  const { values: { voice = "en-GB-SoniaNeural", clip } } = require("node:util").parseArgs({ args,
+    options: { voice: { type: "string" }, clip: { type: "string" } } });
+  if (clip && !Object.hasOwn(lines, clip)) throw new Error(`Unknown clip: ${clip}`);
   const directory = path.resolve(__dirname, "../audio/adjutant");
   await fs.mkdir(directory, { recursive: true });
-  const manifest = { version: 1, clips: {} };
+  const manifestPath = path.join(directory, "manifest.json");
+  const manifest = clip ? JSON.parse(await fs.readFile(manifestPath, "utf8")) : { version: 1, clips: {} };
   for (const [id, text] of Object.entries(lines)) {
+    if (clip && id !== clip) continue;
     const file = `${id}.mp3`, filename = path.join(directory, file);
     let provider;
-    const bytes = await renderSpeech(text, { voice: args[1] || "en-GB-SoniaNeural", chime: true,
-      scratchDir: directory, requireEdge: !args[1] || args[1] === "en-GB-SoniaNeural",
-      ...(id === "intro-deployment" ? { tempo: 1.15, neuralTempo: 1.36 } : {}),
+    const bytes = await renderSpeech(text, { voice, chime: true,
+      scratchDir: directory, requireEdge: voice === "en-GB-SoniaNeural",
+      ...(id === "intro-deployment" ? { tempo: 1.15, neuralTempo: 1.36 } :
+        id === "tutorial-fit-deploy" ? { neuralTempo: 1.55 } : {}),
       onProvider: name => { provider = name; } });
     if (!bytes.length || bytes.length >= 160000) throw new Error(`${file}: unexpected size ${bytes.length}`);
     await fs.writeFile(filename, bytes);
@@ -39,7 +43,7 @@ async function main(args) {
     manifest.clips[id] = { file, text, durationSec };
     console.log(`${file}: ${bytes.length} bytes, ${durationSec.toFixed(6)} s (${provider})`);
   }
-  await fs.writeFile(path.join(directory, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
+  await fs.writeFile(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
 }
 
 main(process.argv.slice(2)).catch(error => { console.error(error.message); process.exitCode = 1; });

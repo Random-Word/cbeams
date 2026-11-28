@@ -4,19 +4,32 @@
   const serverUrl = location.origin + basePath, systemPage = `${basePath}/system.html`;
   const publicHosted = window.CBEAMS_BUILD?.publicHosted === true;
   const playerKey = "cbeams-system-tab-player", opponentKey = "cbeams-system-tab-opponent";
+  const recentKey = "cbeams-recent-matches";
   const validPlayer = player => typeof player?.matchId === "string" && /^[a-f0-9-]{36}$/.test(player.matchId) &&
     ["a", "b"].includes(player.side) && typeof player.token === "string" && !!player.token;
-  const invite = readInvite();
-  function readInvite() {
-    if (!location.hash.startsWith("#join=")) return null;
-    const encoded = location.hash.slice("#join=".length);
-    history.replaceState(null, "", systemPage);
+  const landingLink = /^#(?:invite|join)=/.test(location.hash) ? location.hash : "";
+  if (landingLink) history.replaceState(null, "", systemPage);
+  function parsePlayerLink(text) {
+    const raw = /^([a-f0-9-]{36})\.([a-f0-9]{64})$/;
+    let fragment = text.trim();
+    if (!fragment.startsWith("#") && !raw.test(fragment)) {
+      let url;
+      try { url = new URL(fragment); } catch {}
+      if (url && (url.origin !== location.origin ||
+          ![systemPage, `${basePath}/`, basePath].includes(url.pathname)))
+        throw new Error("Use an invite link for this server.");
+      fragment = url?.hash || "";
+    }
+    const match = raw.exec(fragment.startsWith("#invite=") ? fragment.slice(8) : fragment);
+    if (match) return { matchId: match[1], inviteToken: match[2] };
+    const legacy = /^#join=([A-Za-z0-9_-]{1,512})$/.exec(fragment);
     try {
-      if (!/^[A-Za-z0-9_-]{1,512}$/.test(encoded)) return {};
-      const { matchId, side, token } = JSON.parse(atob(encoded.replaceAll("-", "+").replaceAll("_", "/")));
-      if (validPlayer({ matchId, side, token })) return { player: { matchId, side, token } };
-    } catch { /* Treat malformed links as an invalid invite. */ }
-    return {};
+      if (legacy) {
+        const { matchId, side, token } = JSON.parse(atob(legacy[1].replaceAll("-", "+").replaceAll("_", "/")));
+        if (validPlayer({ matchId, side, token })) return { player: { matchId, side, token } };
+      }
+    } catch {}
+    throw new Error("Invalid invite link. Check the link or ask Player A for a new one.");
   }
   const UI = window.TacticalUI;
   const fleetHistory = UI.assemblyHistory();
@@ -536,11 +549,11 @@
   }
   const publicSite = bodyId => publicSites().some(site => site.bodyId === bodyId);
   const bodyLabel = body => `${body.name}${publicSite(body.id) ? " · PUBLIC START t0" : ""}`;
-  async function request(action = "", body, create = false, signal) {
-    const url = `${basePath}/api/system/matches${create ? "" : `/${state.player.matchId}${action ? "/" + action : ""}`}`;
+  async function request(action = "", body, create = false, signal, player = state.player) {
+    const url = `${basePath}/api/system/matches${create ? "" : `/${encodeURIComponent(player.matchId)}${action ? "/" + action : ""}`}`;
     const headers = { "Content-Type": "application/json" };
     if (create) headers["X-Cbeams-Token"] = window.CBEAMS_BUILD.token;
-    else headers.Authorization = `Bearer ${state.player.token}`;
+    else if (player.token) headers.Authorization = `Bearer ${player.token}`;
     if ((action === "pattern" || create && body?.patternTest ||
       ["deploy", "validate"].includes(action) && body?.plan?.ships?.some(s => s.deployFormed)) && sortieLibrary.capability)
       headers["X-Cbeams-Pattern-Capability"] = sortieLibrary.capability;
@@ -586,6 +599,7 @@
     }
     Time.record(timeHistory, view);
     state.view = view;
+    if (!before || before.phase !== view.phase || before.turn !== view.turn) rememberMatch(view);
     syncTurnReplay(view);
     document.body.classList.remove("pre-game");
     canvas.tabIndex = 0;
@@ -1622,6 +1636,8 @@
   }
   function render() {
     const o = state.view; if (!o) return;
+    updateShareControls();
+    $("saveOwnCredential").hidden = !state.player;
     if (!state.selected.size || o.phase !== "planning") hideBurnCard();
     $("openConcession").hidden = o.phase === "complete" && !state.concessionPending;
     $("openConcession").textContent = state.concessionPending ? "Check concession receipt…" : "Concede match…";
@@ -5369,7 +5385,7 @@
   function updateSetup() {
     const values = setupValues(), standard = values.decisionCadence === "standard",
       skirmish = secureSkirmish(values.expeditionProfile), v3 = values.expeditionProfile === SKIRMISH_V3;
-    $("patternSortiesSetup").hidden = values.opponent !== "external";
+    $("patternSortiesSetup").hidden = !["external", "invite"].includes(values.opponent);
     $("skirmishRoleRow").hidden = !skirmish;
     const option = $("opponent").querySelector('[value="ai"]');
     if (option) {
@@ -5450,6 +5466,7 @@
     $("setupAdvanced").open = false; updateSetup();
   }
   for (const id of ["executionWindow", "executionWindowRange"]) $(id).min = minimumCommanderWindow / 60;
+  if (!publicHosted) $("opponent").options[0].textContent = "Human (second tab)";
   resetSetup();
   $("scenarioDialog").addEventListener("close", resetSetup);
   $("newGameForm").addEventListener("input", e => {
@@ -5486,8 +5503,9 @@
     updateSetup();
   });
   $("newMatch").addEventListener("pointerdown", e => { if ($("newMatch").getAttribute("aria-disabled") === "true") e.preventDefault(); });
-  function validateSetup() {
+  function validateSetup(forceInvite = false) {
     const values = setupValues();
+    if (forceInvite) values.opponent = "invite";
     const checks = [
       ["expeditionProfile", values.expeditionProfile === "legacy" || secureSkirmish(values.expeditionProfile),
         "Choose Standard or Combat skirmish."],
@@ -5515,8 +5533,8 @@
         entry.id === values.fleetExample && entry.totalCost === values.pointsBudget), "Choose a template at this budget, or Default fleet."],
       ["seed", $("seed").value !== "" && Number.isInteger(values.seed) && values.seed >= 0 && values.seed <= 4294967295,
         "Choose a whole-number map seed from 0 to 4294967295 under Advanced."],
-      ["opponent", ["external", "heuristic", "ai"].includes(values.opponent) && (values.opponent !== "ai" || aiCapability.available),
-        values.opponent === "ai" ? aiCapability.reason : "Choose Human, Built-in autopilot or AI commander."],
+      ["opponent", ["external", "invite", "heuristic", "ai"].includes(values.opponent) && (values.opponent !== "ai" || aiCapability.available),
+        values.opponent === "ai" ? aiCapability.reason : "Choose Human, Invite friend, Built-in autopilot or AI commander."],
       ["opponentModel", values.opponent !== "ai" || ["gpt-6-luna", "gpt-6.2-sol", "claude-sonnet-5.5"].includes(values.opponentModel),
         "Choose Luna, Sol or Sonnet 5.5."],
     ];
@@ -5534,7 +5552,11 @@
   }
   $("newGameForm").onsubmit = e => {
     e.preventDefault();
-    const invalid = validateSetup();
+    return startMatch();
+  };
+  $("newInviteMatch").onclick = () => startMatch(true);
+  function startMatch(forceInvite = false) {
+    const invalid = validateSetup(forceInvite);
     if (invalid.length) {
       if (invalid[0][0] === "seed") $("setupAdvanced").open = true;
       if (invalid[0][0] === "gameTimeLimit") document.querySelector('[name="setupTimeLimit"]').focus();
@@ -5542,6 +5564,8 @@
       else $(invalid[0][0]).focus(); return;
     }
     const values = setupValues();
+    if (forceInvite) values.opponent = "invite";
+    const inviteMode = values.opponent === "invite";
     return work(async () => {
     let made;
     try {
@@ -5555,8 +5579,9 @@
         ...(values.expeditionProfile === SKIRMISH_V3 ? { rulesVersion: 21 } : {}),
         ...(secureSkirmish(values.expeditionProfile) ? { scenario: values.expeditionProfile,
           defenderSide: values.skirmishRole === "defender" ? "a" : "b" } : {}),
-        controllers: { a: "external", b: values.opponent },
-        ...(values.opponent === "external" && $("patternSorties").checked ? { patternSorties: true } : {}),
+        controllers: { a: "external", b: inviteMode ? "external" : values.opponent },
+        ...(inviteMode ? { inviteMode: true } : {}),
+        ...(["external", "invite"].includes(values.opponent) && $("patternSorties").checked ? { patternSorties: true } : {}),
         ...(values.opponent === "ai" ? { aiModel: values.opponentModel } : {}) }, true);
     } catch (error) {
       $("setupError").textContent = `Game could not start: ${error.message} Check the settings and try again.`;
@@ -5571,20 +5596,31 @@
         { side: state.view.side, costs: state.view.costs, budget: state.view.rules.budget, phase: state.view.phase });
       syncArrivalGroups(); buildFleet(); draw();
     }
+    if (inviteMode) await openInvite();
     }).finally(updateSetup);
-  };
-  async function installCreatedMatch(made, shareOpponent = false) {
-    state.player = { ...made.players.a, matchId: made.matchId, url: serverUrl };
-    setOpponent(shareOpponent && made.players.b ? { ...made.players.b, matchId: made.matchId, url: serverUrl } : null);
+  }
+  let matchInvite = null, inviteInfo = null;
+  function setDialogError(id, message = "") {
+    $(id).textContent = message;
+    $(id).hidden = !message;
+  }
+  function rememberPlayer(player, remember, opponent = state.opponent) {
     try {
-      sessionStorage.setItem(playerKey, JSON.stringify(state.player));
-      sessionStorage.setItem(opponentKey, JSON.stringify(state.opponent));
-      localStorage.setItem("cbeams-system-player", JSON.stringify(state.player));
-    } catch { showError({ message: "Game started, but the player credential could not be saved. Keep this tab open and check browser storage permissions." }); }
-    state.plan = null; state.selected.clear(); state.groups = []; state.paths = []; state.follow = null;
-    state.fleetSelection = undefined; fleetHistory.clear(); state.lastResolution = "";
+      sessionStorage.setItem(playerKey, JSON.stringify(player));
+      if (opponent) sessionStorage.setItem(opponentKey, JSON.stringify(opponent));
+      else sessionStorage.removeItem(opponentKey);
+      if (remember) localStorage.setItem("cbeams-system-player", JSON.stringify(player));
+    } catch { showError({ message: "The player credential could not be saved. Keep this tab open and save a credential file." }); }
+  }
+  async function installCreatedMatch(made, shareOpponent = false) {
+    const player = { ...made.players.a, matchId: made.matchId, url: serverUrl };
+    const opponent = shareOpponent && made.players.b ? { ...made.players.b, matchId: made.matchId, url: serverUrl } : null;
+    matchInvite = made.invite ? { matchId: made.matchId, ...made.invite } : null;
+    inviteInfo = null;
+    rememberPlayer(player, true, opponent);
+    rememberMatch(player, player);
+    await loadPlayer(player, true, opponent);
     $("scenarioDialog").close();
-    accept(await request());
   }
   async function launchTutorial() {
     let made;
@@ -5600,69 +5636,211 @@
       url.searchParams.delete("preset"); history.replaceState(history.state, "", url);
     }
   }
-  $("startTutorial").onclick = () => work(launchTutorial);
+  for (const id of ["introTutorial", "menuTutorial"]) $(id).onclick = () => {
+    $("setupOptions").open = false;
+    return work(launchTutorial);
+  };
   function setOpponent(opponent) {
     state.opponent = opponent;
-    $("openOpponent").hidden = $("copyOpponentLink").hidden = $("downloadOpponent").hidden = !opponent;
+    updateShareControls();
   }
   $("openOpponent").onclick = () => {
-    if (!state.opponent) return;
+    if (!state.opponent || publicHosted) return;
     const tab = window.open("about:blank", "_blank");
-    if (!tab) { showError({ message: "The player tab was blocked. Allow pop-ups or use Copy Player B link in the menu." }); return; }
+    if (!tab) { showError({ message: "The player tab was blocked. Allow pop-ups or use Copy invite link in the menu." }); return; }
     tab.sessionStorage.setItem(playerKey, JSON.stringify(state.opponent));
     tab.sessionStorage.removeItem(opponentKey);
     tab.opener = null;
     tab.location.href = systemPage;
     $("setupOptions").open = false;
   };
-  let copyOpponentReset;
-  $("copyOpponentLink").onclick = async () => {
-    if (!state.opponent) return;
+  function inviteLink() {
+    if (matchInvite?.matchId === state.player?.matchId && matchInvite?.expiresAt >= Date.now() && !inviteInfo?.claimed)
+      return `${location.origin}${systemPage}#invite=${matchInvite.matchId}.${matchInvite.token}`;
+    if (inviteInfo?.inviteMode || !state.opponent || state.opponent.matchId !== state.player?.matchId) return "";
     const { matchId, token } = state.opponent;
     const encoded = btoa(JSON.stringify({ matchId, side: "b", token })).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
-    const link = `${location.origin}${systemPage}#join=${encoded}`;
-    const button = $("copyOpponentLink");
+    return `${location.origin}${systemPage}#join=${encoded}`;
+  }
+  function updateShareControls() {
+    $("openInviteDialog").hidden = !state.view?.canInvitePlayerB || !!state.view.aiOpponent || state.player?.side !== "a";
+    $("openOpponent").hidden = $("downloadOpponent").hidden = publicHosted || !state.opponent || !!inviteInfo?.claimed;
+    $("copyOpponentLink").hidden = !inviteLink();
+  }
+  const copyTimers = new WeakMap();
+  async function copyLink(button) {
+    const link = inviteLink();
+    if (!link) return;
     try {
       await navigator.clipboard.writeText(link);
-      button.textContent = "Copied Player B link";
-      clearTimeout(copyOpponentReset);
-      copyOpponentReset = setTimeout(() => { button.textContent = "Copy Player B link"; }, 1800);
-    } catch { window.prompt("Copy Player B link", link); }
+      button.textContent = "Invite link copied";
+      clearTimeout(copyTimers.get(button));
+      copyTimers.set(button, setTimeout(() => { button.textContent = "Copy invite link"; }, 1800));
+    } catch {
+      if (!$("inviteDialog").open) await openInvite();
+      const field = $("inviteUrlField");
+      if (!field.hidden) {
+        field.focus(); field.select();
+        setDialogError("inviteError", "Clipboard unavailable. Copy the selected link.");
+      }
+    }
+  }
+  function showInvite(loading = false) {
+    const expired = inviteInfo?.expiresAt && inviteInfo.expiresAt < Date.now();
+    const link = loading ? "" : inviteLink(), field = $("inviteUrlField");
+    $("inviteStatus").textContent = loading ? "Checking invite…" : !inviteInfo ? "Invite status unavailable" :
+      inviteInfo.claimed ? "Player B joined" : expired ? "Invite expired" :
+        inviteInfo.inviteMode ? "Waiting for Player B" : "No one-time invite";
+    field.value = link; field.hidden = !link;
+    UI.controlAvailability($("copyInviteDialogBtn"), link ? [] : ["No current link to copy."]);
+    UI.controlAvailability($("regenerateInviteBtn"), inviteInfo?.claimed ? ["Player B has already joined."] :
+      loading ? ["Checking invite status."] : []);
+    updateShareControls();
+  }
+  async function openInvite() {
+    $("setupOptions").open = false;
+    setDialogError("inviteError");
+    showInvite(true);
+    if (!$("inviteDialog").open) $("inviteDialog").showModal();
+    try {
+      inviteInfo = await request("invite");
+      if (inviteInfo.inviteMode && state.opponent) {
+        setOpponent(null);
+        try { sessionStorage.removeItem(opponentKey); } catch {}
+      }
+      if (inviteInfo.claimed || matchInvite?.expiresAt !== inviteInfo.expiresAt) matchInvite = null;
+    } catch (error) {
+      inviteInfo = null;
+      setDialogError("inviteError", error.message);
+    }
+    showInvite();
+  }
+  $("openInviteDialog").onclick = () => work(openInvite);
+  $("copyOpponentLink").onclick = e => copyLink(e.currentTarget);
+  $("copyInviteDialogBtn").onclick = e => copyLink(e.currentTarget);
+  $("regenerateInviteBtn").onclick = () => work(async () => {
+    if (inviteInfo?.claimed) return;
+    setDialogError("inviteError");
+    try {
+      matchInvite = { matchId: state.player.matchId, ...await request("invite", {}) };
+      inviteInfo = { inviteMode: true, claimed: false, expiresAt: matchInvite.expiresAt };
+      if (state.opponent) {
+        setOpponent(null);
+        try { sessionStorage.removeItem(opponentKey); } catch {}
+      }
+    } catch (error) {
+      if (error.status === 409) { inviteInfo = { inviteMode: true, claimed: true }; matchInvite = null; }
+      setDialogError("inviteError", error.message);
+    }
+    showInvite();
+  });
+  function readRecent() {
+    try {
+      const matches = JSON.parse(localStorage.getItem(recentKey));
+      if (Array.isArray(matches)) return matches.filter(row => validPlayer(row) && typeof row.url === "string").slice(0, 12);
+    } catch {}
+    return [];
+  }
+  function writeRecent(matches) {
+    try { localStorage.setItem(recentKey, JSON.stringify(matches.slice(0, 12))); } catch {}
+  }
+  function rememberMatch(view, player = state.player) {
+    if (player?.matchId !== view.matchId || player.side !== view.side) return;
+    const { matchId, side, token } = player;
+    writeRecent([{ matchId, side, token, preset: view.preset || view.scenario || view.mode || "Relic Run",
+      phase: view.phase ?? null, turn: view.turn ?? null, updatedAt: Date.now(), url: serverUrl },
+      ...readRecent().filter(row => row.url !== serverUrl || row.matchId !== matchId || row.side !== side)]);
+  }
+  function relativeTime(when) {
+    const minutes = Math.max(0, Math.floor((Date.now() - when) / 60000));
+    if (!Number.isFinite(minutes) || minutes < 1) return "Just now";
+    if (minutes < 60) return `${minutes}m ago`;
+    if (minutes < 1440) return `${Math.floor(minutes / 60)}h ago`;
+    return `${Math.floor(minutes / 1440)}d ago`;
+  }
+  function renderRecent() {
+    const list = $("recentMatchesList");
+    list.replaceChildren();
+    const matches = readRecent().filter(row => row.url === serverUrl);
+    if (!matches.length) list.textContent = "No recent games.";
+    for (const player of matches) {
+      const row = document.createElement("div"), copy = document.createElement("div");
+      const title = document.createElement("strong"), meta = document.createElement("span");
+      const resume = document.createElement("button"), remove = document.createElement("button");
+      const name = player.preset === window.TutorialScenario.PRESET_ID ? "Ember Watch" :
+        secureSkirmish(player.preset) ? "Combat skirmish" : "Relic Run";
+      row.className = "recent-match"; copy.className = "recent-match-copy";
+      title.textContent = `${name} · Side ${player.side.toUpperCase()}`;
+      const phase = typeof player.phase === "string" && player.phase ? player.phase[0].toUpperCase() + player.phase.slice(1) : "Unknown phase";
+      meta.textContent = `${phase} · Turn ${Number.isInteger(player.turn) ? player.turn : "—"} · ${player.matchId.slice(0, 8)} · ${relativeTime(player.updatedAt)}`;
+      resume.type = remove.type = "button";
+      resume.textContent = "Resume";
+      resume.onclick = () => loadFromDialog(() => loadPlayer(player, true));
+      UI.instrumentButton(remove, "close", `Remove ${name}, Side ${player.side.toUpperCase()}, ${player.matchId.slice(0, 8)}`);
+      remove.onclick = () => {
+        const index = Math.min([...list.children].indexOf(row), list.children.length - 2);
+        writeRecent(readRecent().filter(other => other.url !== player.url || other.matchId !== player.matchId || other.side !== player.side));
+        renderRecent();
+        (list.children[index]?.querySelector("button") || $("joinInviteInput")).focus();
+      };
+      copy.append(title, meta); row.append(copy, resume, remove); list.append(row);
+    }
+  }
+  for (const opener of document.querySelectorAll('[data-open-dialog="loadGameDialog"]'))
+    opener.addEventListener("click", () => { setDialogError("loadGameError"); renderRecent(); });
+  async function joinPlayerLink(text) {
+    const { player, matchId, inviteToken } = parsePlayerLink(text);
+    if (player) return loadPlayer(player, false);
+    const claimed = await request("claim-invite", { inviteToken }, false, undefined, { matchId });
+    const credential = { ...claimed, url: serverUrl };
+    rememberPlayer(credential, true, null);
+    rememberMatch(claimed, credential);
+    await loadPlayer(claimed, true);
+  }
+  function loadFromDialog(load) {
+    return work(async () => {
+      setDialogError("loadGameError");
+      try {
+        await load();
+        $("joinInviteInput").value = "";
+        $("loadGameDialog").close();
+      } catch (error) { setDialogError("loadGameError", error.message); }
+    });
+  }
+  $("joinInviteForm").onsubmit = e => {
+    e.preventDefault();
+    return loadFromDialog(() => joinPlayerLink($("joinInviteInput").value));
   };
   $("downloadOpponent").onclick = () => download("system-player-b.json", state.opponent);
-  $("join").onclick = () => $("credentialFile").click();
+  $("saveOwnCredential").onclick = () => {
+    if (state.player) download(`system-player-${state.player.side}.json`, state.player);
+  };
   $("loadCredential").onclick = () => $("credentialFile").click();
-  $("credentialFile").onchange = () => work(async () => {
+  $("credentialFile").onchange = () => loadFromDialog(async () => {
     const file = $("credentialFile").files[0]; if (!file) return;
     try {
       const player = JSON.parse(await file.text());
       if (!validPlayer(player) || !/^[a-f0-9]{64}$/.test(player.token) || player.url && player.url !== serverUrl)
         throw new Error("Use a player credential for this server.");
       await loadPlayer(player, true);
-      $("scenarioDialog").close();
     } finally { $("credentialFile").value = ""; }
   });
-  async function loadPlayer(player, remember) {
-    const previous = state.player;
-    state.player = { ...player, url: serverUrl };
-    try {
-      if (!remember) {
-        sessionStorage.setItem(playerKey, JSON.stringify(state.player));
-        sessionStorage.removeItem(opponentKey);
-      }
-      const view = await request();
-      if (view.side !== player.side) throw new Error("The credential does not match the requested player.");
+  async function loadPlayer({ matchId, side, token }, remember, opponent = null) {
+    const player = { matchId, side, token, url: serverUrl };
+    const view = await request("", undefined, false, undefined, player);
+    if (view.side !== side) throw new Error("The credential does not match the requested player.");
+    if (state.player?.matchId !== matchId || state.player?.side !== side) {
+      if (matchInvite?.matchId !== matchId || side !== "a") matchInvite = null;
+      inviteInfo = null;
       state.plan = null; state.selected.clear(); state.groups = []; state.paths = []; state.follow = null;
-      if (remember) {
-        sessionStorage.setItem(playerKey, JSON.stringify(state.player));
-        localStorage.setItem("cbeams-system-player", JSON.stringify(state.player));
-        if (state.opponent?.matchId !== player.matchId || state.opponent.side === player.side) {
-          setOpponent(null);
-          sessionStorage.removeItem(opponentKey);
-        }
-      }
-      accept(view);
-    } catch (error) { state.player = previous; throw error; }
+      state.fleetSelection = undefined; fleetHistory.clear(); state.lastResolution = "";
+    } else if (remember) opponent ||= state.opponent;
+    state.player = player;
+    setOpponent(opponent);
+    rememberPlayer(player, remember);
+    if (Time.samePerspective(state.view, view) && state.view.phase === view.phase && state.view.turn === view.turn)
+      rememberMatch(view);
+    accept(view);
   }
   $("deploy").onclick = async () => {
     if (fleetEditor.countIssues().length || $("deploy").getAttribute("aria-disabled") === "true") return;
@@ -10785,7 +10963,7 @@
     if (adjutantDraftKey !== stamp) { adjutantDraftKey = stamp; adjutantDraftRevision++; }
     const oversized = new TextEncoder().encode(JSON.stringify(draft)).length > 24 * 1024;
     const openPanels = [["fleetBuilder", $("fleetBuilder")], ["flight", document.querySelector(".planner")],
-      ["settings", $("scenarioDialog")], ["evidence", $("evidenceDialog")], ["adjutant", $("adjutantPanel")]]
+      ["settings", $("displayDialog")], ["evidence", $("evidenceDialog")], ["adjutant", $("adjutantPanel")]]
       .filter(([, el]) => el?.getClientRects().length && getComputedStyle(el).visibility === "visible")
       .map(([name]) => name);
     return { stamp, oversized, boundaryRevision: view.boundaryRevision, draftRevision: adjutantDraftRevision,
@@ -11004,15 +11182,13 @@
   UI.fontsReady(() => { if (state.view) draw(); });
   work(async () => {
     if (!window.CBEAMS_BUILD) throw new Error("Start game-server.cjs and open the server's Relic Run page.");
-    if (invite) {
+    if (landingLink) {
       try {
-        if (!invite.player) throw new Error("Invalid invite.");
-        await loadPlayer(invite.player, false);
+        await joinPlayerLink(landingLink);
         return;
-      } catch {
-        $("setupError").textContent = "The player link could not be loaded. Check the server or ask the host for a new link.";
-        $("setupError").hidden = false;
+      } catch (error) {
         $("scenarioDialog").showModal();
+        setDialogError("setupError", error.message);
         return;
       }
     }
@@ -11021,26 +11197,24 @@
     const saved = sessionStorage.getItem(playerKey) || localStorage.getItem("cbeams-system-player");
     if (saved) {
       try {
-        state.player = JSON.parse(saved);
-        if (state.player.url === serverUrl) {
-          accept(await request());
+        const player = JSON.parse(saved);
+        if (player?.url === serverUrl && typeof player.matchId === "string" && typeof player.token === "string") {
+          let hotseat;
           try {
             const opponent = JSON.parse(sessionStorage.getItem(opponentKey) || "null");
-            if (validPlayer(opponent) && opponent.matchId === state.player.matchId && opponent.side === "b" && state.player.side === "a")
-              setOpponent({ ...opponent, url: serverUrl });
+            if (validPlayer(opponent) && opponent.matchId === player.matchId && opponent.side === "b" && player.side === "a")
+              hotseat = { ...opponent, url: serverUrl };
           } catch { showError({ message: "The other player's tab credential is unavailable. Use the credential file saved when this game started." }); }
+          await loadPlayer(player, false, hotseat);
           return;
         }
       } catch {
-        state.player = null;
-        $("setupError").textContent = "The previous game could not be loaded. Check the server, load its player credential under Advanced, or start a new game.";
-        $("setupError").hidden = false;
         $("phaseReadout").textContent = "Previous game unavailable";
-        $("scenarioDialog").showModal();
+        renderRecent();
+        setDialogError("loadGameError", "The previous game could not be loaded. Resume a recent game or load its credential file.");
+        $("loadGameDialog").showModal();
         return;
       }
-      state.player = null;
     }
-    $("scenarioDialog").showModal();
   });
 })();

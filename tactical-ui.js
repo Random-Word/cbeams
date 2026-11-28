@@ -1760,7 +1760,7 @@
   function installHelp() {
     document.querySelectorAll("[data-menu-icon]").forEach(el => { el.innerHTML = icon("menu"); el.classList.add("icon-button"); el.dataset.tip = "Menu"; });
     document.querySelectorAll("[data-close-dialog]").forEach(el => {
-      instrumentButton(el, "close", el.getAttribute("aria-label") || "Close");
+      if (!el.classList.contains("text-button")) instrumentButton(el, "close", el.getAttribute("aria-label") || "Close");
       el.onclick = () => el.closest("dialog").close();
     });
     document.querySelectorAll("[data-open-dialog]").forEach(el => {

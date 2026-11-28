@@ -41,7 +41,6 @@ test("late self-hosted fonts repaint measured map labels; shared surfaces retain
     const origin = `http://127.0.0.1:${server.address().port}`;
     await page.route("**/fonts/*.woff2", async route => { await heldFonts; await route.continue(); });
     await page.goto(origin + "/system.html", { waitUntil: "domcontentloaded" });
-    await page.locator("#scenarioDialog").waitFor({ state: "visible" }); await page.keyboard.press("Escape");
     await page.click("#setupOptions > summary");
     await page.click('[data-open-dialog="scenarioDialog"]');
     await page.click("#newMatch");

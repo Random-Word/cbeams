@@ -138,7 +138,7 @@ test("Adjutant briefs, pings and stages at 1920×1080; sealing requires a separa
   assert.ok(statuses.some(r => r.url === "/audio/adjutant/manifest.json" && r.status === 200));
   await fs.mkdir(shots, { recursive: true });
   await page.screenshot({ path: path.join(shots, "deploy.png") });
-  await page.locator("#adjutantToggle").click();
+  assert.equal(await page.locator("#adjutantToggle").getAttribute("aria-expanded"), "true");
   await page.getByRole("log").getByText("Ansible confirms receipt of mind state.", { exact: false }).waitFor();
   await noCollision(page, true);
   await page.locator('#adjutantStatus[data-online=true]').waitFor();
@@ -198,6 +198,7 @@ test("Adjutant briefs, pings and stages at 1920×1080; sealing requires a separa
   assert.ok((await api("a")).submitted);
   await page.locator("#adjutantInput").press("Escape");
   assert.equal(await page.locator("#adjutantToggle").getAttribute("aria-expanded"), "false");
+  assert.equal(await page.evaluate(() => sessionStorage.getItem("cbeams-adjutant-collapsed")), "1");
   assert.deepEqual(errors, []);
 });
 

@@ -19,7 +19,6 @@ test("spatial multi-burn editing separates start, thrust and duration and preser
     await page.route("**/api/system/matches", route => route.continue({
       postData: JSON.stringify({ ...route.request().postDataJSON(), relicCount: 1, victoryTarget: 1, arrivalScenario: "legacy-normal" }),
     }));
-    await page.locator("#scenarioDialog").waitFor({ state: "visible" }); await page.keyboard.press("Escape");
     await page.click("#setupOptions > summary"); await page.click('[data-open-dialog="scenarioDialog"]'); await page.click("#newMatch");
     await page.waitForFunction(() => window.__systemUI.state.view?.phase === "deployment" && !window.__systemUI.state.busy);
     await page.locator('[data-vessel="a-1"]').click(); await page.click("#deploy");

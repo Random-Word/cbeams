@@ -520,7 +520,7 @@ async function runSuite(outDir) {
     // 1. Fleet Assembly & Deployment
     await runWorkflow("01-fleet-assembly", "Building fleets, doctrines, arrival groups & deployment", async ({ page, snap, url }) => {
       await page.goto(url + "/system.html");
-      await page.locator("#scenarioDialog").waitFor({ state: "visible" });
+      await page.locator('#intro [data-open-dialog="scenarioDialog"]').click();
       await snap("scenario-modal", "Initial scenario setup modal");
       await page.click("#newMatch");
       await page.waitForFunction(() => window.__systemUI?.state?.view?.phase === "deployment");
@@ -646,6 +646,7 @@ async function runSuite(outDir) {
     // 4. Layer Node Transits (L2 <-> L1 <-> L0)
     await runWorkflow("04-layer-transits", "Gateway transits between L2, L1, L0 & cross-layer projection", async ({ page, snap, url }) => {
       await page.goto(url + "/system.html");
+      await page.locator('#intro [data-open-dialog="scenarioDialog"]').click();
       await page.click("#newMatch");
       await page.waitForFunction(() => window.__systemUI?.state?.view?.phase === "deployment");
       await page.click("#deploy");

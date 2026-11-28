@@ -71,13 +71,15 @@ test("Ember Watch guides editable assembly and the first accepted planning bound
   const base = `http://127.0.0.1:${server.address().port}`;
   await page.goto(`${base}/system.html`);
   assert.equal(await page.locator("#tutorialCard").isVisible(), false);
-  await page.getByRole("button", { name: "Tutorial · Ember Watch" }).click();
+  await page.locator("#introTutorial").click();
   await page.locator('body[data-phase="deployment"] #tutorialCard').waitFor();
   assert.match(await page.locator("#budget").textContent(), /122\s*\/\s*125/);
   assert.equal(await page.locator("#fleetBuilder [data-vessel]").count(), 6);
   await page.locator(".tutorial-title").hover();
   await page.locator("#tutorialConditions").waitFor();
   assert.match(await page.locator("#tutorialConditions").innerText(), /Capture rig.*Deployed/s);
+  await page.locator("#adjutantLog").getByText(/Type in my panel or hold V to speak/).waitFor();
+  assert.equal(await page.locator("#adjutantPanel").isVisible(), true);
   await checkDock(page);
   await fs.mkdir(shots, { recursive: true });
   await page.screenshot({ path: path.join(shots, "tutorial-deploy.png"), animations: "disabled" });

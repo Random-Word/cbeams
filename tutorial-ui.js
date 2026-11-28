@@ -147,7 +147,9 @@
     for (const type of ["pointerup", "pointercancel"]) document.addEventListener(type, () => {
       if (dragging) { dragging = false; disclose(); }
     }, true);
-    new ResizeObserver(layout).observe(dock);
+    const resize = new ResizeObserver(layout);
+    resize.observe(dock);
+    resize.observe(card);
     const ticker = document.getElementById("adjutantTicker");
     if (ticker) new MutationObserver(layout).observe(ticker, { attributeFilter: ["class"], childList: true });
     window.addEventListener("resize", layout);

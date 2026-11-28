@@ -69,7 +69,6 @@ test("own losses and draft shield obstruction stay visible with the intelligence
     const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
     const errors = []; page.on("pageerror", e => errors.push(e.message));
     await page.goto(url + "/system.html");
-    await page.locator("#scenarioDialog").waitFor({ state: "visible" }); await page.keyboard.press("Escape");
     const world = S.create(1573);
     for (const side of ["a", "b"]) S.deploy(world, side, S.observe(world, side).plan);
     const o = { ...S.observe(world, "a"), matchId: crypto.randomUUID(), buildId: "incident-fixture" };
@@ -139,7 +138,6 @@ test("v21 collision controls stage distinct leg and hull edits and retain the lo
     const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
     const errors = []; page.on("pageerror", e => errors.push(e.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/system.html`);
-    await page.locator("#scenarioDialog").waitFor({ state: "visible" }); await page.keyboard.press("Escape");
     const world = S.create(1573, 73, { rulesVersion: 21, budget: 25 });
     for (const side of ["a", "b"]) S.deploy(world, side, S.observe(world, side).plan);
     const ship = world.ships[0], star = world.bodies.find(b => b.kind === "star");
@@ -221,7 +219,6 @@ test("human planner uses private API through design, preview, reload and complet
       postData: JSON.stringify({ ...route.request().postDataJSON(), seed: 295, relicCount: 1, victoryTarget: 1,
         arrivalScenario: "legacy-normal" }),
     }));
-    await page.locator("#scenarioDialog").waitFor({ state: "visible" }); await page.keyboard.press("Escape");
     await page.click("#setupOptions > summary");
     await page.click('[data-open-dialog="scenarioDialog"]');
     await page.selectOption("#opponent", "external"); await page.click("#newMatch");

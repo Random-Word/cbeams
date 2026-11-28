@@ -24,7 +24,7 @@ test("setup, public countdown, amber warning and terminal outcome work in real s
   const page = await context.newPage(), errors = [];
   page.on("pageerror", error => errors.push(error.message));
   await page.goto(url + "/system.html");
-  await page.locator("#scenarioDialog").waitFor({ state: "visible" });
+  await page.locator('#intro [data-open-dialog="scenarioDialog"]').click();
   assert.equal(await page.inputValue("#objectiveVisibility"), "public-v1");
   await page.evaluate(() => document.fonts.ready);
   const shot = async name => {

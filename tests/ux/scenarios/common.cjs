@@ -1,7 +1,7 @@
 "use strict";
 async function openMatch(ctx) {
   await ctx.page.goto(ctx.url + "/system.html");
-  await ctx.page.locator("#scenarioDialog").waitFor({ state: "visible" });
+  await ctx.page.locator('#intro [data-open-dialog="scenarioDialog"]').click();
   await ctx.press("Escape");
   await ctx.click("#setupOptions > summary");
   await ctx.click('[data-open-dialog="scenarioDialog"]');

@@ -207,12 +207,11 @@ body[data-instrument] .instrument-native-select { position:absolute!important; w
 .new-game-dialog .setup-advanced { grid-column:1/-1; margin:0; border-top:1px solid var(--line); padding-top:10px }
 .new-game-dialog .setup-advanced > summary { min-height:30px; color:var(--muted) }
 .new-game-dialog .setup-advanced .setup-columns { margin-top:10px }
-.new-game-dialog .setup-credential-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px }
 .new-game-dialog .setup-footer { display:flex; align-items:center; justify-content:flex-end; border-top:1px solid var(--line); padding-top:10px }
 .new-game-dialog .setup-footer > div { display:flex; gap:10px; flex:none; align-items:center }
 .new-game-dialog .setup-footer button { min-height:32px; padding:4px 14px; font-size:var(--fs-body) }
-.new-game-dialog #newMatch,body.pre-game .system-intro .primary { color:var(--bg); background:var(--accent); border:1px solid var(--accent); padding:6px 16px; font-weight:600 }
-.new-game-dialog #newMatch:hover,body.pre-game .system-intro .primary:hover { color:var(--bg); background:#a6faff; text-shadow:none }
+.new-game-dialog #newMatch,body.pre-game .system-intro .primary,.match-dialog .primary { color:var(--bg); background:var(--accent); border:1px solid var(--accent); padding:6px 16px; font-weight:600 }
+.new-game-dialog #newMatch:hover,body.pre-game .system-intro .primary:hover,.match-dialog .primary:hover { color:var(--bg); background:#a6faff; text-shadow:none }
 .new-game-dialog .setup-error { grid-column:1/-1; margin:0; color:var(--bad) }
 .new-game-dialog .setup-field-error { color:#ff5366 }
 .new-game-dialog [aria-invalid=true] { border-color:#ff5366 }
@@ -420,6 +419,7 @@ body[data-instrument=system] #mapSelection:empty { display:none }
 .menu-content a { text-decoration:none }
 .menu-content a:hover { background:#153038 }
 body[data-instrument] .corner-controls .menu-content > :is(button,a),
+body[data-instrument] .corner-controls .menu-content #menuTools :is(button,a),
 body[data-instrument] .corner-controls .menu-content > details > summary {
   display:flex; align-items:center; width:100%; min-height:32px; padding:6px 8px;
   border:0; background:transparent; color:var(--ink); text-align:left; text-decoration:none;
@@ -429,6 +429,7 @@ body[data-instrument] .corner-controls .menu-content > details {
   margin:4px 0 0; padding:4px 0 0; border:0; border-top:1px solid var(--line);
 }
 body[data-instrument] .corner-controls .menu-content > :is(button,a):is(:hover,:focus-visible),
+body[data-instrument] .corner-controls .menu-content #menuTools :is(button,a):is(:hover,:focus-visible),
 body[data-instrument] .corner-controls .menu-content > details > summary:is(:hover,:focus-visible) {
   color:var(--ink); background:#00e5ff12; text-shadow:none;
 }

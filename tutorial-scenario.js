@@ -22,8 +22,9 @@
   }
   const lessons = [
     ["fit-deploy", "Fit & Deploy", "fleetBuilder", ["Capture rig", "Deployed"],
-      ["A relic needs a live capture module and a hull that can carry it.", "Buy the missing rig in the fleet builder; check the shared arrival vector before deploying."],
-      "Drill Wing is staged, Admiral. Your Extractor is missing its capture module and points remain in the budget. Fit the capture rig, check the arrival vector, and deploy."],
+      ["Adjutant is open bottom-left: type, click the mic, or hold V to ask questions, ping controls, or draft orders.",
+        "A relic needs a live capture module and a hull that can carry it. Buy the missing rig in the fleet builder; check the arrival vector before deploying."],
+      "Welcome to Ember Watch, Admiral. I am Adjutant, your AI staff officer. Type in my panel or hold V to speak anytime for advice, map pings, or draft orders. For your first task, Drill Wing's Extractor is missing its capture rig. Fit it in the fleet builder, check the arrival vector, and deploy."],
     ["chart-transit", "Chart a Transit", "gateway", ["Crossing forecast", "Transit observed"],
       ["Folded layers are connected by public gateways.", "A dashed draft crossing is a forecast, not an accepted transit."],
       "Fleet deployed. The target site lies inward through the gateway network. Plot a transit course through the gate and inspect the dashed preview."],

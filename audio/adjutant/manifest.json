@@ -18,8 +18,8 @@
     },
     "tutorial-fit-deploy": {
       "file": "tutorial-fit-deploy.mp3",
-      "text": "Drill Wing is staged, Admiral. Your Extractor is missing its capture module and points remain in the budget. Fit the capture rig, check the arrival vector, and deploy.",
-      "durationSec": 11.15425
+      "text": "Welcome to Ember Watch, Admiral. I am Adjutant, your AI staff officer. Type in my panel or hold V to speak anytime for advice, map pings, or draft orders. For your first task, Drill Wing's Extractor is missing its capture rig. Fit it in the fleet builder, check the arrival vector, and deploy.",
+      "durationSec": 13.139583
     },
     "tutorial-chart-transit": {
       "file": "tutorial-chart-transit.mp3",

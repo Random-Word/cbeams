@@ -354,6 +354,7 @@ test("v3 forecast coast accepts a burn without selection; the unsealed draft sur
     });
     let page = await open();
     await page.goto(`${origin}/system.html`);
+    await page.locator('#intro [data-open-dialog="scenarioDialog"]').click();
     await page.locator("#setupAdvanced > summary").click();
     await page.selectOption("#expeditionProfile", "skirmish-v3");
     await page.selectOption("#skirmishRole", "attacker");
@@ -519,6 +520,7 @@ test("G35 assembly shows applied fixed spawns and own-sector warnings beside arm
     page.setDefaultTimeout(5000);
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/system.html`);
+    await page.locator('#intro [data-open-dialog="scenarioDialog"]').click();
     await page.locator("#setupAdvanced > summary").click();
     await page.selectOption("#expeditionProfile", "skirmish-v2");
     await page.selectOption("#skirmishRole", "defender");
@@ -569,7 +571,7 @@ test("human Advanced skirmish selects public geometry, role and cadence and depl
     const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } }), errors = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/system.html`);
-    await page.waitForSelector("#scenarioDialog[open]");
+    await page.locator('#intro [data-open-dialog="scenarioDialog"]').click();
     await page.locator("#setupAdvanced > summary").click();
     await page.selectOption("#expeditionProfile", "skirmish-v2");
     assert.equal(await page.inputValue("#relicCount"), "1");
@@ -628,6 +630,7 @@ test("v3 attacker drags a shared entry and detaches a hull for its own approach"
     page.setDefaultTimeout(6000);
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/system.html`);
+    await page.locator('#intro [data-open-dialog="scenarioDialog"]').click();
     await page.locator("#setupAdvanced > summary").click();
     await page.selectOption("#expeditionProfile", "skirmish-v3");
     await page.selectOption("#skirmishRole", "attacker");
@@ -713,6 +716,7 @@ test("v3 planning shows only installed systems and edits the selected sensor arc
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/system.html`);
+    await page.locator('#intro [data-open-dialog="scenarioDialog"]').click();
     await page.locator("#setupAdvanced > summary").click();
     await page.selectOption("#expeditionProfile", "skirmish-v3");
     await page.selectOption("#skirmishRole", "attacker");
@@ -864,6 +868,7 @@ test("v3 defender deploys at its private placement and stages a strike from the 
       const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } }), errors = [];
       page.on("pageerror", error => errors.push(error.message));
       await page.goto(`http://127.0.0.1:${server.address().port}/system.html`);
+      await page.locator('#intro [data-open-dialog="scenarioDialog"]').click();
       await page.locator("#setupAdvanced > summary").click();
       await page.selectOption("#expeditionProfile", "skirmish-v3");
       assert.equal(await page.inputValue("#gameTimeLimit"), "4500");

@@ -125,6 +125,7 @@ function createGameServer({ root = __dirname, logDir = path.join(root, "match-lo
   const ai = require("./game-ai.cjs").createAIService({ logDir: path.resolve(logDir), captureBuild, atomicJSON });
   const system = require("./system-service.cjs").createSystemService({
     logDir: path.resolve(logDir), model: systemModel, captureBuild, atomicJSON, captainStrategy, captainTimeoutMs, staffOfficer, resourceRecorder,
+    isManagedOpponent: async id => !!await opponents.publicStatus(id),
     devFlags, saveFault,
     runtimeCache, onRuntimeCache, planningCheckpoints, onPlanningCheckpoint, matchStorageVersion, officerWorkBudget, onOfficerWorkBudget, recoverOfficerWorkBudget,
     liveReplay, onLiveReplay, backgroundResolution, onOperatorAlarm,
@@ -135,6 +136,8 @@ function createGameServer({ root = __dirname, logDir = path.join(root, "match-lo
   const workshop = patterns && require("./pattern-workshop.cjs").createWorkshop({ ...patterns, logDir });
   const server = http.createServer(async (req, res) => {
     if (resources) resources.instrumentHTTP(req, res, resourceRecorder);
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("X-Frame-Options", "DENY");
     const send = (status, value, type = "application/json", encoded) => {
       res.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
       res.end(encoded ?? (type === "application/json" ? require("./system-observation.cjs").serialize(value) : value));
@@ -278,6 +281,7 @@ function createGameServer({ root = __dirname, logDir = path.join(root, "match-lo
           if (!canCreate) throw fail("Local operator authorization required.", 403);
           const input = await readJSON(req);
           if (!operator && input?.controllers?.b === "ai") throw fail("AI commander launch requires operator authorization.", 403);
+          if (input?.inviteMode === true && input.controllers?.b === "ai") throw fail("Invite mode requires a human Player B.");
           const createMatch = options => system.create(options,
             options.patternTest && workshop ? () => workshop.matchLibrary(req, hosts) : undefined);
           let made;
@@ -289,8 +293,17 @@ function createGameServer({ root = __dirname, logDir = path.join(root, "match-lo
           if (publicHosted) delete made.logPath;
           return send(201, made);
         }
-        const match = url.pathname.match(/^\/api\/system\/matches\/([a-f0-9-]{36})(?:\/([a-z]+))?$/);
-        if (!match || !(req.method === "GET" && (!match[2] || ["opponent", "history"].includes(match[2])) || req.method === "POST" && match[2] && match[2] !== "history")) throw fail("Unknown system endpoint.", 404);
+        const match = url.pathname.match(/^\/api\/system\/matches\/([a-f0-9-]{36})(?:\/([a-z]+|claim-invite))?$/);
+        if (!match || !(req.method === "GET" && (!match[2] || ["opponent", "history", "invite"].includes(match[2])) || req.method === "POST" && match[2] && match[2] !== "history")) throw fail("Unknown system endpoint.", 404);
+        if (match[2] === "claim-invite") {
+          const body = await readJSON(req);
+          return send(200, await system.claimInvite(match[1], body?.inviteToken));
+        }
+        if (match[2] === "invite") {
+          const credential = req.headers.authorization?.match(/^Bearer (\S+)$/i)?.[1];
+          return send(200, await (req.method === "GET" ? system.inviteStatus(match[1], credential) :
+            system.regenerateInvite(match[1], credential)));
+        }
         const credential = req.headers.authorization?.replace(/^Bearer /, "");
         if (!["opponent", "history", "receipt"].includes(match[2]) &&
             await require("./game-defect.cjs").stop(null, match[1], logDir)) {

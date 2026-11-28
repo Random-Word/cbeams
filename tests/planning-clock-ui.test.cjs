@@ -25,7 +25,7 @@ test("setup offers planning clock presets and the commit strip shows only the ow
     return route.fulfill({ response, json: { ...view, planningClock: { ...view.planningClock, ...override(view) } } });
   });
   await page.goto(url + "/system.html");
-  await page.locator("#scenarioDialog").waitFor({ state: "visible" });
+  await page.locator('#intro [data-open-dialog="scenarioDialog"]').click();
   assert.equal(await page.isChecked('[name="setupPlanningClock"][value=""]'), true, "ordinary human games default to Untimed");
   assert.equal(await page.isVisible("#planningClockCustom"), false);
   await page.click('#planningClockChoices label:has-text("Custom")');
