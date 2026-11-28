@@ -18,9 +18,9 @@ const { copilotSDK } = require("./officer-sdk.cjs");
 const { parseDeadline } = require("./system-ai.cjs");
 const debrief = require("./system-player-run.cjs");
 const Defect = require("./game-defect.cjs");
-async function playerEnvironment({ signal } = {}) {
-  const token = process.env.COPILOT_GITHUB_TOKEN || process.env.GH_TOKEN || process.env.GITHUB_TOKEN ||
-    (await exec("gh", ["auth", "token", "--hostname", "github.com"], { signal, timeout: 10000 })).stdout.trim();
+async function playerEnvironment({ signal, env = process.env } = {}) {
+  const token = env.COPILOT_GITHUB_TOKEN || env.GH_TOKEN || env.GITHUB_TOKEN ||
+    (await exec("gh", ["auth", "token", "--hostname", "github.com"], { env, signal, timeout: 10000 })).stdout.trim();
   if (!token) throw fail("PLAYER_CONFIGURATION", "Configure Copilot authentication on the server.");
   return { COPILOT_GITHUB_TOKEN: token };
 }
@@ -365,16 +365,28 @@ function isProviderRefusal(text, toolCalls = 0) {
   if (/\b(draft|snapshot|server|validation|connection|seal_draft)\b/i.test(reply)) return false;
   return /^(?:i(?:['’]m| am) sorry[,.:;]?\s*(?:but\s+)?)?i\s+(?:cannot|can['’]t|am unable to|won['’]t)\s+(?:assist\s+(?:with|in)|help\s+(?:with|you|on)|comply\s+with|provide\s+(?:that|this|instructions|assistance)|fulfil(?:l)?\s+(?:that|this))\b/i.test(reply);
 }
-function validatePlayer(player) {
-  let origin;
-  try { origin = new URL(player?.url); }
-  catch { throw fail("PLAYER_CONFIGURATION", "Use a private credential for a local game server."); }
+function parsePlayerURL(value, message) {
+  // URL parsing can erase dot segments, whitespace and empty query/fragment delimiters.
+  const parts = typeof value === "string" && !/[\s\x00-\x1f\x7f]/.test(value) &&
+    /^https?:\/\/[^/@\\?#]+(\/[^\\?#]*)?$/i.exec(value);
+  if (!parts) throw fail("PLAYER_CONFIGURATION", message);
+  let url;
+  try { url = new URL(value); }
+  catch { throw fail("PLAYER_CONFIGURATION", message); }
+  if ((parts[1] ?? "/") !== url.pathname) throw fail("PLAYER_CONFIGURATION", message);
+  return url;
+}
+function validatePlayer(player, allowRemoteOrigin = null) {
+  const message = allowRemoteOrigin ? "Use a private credential for the pinned HTTPS game server." :
+    "Use a private credential for a local game server.";
+  const origin = parsePlayerURL(player?.url, message);
+  const allowedOrigin = allowRemoteOrigin ? origin.protocol === "https:" && origin.origin === allowRemoteOrigin :
+    origin.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(origin.hostname);
   if (!/^[a-f0-9-]{36}$/.test(player.matchId) || !["a", "b"].includes(player.side) || typeof player.token !== "string" || !player.token ||
-      origin.protocol !== "http:" || !["127.0.0.1", "localhost", "[::1]"].includes(origin.hostname) ||
-      origin.username || origin.password || origin.pathname !== "/" || origin.search || origin.hash ||
+      !allowedOrigin || !/^\/(?:[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\/?)?$/.test(origin.pathname) ||
       player.patternReadCapability !== undefined && (typeof player.patternReadCapability !== "string" ||
         !/^[A-Za-z0-9_-]{32,128}$/.test(player.patternReadCapability)))
-    throw fail("PLAYER_CONFIGURATION", "Use a private credential for a local game server.");
+    throw fail("PLAYER_CONFIGURATION", message);
 }
 // The commander's own confirmed acceptance, including one reconciled after an
 // uncertain transport reply. It never suggests resending.
@@ -433,7 +445,7 @@ async function prepareCloseout(options) {
 }
 async function initialize({ dir, playerFile, model, provider = "acp", playDeadline = null, debriefDeadline = null,
   briefing = "", debriefBriefing = "", notebook = "", campaign = false, stopDirectory = dir, logDir = null,
-  experiment = devFlags.experiment || playDeadline !== null || campaign }) {
+  experiment = devFlags.experiment || playDeadline !== null || campaign, allowRemoteOrigin = null }) {
   if (experiment) setDevFlags({ experiment: true });
   if (typeof dir !== "string" || typeof playerFile !== "string" || typeof model !== "string" || !model.trim())
     throw fail("PLAYER_CONFIGURATION", "Choose a private directory, own credential and explicit player model.");
@@ -444,8 +456,14 @@ async function initialize({ dir, playerFile, model, provider = "acp", playDeadli
   if (typeof notebook !== "string" || notebook.length > 8000 || typeof campaign !== "boolean")
     throw fail("PLAYER_CONFIGURATION", "Notebook must be text of at most 8000 characters; campaign must be boolean.");
   deadlines(playDeadline, debriefDeadline);
+  if (allowRemoteOrigin !== null) {
+    const message = "Set allowRemoteOrigin to an HTTPS origin without a mount path, credentials, query or fragment.";
+    const origin = parsePlayerURL(allowRemoteOrigin, message);
+    if (origin.protocol !== "https:" || origin.pathname !== "/") throw fail("PLAYER_CONFIGURATION", message);
+    allowRemoteOrigin = origin.origin;
+  }
   const player = await readJSON(playerFile);
-  validatePlayer(player);
+  validatePlayer(player, allowRemoteOrigin);
   await privateDirectory(dir);
   const release = await lock(dir);
   try {
@@ -456,6 +474,7 @@ async function initialize({ dir, playerFile, model, provider = "acp", playDeadli
     await fs.writeFile(path.join(dir, "commander-persona.md"), persona, { mode: 0o600 });
     await atomicJSON(path.join(dir, "state.json"), { version: 1, matchId: player.matchId, side: player.side,
       model, provider, briefing, experiment, ...(experiment ? { debriefBriefing, notebook, campaign } : {}),
+      ...(allowRemoteOrigin ? { allowRemoteOrigin } : {}),
       stopDirectory: path.resolve(stopDirectory),
       personaFile: "commander-persona.md", personaSha256: crypto.createHash("sha256").update(persona).digest("hex"),
       logDir: logDir ? path.resolve(logDir) : null,
@@ -549,7 +568,7 @@ async function continueExperiment({ dir, id, playDeadline, debriefDeadline, reas
       const state = await readJSON(file("state.json")), control = await readJSON(file("control.json"));
       if (!control.paused) throw fail("PLAYER_CONFIGURATION", "Pause and stop the controller before explicit continuation.");
       const player = await readJSON(file("player.json"));
-      validatePlayer(player);
+      validatePlayer(player, state.allowRemoteOrigin || null);
       if (state.matchId !== player.matchId || state.side !== player.side)
         throw fail("PLAYER_CONFIGURATION", "Player storage identity mismatch.");
       const proof = await debrief.status({ playerFile: file("player.json"), out: file("debrief.json") });
@@ -1444,6 +1463,7 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
       if (experiment && (await readJSON(file("continuation.json"), true))?.status === "pending")
         throw fail("PLAYER_CONFIGURATION", "Administrative continuation is unfinished; replay the same continuation request offline.");
       state = loadedState; settings = await readJSON(file("control.json")); player = await readJSON(file("player.json"));
+      validatePlayer(player, state.allowRemoteOrigin || null);
       scopeId = JSON.stringify(["commander", player.matchId, player.side]);
       snapshots = new SnapshotHistory({ scope: { matchId: player.matchId, side: player.side, receiver: "commander" },
         scopeId, filename: file("snapshots.json"),
@@ -1457,7 +1477,6 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
         state.metrics[key] = (state.metrics[key] || 0) + Math.max(0, now() - state.updatedAt);
       }
       state.updatedAt = now();
-      validatePlayer(player);
       if (state.matchId !== player.matchId || state.side !== player.side) throw fail("PLAYER_CONFIGURATION", "Player storage identity mismatch.");
       if (state.phase === "complete") return state;
       if (settings.revision > state.controlRevision) {
@@ -3623,6 +3642,7 @@ async function main(argv) {
   if (!action || ["help", "--help"].includes(action)) {
     console.log("Persistent player: init|run|pause|resume|continue|status --dir PRIVATE_DIR\n" +
       "init requires --player OWN_CREDENTIAL --model MODEL; --provider sdk|acp (default acp). No gameplay deadline by default.\n" +
+      "init defaults to loopback HTTP; --allow-remote-origin HTTPS_ORIGIN pins one HTTPS server (mount path stays in the credential).\n" +
       "Optional experiment: --play-until ISO --debrief-until ISO; use --debrief-until none for completion-based debrief.\n" +
       "pause stops model/game I/O; resume clears the operator gate, then run reconnects the same session.\n" +
       "Delivered engine transition failures block play for host/operator recovery, preserving pending commands, receipts and session identity.\n" +
@@ -3631,11 +3651,12 @@ async function main(argv) {
   }
   while (argv.length) {
     const key = argv.shift();
-    if (!["--dir", "--player", "--model", "--provider", "--play-until", "--debrief-until", "--id", "--reason", "--log-dir"].includes(key) || !argv.length)
+    if (!["--dir", "--player", "--model", "--provider", "--play-until", "--debrief-until", "--id", "--reason",
+      "--log-dir", "--allow-remote-origin"].includes(key) || !argv.length)
       throw fail("PLAYER_CONFIGURATION", "Use init|run|resume|pause|status --dir DIR; init also needs --player FILE --model MODEL.");
     options[key.slice(2)] = argv.shift();
   }
-  const allowed = action === "init" ? ["dir", "player", "model", "provider", "play-until", "debrief-until", "log-dir"] :
+  const allowed = action === "init" ? ["dir", "player", "model", "provider", "play-until", "debrief-until", "log-dir", "allow-remote-origin"] :
     action === "resume" ? ["dir", "play-until", "debrief-until"] :
       action === "continue" ? ["dir", "id", "reason", "play-until", "debrief-until"] : ["dir"];
   if (Object.keys(options).some(key => !allowed.includes(key))) throw fail("PLAYER_CONFIGURATION", "Unsupported option for this operation.");
@@ -3643,7 +3664,7 @@ async function main(argv) {
   const debriefUntil = options["debrief-until"] === "none" ? null : options["debrief-until"];
   if (action === "init") await initialize({ dir: options.dir, playerFile: options.player, model: options.model,
     provider: options.provider ?? "acp",
-    logDir: options["log-dir"] ?? null,
+    logDir: options["log-dir"] ?? null, allowRemoteOrigin: options["allow-remote-origin"] ?? null,
     playDeadline: options["play-until"] ?? null, debriefDeadline: debriefUntil ?? null });
   else if (action === "pause") await control(options.dir, { paused: true });
   else if (action === "resume") await control(options.dir, { paused: false,

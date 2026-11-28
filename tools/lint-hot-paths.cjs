@@ -11,6 +11,8 @@ const ROOT = path.resolve(__dirname, "..");
 // Every other root `.js` module (including any newly added simulation/physics/intel/
 // targeting/captain/pattern module) is automatically enforced as a Tier-1 hot module.
 const NON_HOT_JS_FILES = new Set([
+  "adjutant-ui.js",
+  "adjutant-voice.js",
   "combat-training.js",
   "game.js",
   "game-recording.js",
@@ -28,6 +30,8 @@ const NON_HOT_JS_FILES = new Set([
   "sensor-lab.js",
   "system.js",
   "tactical-ui.js",
+  "tutorial-scenario.js",
+  "tutorial-ui.js",
 ]);
 
 // Hot `.cjs` engine/replay/captain modules that also enforce zero JSON / structuredClone
@@ -85,6 +89,7 @@ const MODULE_LAYERS = new Map([
   ["fair-plans.js", 0],
   ["fire-control-feedback.js", 0],
   ["fleet-catalogue.js", 0],
+  ["tutorial-scenario.js", 0],
   ["fleet-contact-bubbles.js", 0],
   ["font-assets.cjs", 0],
   ["game-recording.js", 0],
@@ -201,6 +206,10 @@ const MODULE_LAYERS = new Map([
   ["play-state.js", 6],
   ["system-model.js", 6],
   // Layer 7 — Server, persistence services, replay pipeline, officer adapters & player controllers
+  ["adjutant-audio.cjs", 7],
+  ["adjutant-bridge.cjs", 7],
+  ["adjutant-http.cjs", 7],
+  ["adjutant-service.cjs", 7],
   ["boundary-store.cjs", 7],
   ["captain-planning.cjs", 7],
   ["captain-strategies.cjs", 7],
@@ -223,6 +232,7 @@ const MODULE_LAYERS = new Map([
   ["replay-render.cjs", 7],
   ["replay-service.cjs", 7],
   ["replay-worker.cjs", 7],
+  ["skirmish-officers.cjs", 7],
   ["system-acp-match.cjs", 7],
   ["system-acp-player.cjs", 7],
   ["system-acp-strike.cjs", 7],
@@ -243,7 +253,6 @@ const MODULE_LAYERS = new Map([
   ["skirmish-audit.cjs", 8],
   ["skirmish-host-process.cjs", 8],
   ["skirmish-host.cjs", 8],
-  ["skirmish-officers.cjs", 8],
   ["skirmish-patterns.cjs", 8],
   ["skirmish-run.cjs", 8],
   ["skirmish-summary.cjs", 8],
@@ -257,11 +266,15 @@ const MODULE_LAYERS = new Map([
   ["terra-ux-sdk-player.cjs", 8],
   ["truth-ledger-benchmark.cjs", 8],
   // Layer 9 — Browser UI entrypoints
+  ["adjutant-ui.js", 9],
+  ["adjutant-voice.js", 9],
   ["combat-training.js", 9],
   ["game.js", 9],
   ["pattern-workshop.js", 9],
   ["sensor-lab.js", 9],
   ["system.js", 9],
+  ["tutorial-ui.js", 9],
+  ["tutorial-director.cjs", 7],
 ]);
 
 // Sub-module factories wired through a shared mutable `ctx` object in their parent composer.

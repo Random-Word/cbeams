@@ -23,6 +23,8 @@
   const Catalogue = window.CbeamsFleetCatalogue;
   const Play = window.CbeamsPlayState;
   const Commands = window.CbeamsPlayCommands;
+  const adjutantPings = [];
+  let adjutantFrame, adjutantDraftKey, adjutantDraftRevision = 0;
   const { secureSkirmish, SKIRMISH_V2, SKIRMISH_V3 } = window.CbeamsOrdinaryRules;
   const { minimumCommanderWindow } = window.CbeamsOrdinaryParameters;
   const Formation = window.CbeamsFormation;
@@ -129,6 +131,7 @@
     finally { turnReplay.loading.delete(key); }
   }
   async function syncTurnReplay(view) {
+    if (publicHosted && view?.phase !== "complete") return;
     if (!view || !(view.time > 0) || !state.player?.matchId || !window.CBEAMS_BUILD?.token || state.player.token === "fixture-only") return;
     if (turnReplay.matchId === view.matchId && turnReplay.side === view.side && turnReplay.time === view.time && turnReplay.index) return;
     const sameMatch = turnReplay.matchId === view.matchId && turnReplay.side === view.side;
@@ -468,8 +471,9 @@
       future: `${Time.tag(horizon)} forecast` });
     const commit = $("commitStrip").getBoundingClientRect();
     const width = scrubber.element.offsetWidth;
-    const beside = commit.left > width + 30;
-    Object.assign(scrubber.element.style, { left: "10px", bottom: `${beside ? 10 : innerHeight - commit.top + 8}px` });
+    const left = adjutant ? 444 : 10;
+    const beside = commit.left > left + width + 20;
+    Object.assign(scrubber.element.style, { left: `${left}px`, bottom: `${beside ? 10 : innerHeight - commit.top + 8}px` });
     document.body.style.setProperty("--time-top", `${innerHeight - scrubber.element.getBoundingClientRect().top + 8}px`);
   }
   document.addEventListener("keydown", e => {
@@ -510,6 +514,7 @@
     seconds >= 60 ? `${number(seconds / 60)} min` : `${number(seconds)} s`;
   const number = x => Number(x).toLocaleString(undefined, { maximumFractionDigits: 1 });
   const normDegrees = rad => ((degrees(rad) % 360) + 360) % 360;
+  const headingText = rad => `${(Math.round(normDegrees(rad) * 10) % 3600 / 10).toFixed(1)}°`;
   const humanContactName = id => {
     if (!id || typeof id !== "string") return "";
     if (/^contact-[ab]-\d+-\d+$/i.test(id)) return "Contact " + id.slice(8);
@@ -711,6 +716,16 @@
       }
       if (before?.phase === "deployment" && view.phase === "planning" && state.arrivalDraft) forecastArrivalDraft();
     }
+    if (adjutant && state.player?.matchId && view.side) {
+      if (before?.matchId !== view.matchId || before?.side !== view.side) adjutantPings.length = 0;
+      $("adjutantDock").hidden = false;
+      adjutant.onView({ matchId: state.player.matchId, side: view.side,
+        intro: view.preset !== window.TutorialScenario.PRESET_ID && view.turn === 0 && (view.phase === "deployment" ? "intro-deployment" :
+          view.phase === "planning" && before?.phase === "deployment" && before.matchId === view.matchId ? "intro-planning" : null),
+        captainLines: view.phase === "planning" && before?.matchId === view.matchId && before.side === view.side &&
+          view.turn > before.turn ? adjutantCaptainLines(view, before) : [] });
+    }
+    updateTutorial();
   }
   function download(name, value) {
     const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: "application/json" }));
@@ -902,6 +917,7 @@
     $("budget").textContent = UI.budgetReadout(spent, allowance); $("budget").className = "budget-readout" + (remaining < 0 || exact && remaining !== 0 ? " budgetBad" : "");
     $("deploymentBudgetWarning").hidden = remaining >= 0 || state.view.submitted;
     updateCommitAvailability();
+    updateTutorial();
   }
   function renderFleetExamples() {
     const o = state.view, allowance = Number($("pointsBudget").value);
@@ -940,6 +956,7 @@
       return expected.length === actual.length && expected.every((s, i) => s === actual[i]);
     });
     const assemblyPlaceholder = matchedDoctrine ? `${matchedDoctrine.name} (active)` :
+      o?.preset === window.TutorialScenario.PRESET_ID ? `${window.TutorialScenario.FLEET_NAME} · editable` :
       assemblyEntries.length ? "Custom · load doctrine…" : `Fitted proposal · ${o?.rules.budget ?? allowance} pts`;
     const assemblySelected = options($("assemblyDoctrine"), assemblyEntries, assemblyPlaceholder);
     const help = assemblySelected ? Catalogue.get(assemblySelected.id) : null;
@@ -1281,7 +1298,7 @@
         rosterEl.hidden = true;
         rosterToggle.setAttribute("aria-expanded", "false");
       } else {
-        const sig = unaddressed.map(s => `${s.shipId}:${s.layer ?? 0}:${state.invalidDrafts.has(s.shipId) ? 1 : 0}`).join("|");
+        const sig = unaddressed.map(s => `${s.shipId}:${s.layer}:${s.task}:${state.invalidDrafts.has(s.shipId) ? 1 : 0}`).join("|");
         if (rosterEl.dataset.sig !== sig) {
           rosterEl.dataset.sig = sig;
           rosterEl.innerHTML = `<div class="awaiting-roster-head"><span>Awaiting orders (${unaddressed.length})</span></div>` +
@@ -1290,7 +1307,8 @@
               const name = hull?.name || s.shipId;
               const layer = hull?.layer ?? s.layer ?? 0;
               const invalid = state.invalidDrafts.has(s.shipId);
-              return `<button type="button" data-awaiting-ship="${esc(s.shipId)}"><span>${esc(name)}</span><span class="awaiting-meta"><span class="awaiting-reason${invalid ? " invalid" : ""}">${invalid ? "invalid" : "no orders"}</span><span>L${layer}</span></span></button>`;
+              const status = invalid ? "invalid" : s.task === "active-mission" ? "standing orders" : "no orders";
+              return `<button type="button" data-awaiting-ship="${esc(s.shipId)}"><span>${esc(name)}</span><span class="awaiting-meta"><span class="awaiting-reason${invalid ? " invalid" : ""}">${status}</span><span>L${layer}</span></span></button>`;
             }).join("") +
             `<div class="awaiting-roster-foot">↑↓ navigate · Enter focus · Esc close</div>`;
         }
@@ -1532,14 +1550,35 @@
     if (panel.hidden) return;
     const result = Play.publicRoutes(Play.commander(o), ship, body.id), subject = `${ship.id}:${body.id}`;
     if (panel.dataset.subject !== subject) { panel.open = true; panel.dataset.subject = subject; }
-    $("publicRoutesTitle").textContent = `Est. routes → ${body.name || body.id} · L0`;
+    $("publicRoutesTitle").textContent = `Est. routes (${result.routes.length}) → ${body.name || body.id} · L0`;
     panel.dataset.tip = result.assumptions;
-    const html = result.routes.length ? result.routes.map(route =>
-      `<li><span>${route.steps.map(step => `${esc(gatewayName({ id: step.nodeId, layer: step.fromLayer, toLayer: step.toLayer }))}`).join(" → ")}</span><strong>~${route.transitSeconds === null ? "unknown" : durationText(route.transitSeconds)}</strong></li>`).join("") :
+    const html = result.routes.length ? result.routes.map(route => {
+      const first = route.steps[0];
+      const names = route.steps.map(step => gatewayName(o.gateways.find(g => g.id === step.nodeId && g.layer === step.fromLayer) ||
+        { id: step.nodeId, layer: step.fromLayer, toLayer: step.toLayer }));
+      return `<li><button type="button" data-route-node="${esc(first.nodeId)}" data-route-layer="${first.fromLayer}" data-tip="Focus first gateway on map"><span>${esc(names.join(" → "))}</span><strong>~${route.transitSeconds === null ? "unknown" : durationText(route.transitSeconds)}</strong></button></li>`;
+    }).join("") :
       `<li>${esc(result.reason)}</li>`;
-    if ($("routeEstimates").innerHTML !== html) $("routeEstimates").innerHTML = html;
-    $("routeEstimates").setAttribute("aria-label", `Estimated routes at ${number(result.speed)} km/s. ${result.assumptions}`);
+    const list = $("routeEstimates");
+    if (list.innerHTML !== html) {
+      list.innerHTML = html;
+      syncRouteOverflow();
+    }
+    list.setAttribute("aria-label", `Estimated routes at ${number(result.speed)} km/s. ${result.assumptions}`);
   }
+  function syncRouteOverflow() {
+    const list = $("routeEstimates"), height = list.clientHeight;
+    $("routeScrollHint").hidden = !height || list.scrollHeight <= height;
+  }
+  new ResizeObserver(syncRouteOverflow).observe($("routeEstimates"));
+  $("routeEstimates").onclick = e => {
+    const row = e.target.closest("button[data-route-node]");
+    if (!row) return;
+    const layer = Number(row.dataset.routeLayer), gate = localGateways(layer).find(g => g.id === row.dataset.routeNode);
+    if (!gate) return;
+    setLayer(layer);
+    state.follow = null; centerCamera(gate); choose(gate.id);
+  };
   function timelineText(t) {
     const time = value => value === null ? "?" : durationText(value);
     const left = t.timeRemaining === null ? "" : ` / ${time(t.timeRemaining)} left`;
@@ -1590,6 +1629,7 @@
     $("openConcession").title = o.resolving ? "Wait for the next accepted boundary before deciding whether to concede." :
       "Voluntarily end this match; the opponent wins. Available even while your orders are sealed waiting.";
     document.body.dataset.phase = o.phase;
+    updateTutorial();
     $("boxSelect").hidden = o.phase !== "planning";
     $("boxSelect").setAttribute("aria-pressed", String(state.boxMode));
     document.querySelector(".planner").hidden = o.phase === "complete" || o.phase !== "deployment" && (!state.selected.size ||
@@ -1928,8 +1968,7 @@
       `${Play.rolloutExplanation(Play.commander(o))?.meaning || ""} ` +
       (report.counts["combat-fire"] ? "Own pulses emitted; enemy hits and losses unknown. " : "") +
       Object.entries(report.counts).map(([type, count]) => `${type}: ${count}`).join(" / ") +
-      Object.entries(report.ships || {}).filter(([, s]) => s.fireControl).map(([id, s]) =>
-        ` / ${id}: ${UI.fireControlReadout(reportFireControl(o, id, s.fireControl), { limit: 64 }).text}`).join("") +
+      executionFireControl(o, report) +
       (report.hardwareLoss?.length ? " / Own HP lost: " + report.hardwareLoss.map(m => `${m.moduleId}: ${number(m.hpLost)}`).join(", ") : "") +
       (report.patternInstances || []).map(p => ` / ${p.title} · ${p.formation}: ${p.slots.map(sortieSlotLabel).join("; ")}`).join("") +
       (report.notices.length ? " / " + report.notices.map(n => `${elapsed(n.time)} ${n.shipId || ""} ${n.type}${n.reason ? ": " + n.reason : ""}`).join("; ") : "") +
@@ -2430,19 +2469,14 @@
       if (!primaryShip) return 0;
       return Math.hypot(a.x - primaryShip.x, a.y - primaryShip.y) - Math.hypot(b.x - primaryShip.x, b.y - primaryShip.y);
     });
-    const compactGateName = g => {
-      const m = /^node-l(\d+)-l(\d+)-(\d+)-(\d+)/.exec(g.id || "");
-      const sec = g.sector ?? (m ? Number(m[4]) : null);
-      const from = g.layer ?? gateLayer;
-      return `L${from}→L${g.toLayer}${Number.isInteger(sec) ? ` · Sec ${sec + 1}` : ""}`;
-    };
     const gateOptionText = g => {
-      if (!primaryShip || (primaryShip.layer ?? 0) !== gateLayer) return `${compactGateName(g)}`;
+      const name = gatewayName(g);
+      if (!primaryShip || (primaryShip.layer ?? 0) !== gateLayer) return name;
       const d = Math.hypot(g.x - primaryShip.x, g.y - primaryShip.y);
       const dist = d >= 1000 ? `${(d / 1000).toFixed(1)}k km` : `${Math.round(d)} km`;
       const spd = Math.max(80, Math.hypot(primaryShip.vx || 0, primaryShip.vy || 0));
       const mins = Math.max(1, Math.round(d / spd / 60));
-      return `${compactGateName(g)} · ${dist} (~${mins}m)`;
+      return `${name} · ${dist} (~${mins}m)`;
     };
     $("gateway").innerHTML = validGates.map(g => `<option value="${esc(g.id)}">${esc(gateOptionText(g))}</option>`).join("");
     if (oldGateway && validGates.some(g => g.id === oldGateway)) $("gateway").value = oldGateway;
@@ -2649,10 +2683,16 @@
       return true;
     });
   }
-  // Own-hull rows carry the per-hull blocker and canonical contact IDs; fall back to the raw report.
-  function reportFireControl(o, id, raw) {
-    const view = Play.commander(o), ship = view.own.find(s => s.id === id);
-    return ship ? Play.fireControl(view, { ...ship, fireControl: raw }, true) : raw;
+  function executionFireControl(o, report) {
+    const view = Play.commander(o);
+    return Object.entries(report.ships || {}).map(([id, { fireControl }]) => {
+      if (!fireControl) return "";
+      const ship = view.own.find(s => s.id === id);
+      // Canonicalize recorded targets without mixing current planning blockers into the execution log.
+      const { targets, aliases } = ship ? Play.fireControl(view, { ...ship, fireControl }, true) : fireControl;
+      const { text } = UI.fireControlReadout({ targets, aliases }, { limit: 64 });
+      return text ? ` / ${id}: ${text}` : "";
+    }).join("");
   }
   function laserTargetFeedback() {
     const ship = editableSelection()[0], target = Play.fleetContacts(Play.commander(state.view)).find(c => c.id === $("laserTarget").value);
@@ -5522,20 +5562,10 @@
       $("setupError").textContent = `Game could not start: ${error.message} Check the settings and try again.`;
       $("setupError").hidden = false; return;
     }
-    state.player = { ...made.players.a, matchId: made.matchId, url: serverUrl };
-    setOpponent(values.opponent === "external" && made.players.b ? { ...made.players.b, matchId: made.matchId, url: serverUrl } : null);
-    try {
-      sessionStorage.setItem(playerKey, JSON.stringify(state.player));
-      sessionStorage.setItem(opponentKey, JSON.stringify(state.opponent));
-      localStorage.setItem("cbeams-system-player", JSON.stringify(state.player));
-    } catch { showError({ message: "Game started, but the player credential could not be saved. Keep this tab open and check browser storage permissions." }); }
     savedSetup = values;
     try { localStorage.setItem("cbeams-new-game", JSON.stringify(values)); }
     catch { showError({ message: "Game started, but setup preferences could not be saved. Check browser storage permissions." }); }
-    state.plan = null; state.selected.clear(); state.groups = []; state.paths = []; state.follow = null;
-    state.fleetSelection = undefined; fleetHistory.clear(); state.lastResolution = "";
-    $("scenarioDialog").close();
-    accept(await request());
+    await installCreatedMatch(made, values.opponent === "external");
     if (values.fleetExample) {
       state.plan = Catalogue.instantiate(values.fleetExample, state.plan,
         { side: state.view.side, costs: state.view.costs, budget: state.view.rules.budget, phase: state.view.phase });
@@ -5543,6 +5573,34 @@
     }
     }).finally(updateSetup);
   };
+  async function installCreatedMatch(made, shareOpponent = false) {
+    state.player = { ...made.players.a, matchId: made.matchId, url: serverUrl };
+    setOpponent(shareOpponent && made.players.b ? { ...made.players.b, matchId: made.matchId, url: serverUrl } : null);
+    try {
+      sessionStorage.setItem(playerKey, JSON.stringify(state.player));
+      sessionStorage.setItem(opponentKey, JSON.stringify(state.opponent));
+      localStorage.setItem("cbeams-system-player", JSON.stringify(state.player));
+    } catch { showError({ message: "Game started, but the player credential could not be saved. Keep this tab open and check browser storage permissions." }); }
+    state.plan = null; state.selected.clear(); state.groups = []; state.paths = []; state.follow = null;
+    state.fleetSelection = undefined; fleetHistory.clear(); state.lastResolution = "";
+    $("scenarioDialog").close();
+    accept(await request());
+  }
+  async function launchTutorial() {
+    let made;
+    try { made = await request("", { preset: window.TutorialScenario.PRESET_ID }, true); }
+    catch (error) {
+      if (!$("scenarioDialog").open) $("scenarioDialog").showModal();
+      $("setupError").textContent = `Ember Watch could not start: ${error.message}`;
+      $("setupError").hidden = false; return;
+    }
+    await installCreatedMatch(made);
+    const url = new URL(location.href);
+    if (url.searchParams.get("preset") === window.TutorialScenario.PRESET_ID) {
+      url.searchParams.delete("preset"); history.replaceState(history.state, "", url);
+    }
+  }
+  $("startTutorial").onclick = () => work(launchTutorial);
   function setOpponent(opponent) {
     state.opponent = opponent;
     $("openOpponent").hidden = $("copyOpponentLink").hidden = $("downloadOpponent").hidden = !opponent;
@@ -6368,7 +6426,7 @@
         const status = aim.unresolved ? " · cue unavailable" : edited.mode === "auto" ? " · auto" : edited.mode === "track" ? ` · tracking ${targetName}` : "";
         const aimTip = "Drag onto a delivered signal or body to track it. Drag into empty space or use arrows for a fixed heading. Enter: choose tracking target.";
         const handles = [
-          ["heading", screen, `Aim ${title} · ${number(degrees(heading))}°${status}\n${aimTip}`],
+          ["heading", screen, `Aim ${title} · ${headingText(heading)}${status}\n${aimTip}`],
           ["width", screen - half, `Resize ${title} · ${number(degrees(width))}°${status}\nDrag or use arrow keys to change the configured width without changing the cue.`],
         ];
         for (const [field, angle, tip] of handles) {
@@ -6707,7 +6765,7 @@
       const contacts = temporal.contacts.filter(c => (c.layer ?? 0) === n);
       const bearings = contacts.filter(c => c.kind === "bearing").length, ranged = contacts.length - bearings;
       const gateways = localGateways(n).length;
-      strip.className = "layer-strip"; strip.setAttribute("aria-pressed", String(state.layer === n));
+      strip.classList.add("layer-strip"); strip.setAttribute("aria-pressed", String(state.layer === n));
       const scale = scales[n] === 1 ? "1×" : `1/${1 / scales[n]}×`;
       strip.setAttribute("aria-label", `Layer ${n}, ${scale}, ${own} own ships, ${ranged} ranged ${ranged === 1 ? "contact" : "contacts"}, ${bearings} ${bearings === 1 ? "bearing" : "bearings"} without range, ${gateways} gateways. Shortcut ${n}`);
       strip.dataset.tip = `Layer ${n} (${scale}) · ${own} own · ${ranged} ranged${bearings ? `, ${bearings} bearing` : ""} · ${gateways} gateways · Key ${n}`;
@@ -6819,11 +6877,11 @@
   }
   function displayShips() { return allDisplayShips().filter(local); }
   function gatewayName(gateway) {
-    const address = /^gate-(\d+)-(\d+)-(\d+)-(\d+)$/.exec(gateway.id);
+    const address = /^(?:gate-\d+-\d+|node-l\d+-l\d+)-(\d+)-(\d+)$/.exec(gateway.id);
     const lower = gateway.lower ?? Math.min(gateway.layer, gateway.toLayer);
     const upper = gateway.upper ?? Math.max(gateway.layer, gateway.toLayer);
-    const sector = gateway.sector ?? (address ? Number(address[4]) : null);
-    const ring = gateway.ring ?? (address ? Number(address[3]) : null);
+    const sector = gateway.sector ?? (address ? Number(address[2]) : null);
+    const ring = gateway.ring ?? (address ? Number(address[1]) : null);
     const location = [Number.isInteger(sector) ? `sector ${sector + 1}` : "", ["inner", "middle", "outer"][ring]].filter(Boolean);
     return `Gateway L${lower}↔L${upper}${location.length ? " · " + location.join(" · ") : ""}`;
   }
@@ -6903,7 +6961,7 @@
       else { if (!additive) state.selected.clear(); if (additive && state.selected.has(id)) state.selected.delete(id); else state.selected.add(id); render(); loadSelection(); }
     }
     const p = ship || localGateways().find(g => g.id === id) || state.view.bodies.find(b => b.id === id) || state.view.contacts.find(c => c.id === id);
-    $("mapSelection").textContent = p ? `${p.name || p.id} · L${p.layer ?? 0}${ship ? "" :
+    $("mapSelection").textContent = p ? `${Number.isInteger(p.toLayer) ? gatewayName(p) : p.name || p.id} · L${p.layer ?? 0}${ship ? "" :
       p.kind === "bearing" ? ` / ${bearingText(p)} · RANGE UNKNOWN · OBS ${observationAge(state.view, p)}` :
       ["track", "cargo"].includes(p.kind) ? ` / ${p.stale ? "LAST KNOWN / " : ""}${number(state.view.time - p.deliveredAt)} s old${p.positionSigma ? ` / ±${number(p.positionSigma)} km` : ""}` :
       state.view.relic.securedSites?.[p.id] ? " / PICKED UP BY YOUR FLEET" :
@@ -7684,6 +7742,39 @@
     renderTime();
     renderLayers();
     drawMap();
+    drawAdjutantPings();
+  }
+  function drawAdjutantPings() {
+    if (!adjutantPings.length) return;
+    const now = performance.now(), t = transform(), reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    for (let i = adjutantPings.length - 1; i >= 0; i--) {
+      const ping = adjutantPings[i], age = now - ping.start;
+      if (age >= 6000) { adjutantPings.splice(i, 1); continue; }
+      if (ping.layer !== state.layer) continue;
+      const { x, y } = t.point(ping), color = ping.tone === "amber" ? "#ffbd38" : "#00e5ff";
+      if (x < -34 || y < -34 || x > t.width + 34 || y > t.height + 34) continue;
+      ctx.save();
+      ctx.strokeStyle = ctx.fillStyle = color; ctx.lineWidth = 1.25;
+      ctx.globalAlpha = Math.min(1, (6000 - age) / 650);
+      ctx.beginPath();
+      for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+        ctx.moveTo(x + dx * 6, y + dy * 6); ctx.lineTo(x + dx * 17, y + dy * 17);
+      }
+      ctx.stroke();
+      ctx.font = UI.canvasStyle.numberFont; ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+      const width = ctx.measureText(ping.label).width;
+      const left = Math.max(4, Math.min(t.width - width - 8, x + 23)), base = Math.max(16, Math.min(t.height - 4, y - 10));
+      ctx.fillStyle = "#02090f"; ctx.fillRect(left - 3, base - 12, width + 6, 16);
+      ctx.fillStyle = color; ctx.fillText(ping.label, left, base);
+      for (let i = 0; i < 2; i++) {
+        const cycle = reduced ? .2 + i * .35 : (age / 950 + i * .5) % 1;
+        ctx.globalAlpha = (1 - cycle) * Math.min(.85, (6000 - age) / 650);
+        ctx.beginPath(); ctx.arc(x, y, 9 + cycle * 24, 0, Math.PI * 2); ctx.stroke();
+      }
+      ctx.restore();
+    }
+    if (adjutantPings.length && !adjutantFrame)
+      adjutantFrame = requestAnimationFrame(() => { adjutantFrame = null; drawMap(); drawAdjutantPings(); });
   }
   function drawMap() {
     const o = state.view; if (!o) return;
@@ -8338,7 +8429,7 @@
       readout.dataset.tip = orbital ?
         "Drag the diamond to rotate the group around the moon, or the square above the selected hull to place it. Open for keyboard precision." :
         attackEntry ? (o.submitted ? "Fleet sealed. Review the approach bearing." :
-          "Drag the diamond or a ship on the arc to move its group. For a separate approach, select a hull in the rail and use Detach vector. Open for keyboard precision (V).") :
+          "Drag the diamond or a ship on the arc to move its group. For a separate approach, select a hull in the rail and use Detach vector. Open for keyboard precision (Shift+V).") :
         "The scenario fixes these positions and velocities. Separate hulls with flight orders after deployment.";
       if (orbital) readout.setAttribute("aria-label", "Edit group orbital phase and selected hull placement");
       else if (attackEntry) readout.setAttribute("aria-label", o.submitted ? "Review approach bearing" : "Edit approach bearing");
@@ -8388,7 +8479,7 @@
           readout.style.top = `${top}px`;
         }
         positionKit(geometry.map(({ anchor, end }) => clearance(anchor, end)));
-        readout.dataset.tip = `${arrivalGroupName(g)} · Edit vector (V)`;
+        readout.dataset.tip = `${arrivalGroupName(g)} · Edit vector (Shift+V)`;
       }
       const affected = arrivalShipIds(state.arrivalGroups.find(g => g.id === (drag?.hit?.groupId || state.hoverArrival)) || {});
       $("fleetBuilder").querySelectorAll("[data-cluster]").forEach(el => el.classList.toggle("arrival-affected", affected.includes(el.dataset.cluster)));
@@ -10228,7 +10319,7 @@
       else if (name === "moduleArcs") setModuleArcs(!display.overlays.moduleArcs);
       else { display.overlays[name] = !display.overlays[name]; saveDisplay(); renderDisplay(); draw(); }
     }
-    else if (e.key.toLowerCase() === "v" && state.view?.phase === "deployment") openArrivalPrecision();
+    else if (key === "v" && e.shiftKey && state.view?.phase === "deployment") openArrivalPrecision();
     else if (e.key === "Home") $("fit").click();
     else if (e.key === "+" || e.key === "=") zoom(1.5);
     else if (e.key === "-") zoom(1 / 1.5);
@@ -10491,7 +10582,7 @@
     const reserved = ["[", "]", ",", ".", "{", "}", "<", ">", "home", "end"].includes(binding);
     const conflict = !validDisplayKey(key, binding) || Object.entries(display.keys).some(([other, value]) => other !== key && value === binding);
     e.target.setCustomValidity(reserved ? "Conflict: this key is reserved for map time or navigation." :
-      conflict ? `Choose a unique letter${key === "clearBurn" ? " or type Delete" : ""}. V is reserved for vector precision.` : "");
+      conflict ? `Choose a unique letter${key === "clearBurn" ? " or type Delete" : ""}. V is reserved for Adjutant dictation.` : "");
     if (reserved || conflict) { e.target.reportValidity(); return; }
     display.keys[key] = binding; saveDisplay(); renderDisplay();
   };
@@ -10649,6 +10740,260 @@
       }
     } finally { state.opponentRefreshing = false; }
   }, 3000);
+  function adjutantCaptainLines(view, previous) {
+    const priorities = [
+      [/^relic-extracted$/, "Relic extracted."],
+      [/^(?:surface-impact|combat-kill|combat-destroyed|ship-destroyed)$/, "Hull lost."],
+      [/^(?:relic-captured|relic-acquired)$/, "Relic secured aboard."],
+      [/^(?:combat-hit|combat-damage|combat-module-destroyed|damage-response|own-material-damage|drive-burnout)$/, "Damage report. Check hull status."],
+      [/^(?:capture-coupling|relic-coupling)$/, "Coupling in progress."],
+      [/^(?:capture-working|relic-excavation)$/, "Excavation underway."],
+      [/^(?:captain-activity|captain-response|captain-attention|captain-decision)$/, "Captain action recorded. Review standing orders."],
+      [/^(?:contact-acquired|reachable-contact)$/, "New contact delivered."],
+    ];
+    const rows = new Map(), own = new Map([...previous.own, ...view.own].map(ship => [ship.id, ship]));
+    const add = (shipId, kind, at, ignoreEpoch = false) => {
+      const ship = own.get(shipId), priority = priorities.findIndex(([pattern]) => pattern.test(kind));
+      if (!ship || priority < 0 || !ignoreEpoch && !(at > previous.time && at <= view.time)) return;
+      const key = `${ship.id}:${priority}`;
+      if (!rows.has(key)) rows.set(key, { shipId, shipName: ship.name, line: priorities[priority][1], priority });
+    };
+    for (const event of [...(view.events || []), ...(view.turnReport?.notices || []), ...(view.rollout?.causes || [])]) {
+      if (event.side && event.side !== view.side) continue;
+      add(event.shipId || event.targetId, event.type || event.reason, event.at ?? event.time,
+        event.time === undefined && event.at === undefined);
+    }
+    for (const [id, row] of Object.entries(view.turnReport?.ships || {}))
+      for (const [kind, count] of Object.entries(row.counts || {})) if (count) add(id, kind, row.lastAt, true);
+    for (const ship of view.own) {
+      const old = previous.own.find(row => row.id === ship.id);
+      if (old?.alive && ship.alive === false) add(ship.id, "ship-destroyed", 0, true);
+      else if (old && ship.hp < old.hp) add(ship.id, "combat-damage", 0, true);
+      const operation = ship.extraction?.status;
+      if (old && operation !== old.extraction?.status)
+        add(ship.id, { coupling: "capture-coupling", working: "capture-working" }[operation], 0, true);
+    }
+    return [...rows.values()].sort((a, b) => a.priority - b.priority).slice(0, 2);
+  }
+  function adjutantSnapshot() {
+    const view = state.view, deployment = view?.phase === "deployment";
+    const draft = deployment ? { plan: UI.deploymentPlan(state.plan, view.arrival).plan ?? state.plan } :
+      view?.phase === "planning" ? { command: command() } : {};
+    const draftError = state.draftError || (deployment && $("deploymentIssues").textContent) || undefined;
+    const stamp = JSON.stringify([view.matchId, view.side, view.phase, view.turn, view.boundaryRevision, draft,
+      state.strikeStaged?.token, state.sortieStaged?.token]);
+    if (adjutantDraftKey !== stamp) { adjutantDraftKey = stamp; adjutantDraftRevision++; }
+    const oversized = new TextEncoder().encode(JSON.stringify(draft)).length > 24 * 1024;
+    const openPanels = [["fleetBuilder", $("fleetBuilder")], ["flight", document.querySelector(".planner")],
+      ["settings", $("scenarioDialog")], ["evidence", $("evidenceDialog")], ["adjutant", $("adjutantPanel")]]
+      .filter(([, el]) => el?.getClientRects().length && getComputedStyle(el).visibility === "visible")
+      .map(([name]) => name);
+    return { stamp, oversized, boundaryRevision: view.boundaryRevision, draftRevision: adjutantDraftRevision,
+      uiContext: { phase: view.phase, turn: view.turn, time: view.time, layer: state.layer, camera: { ...state.camera },
+        tutorial: tutorial?.inputContext(),
+        selectedShipIds: (deployment ? [...state.assemblySelection] : [...state.selected]).slice(0, 64),
+        selectedContactId: view.contacts?.find(c => c.id === state.picked)?.id,
+        selectedBodyId: view.bodies?.find(b => b.id === state.picked || b.id === state.routeTarget)?.id,
+        openPanels, viewport: { width: canvas.clientWidth, height: canvas.clientHeight },
+        draftRevision: adjutantDraftRevision, draftError: draftError ? String(draftError).slice(0, 240) : undefined,
+        draft: oversized ? { truncated: true, ...(deployment ? { hulls: state.plan.ships.length } :
+          { groups: state.groups.length, continued: state.continued.length, held: state.held.length, duration: draft.command.duration }) } : draft } };
+  }
+  function captureAdjutantScreen() {
+    if (!canvas.width || !canvas.height) return null;
+    try {
+      const image = document.createElement("canvas"), scale = Math.min(1, 1024 / canvas.width, 576 / canvas.height);
+      image.width = Math.max(1, Math.round(canvas.width * scale));
+      image.height = Math.max(1, Math.round(canvas.height * scale));
+      const context = image.getContext("2d", { alpha: false });
+      context.fillStyle = "#02090f"; context.fillRect(0, 0, image.width, image.height);
+      context.drawImage(canvas, 0, 0, image.width, image.height);
+      const data = image.toDataURL("image/jpeg", .72).split(",")[1];
+      return data ? { data, mimeType: "image/jpeg" } : null;
+    } catch { return null; }
+  }
+  function adjutantMapTarget(id, layer = state.layer) {
+    if (!id) return null;
+    const point = allDisplayShips().find(s => s.id === id && s.alive) || state.view.bodies.find(b => b.id === id) ||
+      state.view.gateways.find(g => g.id === id && g.layer === layer) ||
+      state.view.gateways.find(g => g.id === id) || state.view.contacts.find(c => c.id === id);
+    return point?.kind === "bearing" ? { ...bearingOrigin(point), id } : point;
+  }
+  function adjutantCamera(a) {
+    const layer = n => Number.isInteger(n) && n >= 0 && n < state.view.rules.layerScales.length;
+    const target = adjutantMapTarget(a.targetId, a.layer);
+    if ((a.layer !== undefined && !layer(a.layer)) || a.targetId && !target) return null;
+    switch (a.action) {
+      case "focus": {
+        if (!target || !Number.isFinite(target.x) || !Number.isFinite(target.y)) return null;
+        const n = target.layer ?? 0;
+        setLayer(n); state.follow = null; centerCamera(target, Math.max(1000, (target.radius || target.positionSigma || 250) * 4)); draw();
+        return `Focused ${target.name || (target.toLayer !== undefined ? gatewayName(target) : target.id)} · L${n}`;
+      }
+      case "layer":
+        if (!layer(a.layer)) return null;
+        setLayer(a.layer); return `Viewed L${a.layer}`;
+      case "panZoom":
+        if (![a.x, a.y, a.radius].every(Number.isFinite) || !(a.radius > 0)) return null;
+        if (layer(a.layer)) setLayer(a.layer);
+        state.follow = null; centerCamera(a, a.radius); draw(); return `Moved plot · L${state.layer}`;
+      case "fitSystem": fitSystem(); return "Fit system";
+      case "fitSelection": fitSelection(); return "Fit selection";
+      case "fitDeployment":
+        if (state.view.phase !== "deployment") return null;
+        fitDeployment(); return "Fit deployment";
+      case "follow": {
+        const ship = allDisplayShips().find(s => s.alive && s.id === (a.targetId || [...state.selected][0] || state.fleetSelection));
+        if (!ship) return null;
+        setLayer(ship.layer ?? 0); state.follow = ship.id; draw(); return `Following ${ship.name}`;
+      }
+      default: return null;
+    }
+  }
+  function stageAdjutantDeployment(action) {
+    const view = state.view;
+    const plan = action.plan ? structuredClone(action.plan) : Catalogue.instantiate(action.preset, state.plan,
+      { side: view.side, costs: view.costs, budget: view.rules.budget, phase: view.phase, submitted: view.submitted });
+    Commands.validate(plan, Commands.deployment);
+    if (!UI.deploymentPlan(plan, view.arrival).plan) throw new Error("The proposed fleet has invalid arrival groups.");
+    saveFleetUndo("Staged an Adjutant fleet.", true); fleetEditor.clearCountEdits();
+    state.plan = plan; state.fleetSelection = null; state.assemblySelection.clear();
+    state.arrivalDraft = state.arrivalReview = null; $("arrivalSolver").hidden = true;
+    state.arrivalGroups = plan.arrivalGroups || [{ id: "G1", entryBearing: plan.bearing, heading: plan.heading, speed: plan.speed }];
+    if (!plan.arrivalGroups) for (const ship of plan.ships) ship.arrivalGroup = "G1";
+    Object.assign(plan, { bearing: state.arrivalGroups[0].entryBearing, heading: state.arrivalGroups[0].heading, speed: state.arrivalGroups[0].speed });
+    syncArrivalGroups(); clearError(); buildFleet(); render(); validateSetup(); draw();
+    return `Staged fleet · ${plan.ships.length} hulls`;
+  }
+  function stageAdjutantOrders(action) {
+    const { groups = [], continueIds = [], holdIds = [], duration, replace } = action, view = state.view;
+    const grouped = groups.flatMap(group => group.shipIds), ids = [...grouped, ...continueIds, ...holdIds], addressed = new Set(ids);
+    if (addressed.size !== ids.length || ids.some(id => !view.own.some(s => s.id === id && s.alive)) ||
+        duration !== undefined && ![...$("duration").options].some(o => Number(o.value) === duration))
+      throw new Error("The proposed orders include unavailable hulls or an unavailable duration.");
+    const existing = command();
+    let next = { phase: "orders", turn: view.turn, command: replace ? {} : existing };
+    for (const { shipIds, ...patch } of groups) next = Commands.compose(next, { shipIds, patch }, view);
+    next = Commands.compose(next, { continue: continueIds, hold: holdIds, ...(duration === undefined ? {} : { rollout: { duration } }) }, view);
+    const result = next.command;
+    result.hold = (result.hold || []).filter(id => !grouped.includes(id));
+    Commands.validate(result, Commands.command);
+    state.groups = result.groups || []; state.continued = result.continue || []; state.held = result.hold;
+    state.reconfigure = result.reconfigure || []; state.sortieRecalls = result.patternRecalls || [];
+    if (result.duration !== undefined) $("duration").value = result.duration;
+    state.invalidDrafts.clear(); state.draftError = null; state.plot = state.burnFit = null;
+    state.previewVersion++; state.previewing = true; state.paths = []; state.previewResult = null;
+    clearError(); render(); loadSelection();
+    return ids.length ? `Staged orders · ${ids.length} hulls` : `Staged turn · ${$("duration").value} s`;
+  }
+  async function executeAdjutantActions(actions, snapshot, message) {
+    if (!Array.isArray(actions)) return [];
+    const chips = [];
+    const view = state.view, fresh = snapshot.stamp === adjutantSnapshot().stamp;
+    const mutating = actions.filter(a => a && /^(?:stage|commit)_/.test(a.type));
+    const editable = fresh && !snapshot.oversized && !state.busy && !view.submitted && !view.resolving && state.mapEpoch === null;
+    let preview = false;
+    for (const a of actions.slice(0, 32)) {
+      if (!a || typeof a !== "object") continue;
+      try {
+        let chip;
+        if (a.type === "camera_action") chip = adjutantCamera(a);
+        else if (a.type === "ping_ui") {
+          if (a.kind === "control") chip = adjutant.ping(a.uiTarget, a.label);
+          else if (a.kind === "map") {
+            const point = a.targetId ? adjutantMapTarget(a.targetId, a.layer) : a;
+            const layer = point?.layer ?? a.layer ?? state.layer;
+            const label = String(a.label || point?.name || point?.id || `Plot · L${layer}`).slice(0, 120);
+            if (Number.isFinite(point?.x) && Number.isFinite(point?.y) &&
+                Number.isInteger(layer) && layer >= 0 && layer < view.rules.layerScales.length) {
+              adjutantPings.push({ x: point.x, y: point.y, layer, label, tone: a.tone, start: performance.now() });
+              if (layer !== state.layer) adjutant.ping("layers", label, `#layerStack [data-layer="${layer}"]`);
+              draw(); chip = label;
+            }
+          }
+          if (chip) { adjutant.playPingTone(); chip = `Pinged ${chip}`; }
+        } else if (a.type === "stage_deployment" && editable && view.phase === "deployment") chip = stageAdjutantDeployment(a);
+        else if (a.type === "stage_orders" && editable && view.phase === "planning") {
+          chip = stageAdjutantOrders(a); preview = true;
+        }
+        else if (a.type === "commit_deploy" || a.type === "commit_orders") {
+          const deployment = a.type === "commit_deploy", phase = deployment ? "deployment" : "planning";
+          const intent = deployment ? /^(?:deploy(?: (?:it|the fleet|this fleet))?|seal deployment)$/ :
+            /^(?:seal(?: (?:it|(?:the |these |my )?orders))?|end (?:the |this |my )?turn)$/;
+          const text = message.toLowerCase().replace(/[.!]+$/u, "").trim()
+            .replace(/^(?:(?:adjutant|looks good|approved)[,.!:]?\s+)*/u, "").replace(/^please\s+|\s+please$/gu, "");
+          const button = $(deployment ? "deploy" : "roll");
+          if (editable && mutating.length === 1 && view.phase === phase && intent.test(text) &&
+              a.boundaryRevision !== undefined && a.boundaryRevision !== snapshot.boundaryRevision) {
+            if (deployment) {
+              const current = await request();
+              if (state.view === view) accept(current);
+            }
+            chips.push("Boundary changed · review and request again");
+            continue;
+          }
+          if (editable && mutating.length === 1 && view.phase === phase && intent.test(text) &&
+              (a.turn === undefined || a.turn === view.turn) &&
+              (a.boundaryRevision === undefined || a.boundaryRevision === snapshot.boundaryRevision) &&
+              (a.draftRevision === undefined || a.draftRevision === snapshot.draftRevision) &&
+              !button.hidden && !button.disabled && button.getAttribute("aria-disabled") !== "true") {
+            button.click();
+            chip = deployment ? "Deployment requested" : "Seal requested";
+          }
+        }
+        if (chip) chips.push(chip);
+        else if (/^(?:stage|commit)_/.test(a.type))
+          chips.push(!fresh ? "Draft changed · request again" : snapshot.oversized ? "Draft too large · use the map controls" : "Action not applied · review draft");
+        else if (a.type === "ping_ui" || a.type === "camera_action") chips.push("Target not available on the current plot");
+      } catch (error) { chips.push(String(error.message).slice(0, 160)); }
+    }
+    if (preview) previewDraft();
+    return chips;
+  }
+  const adjutant = window.CBEAMS_BUILD && window.CbeamsAdjutantUI?.attach({
+    basePath,
+    getCredentials: () => state.player && { matchId: state.player.matchId, side: state.player.side,
+      token: state.player.token, serverUrl, basePath, publicHosted },
+    snapshot: adjutantSnapshot, captureScreen: captureAdjutantScreen, executeActions: executeAdjutantActions,
+    shipName: id => state.view?.own.find(s => s.id === id && s.alive)?.name,
+  });
+  function updateTutorial() {
+    tutorial?.update(state.view, { plan: state.plan,
+      draftForecast: !state.previewing && !state.draftError && !state.invalidDrafts.size && state.groups.length ?
+        state.previewResult : null });
+  }
+  function showTutorialTarget(step) {
+    const view = state.view;
+    if (!step) { location.href = `${basePath}/replays.html?id=${encodeURIComponent(view.matchId)}`; return; }
+    const actions = [];
+    const focus = target => {
+      actions.push({ type: "camera_action", action: "focus", targetId: target.id, layer: target.layer },
+        { type: "ping_ui", kind: "map", targetId: target.id, layer: target.layer });
+    };
+    const hull = (predicate = () => true) => view.own.find(s => s.alive && predicate(s));
+    const extractor = hull(s => s.modules.capture);
+    const body = view.bodies.find(b => b.id === view.publicRelicSites?.[0]?.bodyId);
+    if (step.id === "fit-deploy") {
+      if (view.phase === "deployment") actions.push({ type: "camera_action", action: "fitDeployment" });
+      else if (extractor) focus(extractor);
+    } else if (step.id === "chart-transit") {
+      const ship = (extractor?.layer > 0 ? extractor : hull(s => s.layer > 0));
+      const route = ship && Commands.gatewayRoutes(view.gateways, ship, ship.layer, body)[0];
+      const gate = view.gateways.find(g => g.id === route?.steps[0]?.nodeId && g.layer === ship?.layer);
+      if (gate) focus(gate);
+    } else if (step.id === "survey-extract") {
+      if (extractor?.carryingRelic) focus(extractor);
+      else if (body) focus(body);
+    } else {
+      const target = view.own.find(s => state.selected.has(s.id) && s.alive) ||
+        hull(s => step.id === "fix-contact" ? s.systems?.sensor?.active : step.id === "delegate-engage" ? s.modules.laser : true);
+      if (target) focus(target);
+    }
+    actions.push({ type: "ping_ui", kind: "control", uiTarget: step.pingTarget });
+    if (adjutant) void executeAdjutantActions(actions, adjutantSnapshot(), "");
+  }
+  const tutorial = window.CbeamsTutorialUI?.attach({ canvas, launch: () => work(launchTutorial), show: showTutorialTarget,
+    ask: text => adjutant?.ask(text), coach: (clip, announce) => adjutant?.coach(state.view.matchId, clip, announce) });
   window.__systemUI = { state, draw, transform, render, accept, commitPhase, changedOrders, confirmSeal, loadSelection };
   $("patternSortie").querySelector("summary").innerHTML = UI.icon("patterns");
   $("patternKit").querySelector("summary").innerHTML = UI.icon("patterns");
@@ -10672,6 +11017,7 @@
       }
     }
     if (testReference) { await openPatternTest(testReference); return; }
+    if (testQuery.get("preset") === window.TutorialScenario.PRESET_ID) { await launchTutorial(); return; }
     const saved = sessionStorage.getItem(playerKey) || localStorage.getItem("cbeams-system-player");
     if (saved) {
       try {

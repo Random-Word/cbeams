@@ -127,7 +127,7 @@ const algorithms = immutable({
 // The host owns durable window identity and ledger restoration, never a fresh
 // budget per review. Replay uses recorded work metadata and never calls the hook.
 function createRuntime({ strategy = algorithms, coreReflexes, watchAbsentLocal, entries, record, recordProvider, timeoutMs = 10000, replay = false,
-  onTiming = () => {}, workBudgetFor, signal, boundaryId, recordedStrategy,
+  onTiming = () => {}, workBudgetFor, signal, boundaryId, recordedStrategy, matchId,
   wakeWindowSeconds = thinkingRules.wakeWindowSeconds, wakeBudget: limits = wakeLimits } = {}) {
   if (!strategy || typeof strategy.decide !== "function" || typeof strategy.id !== "string" || typeof strategy.version !== "string" ||
       !Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 120000 || typeof onTiming !== "function" ||
@@ -144,7 +144,7 @@ function createRuntime({ strategy = algorithms, coreReflexes, watchAbsentLocal, 
   const officerPolicy = recordProvider && !replay && watchAbsentLocal !== false && strategy !== algorithms ? OfficerWatchPolicy : null;
   const offlineCapabilities = officerPolicy?.watchAbsentCapabilities(strategy.decide);
   return { strategy, coreReflexes, offlineCapabilities, watchInstalled: officerPolicy?.watchInstalled,
-    entries: entries || [], record, recordProvider, timeoutMs, replay, onTiming, workBudgetFor, signal, boundaryId, wakeWindowSeconds,
+    entries: entries || [], record, recordProvider, timeoutMs, replay, onTiming, workBudgetFor, signal, boundaryId, wakeWindowSeconds, matchId,
     wakeLimits: { ...limits },
     maxConcurrent: replay ? undefined : slots,
     recordedStrategy, defaultCaptains: replay ? recordedStrategy?.defaultCaptains ??
@@ -1493,7 +1493,7 @@ async function dispatchOfficerBatch(w, S, runtime, frame, context, state) {
         job.acknowledge();
         inboxAcknowledged = true;
         return runtime.strategy.decide(job.packet, {
-          signal, deadlineAt,
+          signal, deadlineAt, matchId: runtime.matchId, side: job.ship.side,
           ...(lease ? { work: lease } : {}),
           recordRouting: value => { routing = clone(value); },
           recordCaptainTiming: value => { thinking = clone(value); },

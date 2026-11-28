@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "clips": {
+    "intro-deployment": {
+      "file": "intro-deployment.mp3",
+      "text": "Ansible confirms receipt of mind state. Welcome to the fleet, Admiral. I am Adjutant. I stand relieved of command at the system boundary of Tau Ceti. Please confirm successful mind state transfer by reconstructing your planned and sealed fleet disposition.",
+      "durationSec": 12.878333
+    },
+    "intro-planning": {
+      "file": "intro-planning.mp3",
+      "text": "Fleet disposition confirmed, Admiral. All hulls are live on the tactical plot. Awaiting your orders.",
+      "durationSec": 7.83675
+    },
+    "standby": {
+      "file": "standby.mp3",
+      "text": "Adjutant online. Standing by.",
+      "durationSec": 3.369833
+    },
+    "tutorial-fit-deploy": {
+      "file": "tutorial-fit-deploy.mp3",
+      "text": "Drill Wing is staged, Admiral. Your Extractor is missing its capture module and points remain in the budget. Fit the capture rig, check the arrival vector, and deploy.",
+      "durationSec": 11.15425
+    },
+    "tutorial-chart-transit": {
+      "file": "tutorial-chart-transit.mp3",
+      "text": "Fleet deployed. The target site lies inward through the gateway network. Plot a transit course through the gate and inspect the dashed preview.",
+      "durationSec": 9.247333
+    },
+    "tutorial-brief-seal": {
+      "file": "tutorial-brief-seal.mp3",
+      "text": "Before sealing your first window, review your captains' standing programs and directives so they can react in-turn. Then seal orders.",
+      "durationSec": 8.306917
+    },
+    "tutorial-fix-contact": {
+      "file": "tutorial-fix-contact.mp3",
+      "text": "A bearing line gives direction, not distance. Cross two passive lines for a silent fix, or cue an active sensor to range the contact directly.",
+      "durationSec": 9.717583
+    },
+    "tutorial-delegate-engage": {
+      "file": "tutorial-delegate-engage.mp3",
+      "text": "Contacts in range. Weapons are free with clear line of sight; warheads arm inside a hundred kilometers on a fresh fix. Review resolved turns with the time scrubber.",
+      "durationSec": 10.997583
+    },
+    "tutorial-survey-extract": {
+      "file": "tutorial-survey-extract.mp3",
+      "text": "Task the Extractor to the site to survey, excavate, and couple the relic. Once aboard, clear the outer boundary to extract.",
+      "durationSec": 8.80325
+    },
+    "tutorial-complete": {
+      "file": "tutorial-complete.mp3",
+      "text": "Relic extracted. Qualification complete, Admiral. Open the post-match replay to compare your sensor fixes against ground truth.",
+      "durationSec": 9.456333
+    }
+  }
+}

@@ -100,6 +100,25 @@ test("public mode rejects wrong Hosts and cross-site Origins while accepting loo
   assert.equal((await request(url, { headers: { Host: publicHost, Origin: `http://127.0.0.1:${port}` } })).status, 200);
 });
 
+test("the public setup can launch Ember Watch without exposing a director credential", async t => {
+  const { request } = await serve(t, { publicOrigin, basePath: mount });
+  const origin = { Host: publicHost, Origin: publicOrigin };
+  const { token } = buildOf(await request(`${mount}/`, { headers: origin }));
+  const headers = { ...origin, ...admin(token) }, preset = "relic-tutorial-v1";
+  const route = `${mount}/api/system/matches`;
+  const rejected = await request(route, { headers, body: { preset, victoryTarget: 2 } });
+  assert.equal(rejected.status, 400);
+  const created = await request(route, { headers, body: { preset } });
+  assert.equal(created.status, 201, created.text);
+  const { matchId, players, logPath } = created.json();
+  assert.deepEqual(Object.keys(players), ["a"]);
+  assert.equal(logPath, undefined);
+  const observed = await request(`${route}/${matchId}`, { headers: { ...origin, ...player(players.a.token) } });
+  assert.equal(observed.status, 200);
+  assert.equal(observed.json().preset, preset);
+  assert.equal(observed.json().readiness.b, true);
+});
+
 test("hosted browser creation and player credentials do not grant operator access", async t => {
   const dir = path.join(".test-work", `public-workshop-${randomUUID()}`);
   const { server, request, port } = await serve(t, { publicOrigin, basePath: mount, liveReplay: true,

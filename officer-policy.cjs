@@ -611,7 +611,7 @@ function toolsFor(packet, context, { history = new SnapshotHistory(), scopeId, b
 // Public rule topics captains consult on most wakes; delivered with the briefing instead of a read round.
 const CAPTAIN_BASICS = "You command one hull using its delivered evidence only. Distances: km; velocity: local km/s; angles: radians; time: simulated seconds. Follow the verbatim directive within displayed authority. Unknown or stale evidence is not absence. Public sites do not reveal occupancy or mobile cargo. Consult get_rules for navigation, capture, combat or officers; inspect exposes exact receiver-local evidence, hardware and the standing program. Stage only permitted edits, then submit_decision explicitly; nothing stages or submits automatically.";
 const { watchInstalled, watchAbsentCapabilities, registerFirstPartyDecider } = require("./officer-watch-policy.cjs");
-function officers({ decision, conversation, conversationScope, precompute = false, decisionPrecompute = precompute }) {
+function officers({ decision, conversation, conversationScope, scopedHost = false, precompute = false, decisionPrecompute = precompute }) {
   if (typeof decision?.choose !== "function" || typeof decision?.prepare !== "function" ||
       conversation !== undefined && typeof conversation?.run !== "function" ||
       typeof precompute !== "boolean" || typeof decisionPrecompute !== "boolean")
@@ -733,10 +733,13 @@ function officers({ decision, conversation, conversationScope, precompute = fals
           wakeReason: conditions.map(w => ({ id: w.id ?? null, condition: w.condition ?? null,
             description: w.description ?? null })) };
         routing.wakeConditions = scoped.wakeReason;
-        const scopeId = conversationScope === undefined ? undefined : JSON.stringify([conversationScope, packet.own.id]);
+        const receiverScope = scopedHost ? JSON.stringify([conversationScope, context.matchId, context.side]) : conversationScope;
+        if (scopedHost && (!context.matchId || !["a", "b"].includes(context.side)))
+          throw C.fail("CAPTAIN_CONFIGURATION", "The host did not scope this captain to a match and side.");
+        const scopeId = receiverScope === undefined ? undefined : JSON.stringify([receiverScope, packet.own.id]);
         if (scopeId && !histories.has(scopeId)) {
           if (histories.size === 64) histories.delete(histories.keys().next().value);
-          histories.set(scopeId, new SnapshotHistory({ scope: { match: conversationScope, receiverId: packet.own.id }, scopeId }));
+          histories.set(scopeId, new SnapshotHistory({ scope: { match: receiverScope, receiverId: packet.own.id }, scopeId }));
         }
         const withdrawn = [];
         const scopedActions = precompute ? actions.filter(action => {
@@ -768,7 +771,7 @@ function officers({ decision, conversation, conversationScope, precompute = fals
             "Optional decision aids use only this receiver's evidence; inspect supplies exact missing facts." :
             "Inspect exact hardware, program or evidence only when needed.";
           const result = await conversation.run({
-            receiverId: JSON.stringify([conversationScope ?? null, packet.own.id]),
+            receiverId: scopeId ?? JSON.stringify([null, packet.own.id]),
             publicBriefing: CAPTAIN_BASICS,
             prompt: `${JSON.stringify(briefing)}\n${capability.tools.open_program_editor ? "Open the advanced editor if changing the watch; commander entries persist." : "Program editing is not delegated."}${packet.captainTask?.compile ? " Open the editor, compile compileInput.orders with revise_watch, then submit_decision." : ""} ${supplied} ${packet.captainTask?.planning ? "Planning compilation: no simulated time or physical actions. The commander validates and seals before installation." : `${capability.tools.stage_actions ? "stage_actions includes its flight forecast. " : ""}Each tool round costs 5 simulated seconds; parallel calls share one round. Existing orders continue until wake epoch + rounds × 5s.`} Maximum 10 rounds; reserve the final call for submit_decision.`,
             tools: capability.tools, readTools: capability.readTools, hostTiming: capability.timing,

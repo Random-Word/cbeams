@@ -180,13 +180,14 @@
     </details>
     <p id="setupError" class="setup-error" role="alert" hidden></p>
     <footer class="setup-footer">
+      <button id="startTutorial" type="button">Tutorial · Ember Watch</button>
       <div><button type="button" data-close-dialog aria-label="Cancel new game">Cancel</button><button id="newMatch" type="submit">Start game</button></div>
     </footer>
   </form>
 </dialog>
 <dialog id="displayDialog" class="instrument-dialog" aria-label="Display and keyboard shortcuts">
   <button data-close-dialog class="dialog-close" aria-label="Close display settings"></button>
-  <h2>Display &amp; shortcuts <span class="help-hint" tabindex="0" aria-label="Gateway viewing shortcut" data-tip="Double-click a gateway to view its other side. V does the same on a hovered or selected gateway; otherwise V opens assembly precision.">?</span></h2>
+  <h2>Display &amp; shortcuts <span class="help-hint" tabindex="0" aria-label="Gateway and vector shortcuts" data-tip="Double-click a gateway to view its other side. Shift+V opens assembly vector precision. Hold V to dictate to Adjutant.">?</span></h2>
   <div id="overlayOptions"></div>
   <div id="shortcutOptions"></div>
   <button id="resetShortcuts">Reset display and shortcuts</button>
@@ -320,7 +321,7 @@
       <button id="flightSummaryBar" class="flight-summary-bar" type="button" data-tip="Return to flight controls" hidden></button>
       </div>
       <div class="planner-body">
-      <details id="publicRoutes" hidden><summary id="publicRoutesTitle"></summary><ol id="routeEstimates" aria-label="Estimated public gateway routes"></ol></details>
+      <details id="publicRoutes" hidden><summary id="publicRoutesTitle"></summary><ol id="routeEstimates" aria-label="Estimated public gateway routes"></ol><small id="routeScrollHint" hidden>Scroll to browse routes</small></details>
       <div id="selectedHeat" class="drive-heat" role="status" hidden></div>
       <details id="moduleTopology"><summary data-tip="Drag or select modules to stage a transfer. Draft until sealed. Rendezvous keeps hulls separate; Dock merges.">Fleet</summary>
       <div id="physicalModules" class="physical-modules" aria-label="Physical module inventory"></div>
@@ -507,7 +508,8 @@
       </details>
       <details id="advancedTasking">
         <summary data-tip="JSON system patches, individual module missions, or a captain program under captain. Intent grants no new actions: set prepared responses or explicit authority. Draft until staged and sealed.">Tasking</summary>
-        <textarea id="advanced" rows="5" aria-label="Advanced systems, individual module missions and captain standing orders JSON" placeholder='{"moduleMissions":{"a-1:laser-1":{"enabled":false}}}'></textarea>
+        <label for="advanced">Tasking JSON</label>
+        <textarea id="advanced" rows="5" placeholder='{"moduleMissions":{"moduleId":{}}}'></textarea>
         <pre id="inventory"></pre>
       </details>
       </div>
@@ -533,7 +535,7 @@
     </div>
     <div class="mapTools"><button id="fit">Whole system</button><button id="fitSelection">Fit selection</button><button id="focusShip" aria-pressed="false">Follow selected</button><button id="focusRelic" data-tip-avoid="#status,.mapTools,.planner,#commitStrip">Focus relic fix</button><button id="zoomIn">Zoom in</button><button id="zoomOut">Zoom out</button><button id="boxSelect" aria-pressed="false" hidden></button><select id="mapObject" aria-label="Select map object"><option value="">Objects</option></select></div>
     <span id="scale"></span>
-    <nav class="layer-stack" aria-label="Space layers">
+    <nav id="layerStack" class="layer-stack" aria-label="Space layers">
       <div class="layer-stack-heading"><span>Layers</span><button id="allLayers" class="icon-button" aria-pressed="false" aria-label="All layers" data-tip-placement="left" data-tip-anchor=".layer-stack" data-tip-avoid=".layer-stack"></button></div>
       <div id="layerStrips" role="group" aria-label="Switch map layer"></div>
       <select id="layerSelect" aria-label="Active space layer" hidden><option value="0">0 · 1×</option><option value="1">1 · ¼×</option><option value="2">2 · ¹⁄₁₆×</option></select>
@@ -661,7 +663,7 @@
   <span id="draftRecoveryStatus" class="context-note" role="status" hidden></span>
   <button id="keepRecoveredOrders" hidden>Keep recovered orders</button>
   <button id="removeMeetupPrototype" class="icon-button" aria-label="Remove joint/split prototype; keep independent approaches" title="Remove joint/split prototype; keep independent approaches" hidden>×</button>
-  <button id="undoTarget" class="icon-button" aria-label="Undo last target edit" hidden></button>
+  <button id="undoTarget" class="icon-button history-button" aria-label="Undo last target edit" hidden></button>
   <span id="resolutionNote" class="context-note"></span>
   <button id="clearOrders" hidden>Revert all drafts</button>
   <label class="commit-span-label" data-tip="Your maximum requested window. The shorter legal request applies. Interrupts wait at least 60 simulated seconds; only terminal outcomes end earlier.">Turn ≤ <select id="duration" aria-label="Maximum requested turn"></select></label>
@@ -694,7 +696,13 @@
 <script src="play-state-routes.js"></script>
 <script src="play-state-core.js"></script>
 <script src="play-state.js"></script>
+<section id="tutorialCard" aria-label="Ember Watch tutorial" hidden></section>
+<div id="adjutantDock" role="region" aria-label="Adjutant communications" hidden></div>
 <script src="tactical-ui.js"></script>
+<script src="adjutant-voice.js"></script>
+<script src="adjutant-ui.js"></script>
+<script src="tutorial-scenario.js"></script>
+<script src="tutorial-ui.js"></script>
 <script src="system.js"></script>
 </body>
 </html>

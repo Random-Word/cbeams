@@ -125,18 +125,22 @@ function compose(env = process.env, factories = {}, { logDir } = {}) {
   const composed = { ...strategy, maxConcurrentDecisions: config.maxConcurrentDecisions, async close() { try { await strategy.close?.(); } finally { await metrics.close?.(); } } };
   return { configuration: config, captainStrategy: composed, captainTimeoutMs: config.captainTimeoutMs };
 }
-function composePatternCaptains(dir, logDir, { createProvider = require("./officer-sdk.cjs").copilotSDK } = {}) {
+function composePatternCaptains(dir, logDir, { createProvider = require("./officer-sdk.cjs").copilotSDK,
+  environment = require("./system-acp-player.cjs").playerEnvironment, defaultHost = false } = {}) {
   const { createHash } = require("node:crypto");
   const hash = value => createHash("sha256").update(value).digest("hex");
-  const model = "gpt-6-luna", captainTimeoutMs = 120000, providers = new Map(), metrics = metricWriter(logDir);
+  const model = "gpt-6-luna", captainTimeoutMs = 120000, providers = new Map();
+  const metrics = defaultHost && !require("./dev-flags.cjs").devFlags.metrics ? null : metricWriter(logDir);
+  const sessions = defaultHost ? dir : path.join(dir, "captains");
   const scope = `skirmish:${hash(path.resolve(dir))}`;
   const conversation = { id: `pattern-captains:sdk:${model}`, version: "1", persistent: true,
     async run(input, context) {
       const { receiverId } = input;
       if (!providers.has(receiverId)) providers.set(receiverId, createProvider({ model, reasoningEffort: "low",
         agentFile: path.join(__dirname, ".github/agents/cbeams-captain.md"), namespace: "ship",
-        sessionDirectory: path.join(dir, "captains", hash(receiverId)), operationTimeoutMs: captainTimeoutMs,
-        maxToolCalls: 14, environment: require("./system-acp-player.cjs").playerEnvironment }));
+        sessionDirectory: path.join(sessions, hash(receiverId)), operationTimeoutMs: captainTimeoutMs,
+        maxToolCalls: 14, environment }));
+      if (!metrics) return providers.get(receiverId).run(input, context);
       const start = performance.now();
       try {
         const result = await providers.get(receiverId).run(input, context);
@@ -151,7 +155,7 @@ function composePatternCaptains(dir, logDir, { createProvider = require("./offic
     async close() {
       const closed = await Promise.allSettled([...providers.values()].map(provider => provider.close()));
       providers.clear();
-      await metrics.close();
+      await metrics?.close();
       const failure = closed.find(result => result.status === "rejected");
       if (failure) throw failure.reason;
     } };
@@ -163,8 +167,22 @@ function composePatternCaptains(dir, logDir, { createProvider = require("./offic
           { code: "CAPTAIN_CONFIGURATION" });
       return { action: { choice: Object.hasOwn(questions.action.options, "captain") ? "captain" : "continue" } };
     } };
-  const strategy = require("./officer-policy.cjs").officers({ decision, conversation, conversationScope: scope });
-  return { configuration: { mode: "pattern-sdk", captainModel: model, persistent: true },
-    captainStrategy: { ...strategy, maxConcurrentDecisions: 2 }, captainTimeoutMs };
+  const strategy = require("./officer-policy.cjs").officers({ decision, conversation, conversationScope: scope,
+    scopedHost: defaultHost });
+  return { configuration: { mode: defaultHost ? "default-sdk" : "pattern-sdk", captainModel: model, persistent: true },
+    captainStrategy: { ...strategy, maxConcurrentDecisions: defaultHost ? 4 : 2 }, captainTimeoutMs };
 }
-module.exports = { configuration, compose, composePatternCaptains, metricWriter };
+async function composeDefaultCaptains({ env = process.env, logDir }) {
+  if (env.CBEAMS_CAPTAINS === "0") return { configuration: null };
+  if (env.CBEAMS_OFFICERS === "decision1+luna" && env.CBEAMS_DECISION1_ENDPOINT?.trim() && env.CBEAMS_DECISION_AUTH_ROOT?.trim())
+    return compose(env, {}, { logDir });
+  const { installedRuntime } = require("./officer-sdk.cjs");
+  try { await installedRuntime(); }
+  catch { return { configuration: null, reason: "Copilot SDK runtime unavailable" }; }
+  const { playerEnvironment } = require("./system-acp-player.cjs");
+  const environment = options => playerEnvironment({ ...options, env });
+  try { await environment(); }
+  catch { return { configuration: null, reason: "Copilot credentials unavailable" }; }
+  return composePatternCaptains(path.join(logDir, "captains"), logDir, { environment, defaultHost: true });
+}
+module.exports = { configuration, compose, composePatternCaptains, composeDefaultCaptains, metricWriter };

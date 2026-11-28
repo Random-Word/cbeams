@@ -140,12 +140,12 @@ test("durable effective-order draft facet exposes unchanged module phases and re
   assert.ok(f.requests.every(method => method === "GET"));
 });
 async function compactController(t, { side = "a", matchId = require("node:crypto").randomUUID(), allowSubmissions = false, respond,
-  observationOverrides = {}, settings = {}, opening = false } = {}) {
+  observationOverrides = {}, playerOverrides = {}, settings = {}, opening = false } = {}) {
   const root = path.resolve(".test-work");
   await fs.mkdir(root, { recursive: true });
   const dir = await fs.mkdtemp(path.join(root, "published-views-")), controller = path.join(dir, "controller");
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
-  const player = { url: "http://127.0.0.1:1", matchId, side, token: "test-only" };
+  const player = { url: "http://127.0.0.1:1", matchId, side, token: "test-only", ...playerOverrides };
   const credential = path.join(dir, "own.json");
   await atomicJSON(credential, player);
   await initialize({ dir: controller, playerFile: credential, model: "test", ...settings });
@@ -2544,6 +2544,46 @@ test("restart revalidates the private credential origin before any request", asy
   const result = await playerRuntime(f.controller, { request() { assert.fail("Never send credentials to another origin."); } }).step();
   assert.equal(result.phase, "blocked");
   assert.equal(result.lastError.code, "PLAYER_CONFIGURATION");
+});
+test("the pinned HTTPS origin retains its mount for SYSTEM and pattern requests and fails closed on restart", async t => {
+  const url = "https://cbeams.example/cbeams", patternReadCapability = "p".repeat(32);
+  const patternURL = `${url}/api/patterns?limit=2`, seen = [];
+  const f = await compactController(t, {
+    settings: { allowRemoteOrigin: "https://CBEAMS.example:443/" },
+    playerOverrides: { url, patternReadCapability }, observationOverrides: { patternSorties: true },
+    respond(url, options) {
+      seen.push([url, options.headers.Authorization, options.redirect]);
+      if (url === patternURL) return Response.json({ rows: [], count: 0, next: null });
+    },
+  });
+  assert.equal((await status(f.controller)).allowRemoteOrigin, "https://cbeams.example");
+  let patterns;
+  await f.step(async ({ tools }) => { patterns = await tools.list_patterns.call({ limit: 2 }); return {}; });
+  assert.equal(patterns.count, 0);
+  assert.deepEqual(seen, [
+    [`${url}/api/system/matches/${f.player.matchId}`, `Bearer ${f.player.token}`, "error"],
+    [patternURL, `Bearer ${patternReadCapability}`, "error"],
+  ]);
+  await atomicJSON(path.join(f.controller, "player.json"), { ...f.player, url: "https://evil.example/cbeams" });
+  const result = await f.step(() => assert.fail("Never invoke the provider for a changed origin."));
+  assert.equal(result.phase, "blocked");
+  assert.equal(result.lastError.code, "PLAYER_CONFIGURATION");
+  assert.equal(seen.length, 2, "Neither private credential was sent after tampering.");
+});
+test("initialization rejects invalid HTTPS origin pins", async t => {
+  for (const allowRemoteOrigin of ["http://cbeams.example", "https://cbeams.example/cbeams", "https://cbeams.example/..",
+    "https://user@cbeams.example", "https://cbeams.example/?", "https://cbeams.example/#"]) {
+    const url = `${new URL(allowRemoteOrigin).origin}/cbeams`;
+    await assert.rejects(compactController(t, { settings: { allowRemoteOrigin }, playerOverrides: { url } }),
+      { code: "PLAYER_CONFIGURATION" });
+  }
+});
+test("a pinned origin does not permit unsafe mount paths", async t => {
+  const allowRemoteOrigin = "https://cbeams.example";
+  for (const suffix of ["/cbeams/../admin", "/cbeams//admin", "/cbeams%2Fadmin", "/cbeams\n/admin", "/cbeams?debug"]) {
+    await assert.rejects(compactController(t, { settings: { allowRemoteOrigin },
+      playerOverrides: { url: allowRemoteOrigin + suffix } }), { code: "PLAYER_CONFIGURATION" });
+  }
 });
 test("schema-heavy native ACP tasks have no separate admission or host-driven compaction", async t => {
   const dir = await fs.mkdtemp(path.join(process.cwd(), ".acp-startup-test-"));

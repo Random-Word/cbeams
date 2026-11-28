@@ -73,13 +73,13 @@ function createPlanningCompiler({ logDir, strategy, timeoutMs = 150000, write = 
     fallback: "Installed flight, systems and reflexes remain unchanged; pending or failed prose cannot seal.",
     recovery });
   const execution = {
-    async request({ matchId, observation, shipId, program }) {
+    async request({ matchId, observation, shipId, program, matchStrategy = strategy }) {
       if (closed) throw fail("CAPTAIN_COMPILE_CLOSED", "Planning compiler is closing.");
       if (!/^[a-zA-Z0-9_-]{1,128}$/.test(matchId) ||
           observation.phase !== "planning" || observation.submitted || observation.resolving)
         throw fail("CAPTAIN_COMPILE_BOUNDARY", "Compilation requires the current unsealed planning boundary.");
       C.validateProgram(program);
-      if (!strategy?.capabilities?.conversation)
+      if (!matchStrategy?.capabilities?.conversation)
         return { shipId, status: "failed", error: { code: "CAPTAIN_COMPILE_UNAVAILABLE" }, recovery,
           fallback: "No captain provider is configured. Keep installed orders or choose a deterministic preset." };
       const packet = receiverPacket(observation, shipId, program);
@@ -124,7 +124,7 @@ function createPlanningCompiler({ logDir, strategy, timeoutMs = 150000, write = 
           await runBoundedJob(job, { prior: prior?.invocation, timeoutMs,
             timeout: () => fail("CAPTAIN_COMPILE_TIMEOUT", "Planning compilation exceeded its deadline."),
             cancelled: () => fail("CAPTAIN_COMPILE_CANCELLED", "Planning compilation was superseded or stopped.") },
-          signal => strategy.decide(packet, { signal, timeoutMs,
+          signal => matchStrategy.decide(packet, { signal, timeoutMs, matchId, side: observation.side,
             recordRouting: value => Object.assign(routing, value),
             recordCaptainTiming() {},
             tools: compilerTools(packet),

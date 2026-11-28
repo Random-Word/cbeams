@@ -991,8 +991,8 @@ test("double-click and H look through public gateways without selection or comma
   const bindings = await page.locator("#shortcutOptions [data-key]").evaluateAll(es => Object.fromEntries(es.map(e => [e.dataset.key, e.value.toLowerCase()])));
   assert.equal(new Set([...Object.values(bindings), "v"]).size, Object.keys(bindings).length + 1);
   assert.equal(bindings.viewGateway, "h"); assert.equal(bindings.regroup, "g"); assert.equal(bindings.dock, "d");
-  await page.keyboard.press("v");
-  assert.equal(await page.locator("#vectorDialog").isVisible(), true, "V retains vector precision even over a gateway");
+  await page.keyboard.press("Shift+V");
+  assert.equal(await page.locator("#vectorDialog").isVisible(), true, "Shift+V opens vector precision even over a gateway");
   assert.equal(await page.evaluate(() => window.__systemUI.state.layer), gateway.from);
   await page.keyboard.press("Escape");
   await page.click("#setupOptions > summary"); await page.click('[data-open-dialog="displayDialog"]');

@@ -12,6 +12,8 @@ const Clock = require("./planning-clock.cjs");
 const PatternBind = require("./pattern-bind.js");
 const PatternInstances = require("./pattern-instance.js");
 const StrikePlans = require("./pattern-strike.js");
+const Tutorial = require("./tutorial-scenario.js");
+const DrillDirector = require("./tutorial-director.cjs");
 const { syncDirectory, syncFile } = require("./durable-store.cjs");
 const detachEqual = require("node:util").isDeepStrictEqual;
 function withoutInstall(command) {
@@ -446,9 +448,11 @@ function createSystemService({ logDir, captureBuild, atomicJSON, model, captainS
     return { coreReflexes: strategy.coreReflexes === true, watchAbsentLocal: strategy !== builtin &&
       !!require("./officer-policy.cjs").watchAbsentCapabilities(strategy.decide) };
   }
+  const matchCaptainStrategy = e => e.saved.captainStrategy?.builtin === true ?
+    e.game.Captains.algorithms : captainStrategy || e.game.Captains.algorithms;
   function sealedCaptainStrategy(e) {
     if (!e.game.Captains) return null;
-    const strategy = captainStrategy || e.game.Captains.algorithms;
+    const strategy = matchCaptainStrategy(e);
     const expected = e.saved.captainStrategy;
     if (expected && (expected.id !== strategy.id || expected.version !== strategy.version ||
         expected.builtin !== undefined && expected.builtin !== (strategy === e.game.Captains.algorithms)))
@@ -470,7 +474,7 @@ function createSystemService({ logDir, captureBuild, atomicJSON, model, captainS
         await save(saved, "officer-budget-requirement", e); e.saved = saved;
       } });
     const journal = strategy === e.game.Captains.algorithms ? null : await store.captainJournal(e.saved);
-    return { ...policy, timeoutMs: captainTimeoutMs,
+    return { ...policy, timeoutMs: captainTimeoutMs, matchId: e.saved.id,
       ...(e.officerExecution ? { onExecutionWindow: e.officerExecution.onExecutionWindow,
         workBudgetFor: e.officerExecution.workBudgetFor } : {}),
       entries: [...(e.saved.captainDecisions || []), ...(journal?.records || [])],
@@ -580,8 +584,11 @@ function createSystemService({ logDir, captureBuild, atomicJSON, model, captainS
     if (loading.has(id)) return loading.get(id);
     const promise = (async () => {
       const { saved, state: boundary } = await store.read(id);
-      if (saved.kind !== "system-match" || boundary.buildId !== saved.buildId)
+      if (saved.kind !== "system-match" || boundary.buildId !== saved.buildId ||
+          saved.preset === Tutorial.PRESET_ID && saved.tutorialPolicyVersion !== DrillDirector.VERSION) {
+        await store.release(id);
         throw Object.assign(fail("Unsupported or mixed boundary save.", 409), { code: "SAVE_SCHEMA" });
+      }
       const world = boundary.world;
       const pending = { a: null, b: null };
       for (const side of ["a", "b"]) {
@@ -616,6 +623,8 @@ function createSystemService({ logDir, captureBuild, atomicJSON, model, captainS
     let cached = owner.observations[side];
     if (cached?.world === e.world && cached.hash === e.saved.stateHash) return cached;
     const observation = e.game.observe(e.world, side);
+    if (e.saved.preset === Tutorial.PRESET_ID && side === "a" && observation.phase === "deployment" && !e.world.plans.a)
+      observation.plan = Tutorial.SUGGESTED_FLEET(observation);
     if (observation.phase === "planning") {
       const hypotheses = e.saved.history.findLast(h => h.side === side && h.phase === "orders" &&
         h.turn < e.world.turn && h.command.hypotheses !== undefined)?.command.hypotheses;
@@ -623,7 +632,7 @@ function createSystemService({ logDir, captureBuild, atomicJSON, model, captainS
     }
     if (typeof e.game.Captains?.routingStatus === "function")
       for (const ship of observation.own || [])
-        ship.officerRouting = e.game.Captains.routingStatus(ship, captainStrategy?.capabilities || { choice: false, conversation: false });
+        ship.officerRouting = e.game.Captains.routingStatus(ship, matchCaptainStrategy(e).capabilities || { choice: false, conversation: false });
     if (observation.rollout) {
       const last = e.saved.history.findLast(h => h.side === side && h.phase === "orders" && h.turn === e.world.turn - 1);
       observation.rollout.requestedDuration ??= (last?.command.duration ?? observation.rollout.defaultDuration) *
@@ -662,6 +671,7 @@ function createSystemService({ logDir, captureBuild, atomicJSON, model, captainS
     const withClock = value => clock ? Observation.extend(value, "planningClock", clock) : value;
     if (previous && key.every((part, i) => part === previous.key[i])) return withClock(previous.value);
     const value = { matchId: e.saved.id, buildId: e.saved.buildId, ...(full ? projected.full : projected.compact),
+      preset: e.saved.preset || null,
       boundaryRevision: unsaved ? durability.acceptedRevision : e.saved.boundary?.latest.revision ?? null,
       saved: !!e.saved.boundary && !unsaved,
       operatorPaused: !!e.saved.operatorPause || !!e.restoreFailure,
@@ -1385,11 +1395,16 @@ function createSystemService({ logDir, captureBuild, atomicJSON, model, captainS
     if (e.pending.a && e.pending.b) {
       e.saved.resolutionPending = true;
       if (e.game.Captains)
-        e.saved.captainWindow = captainWindowPolicy(captainStrategy || e.game.Captains.algorithms, e.game.Captains.algorithms);
+        e.saved.captainWindow = captainWindowPolicy(matchCaptainStrategy(e), e.game.Captains.algorithms);
     }
   }
   async function automatic(e) {
     if (e.world.phase === "complete") return;
+    if (e.saved.preset === Tutorial.PRESET_ID) {
+      if (e.world.phase === "deployment" ? !e.world.plans.b : !e.pending.b)
+        await DrillDirector.submit(e.game.observe(e.world, "b"), action => act(e, "b", action));
+      return;
+    }
     for (const side of ["a", "b"]) if (e.saved.controllers[side] === "heuristic" &&
       (e.world.phase === "deployment" ? !e.world.plans[side] : !e.pending[side])) {
       const action = e.policy.decide(e.game.observe(e.world, side), command =>
@@ -1528,6 +1543,18 @@ function createSystemService({ logDir, captureBuild, atomicJSON, model, captainS
       if (!options || typeof options !== "object" || Array.isArray(options)) throw fail("Expected match options.");
       if (options.resumeMigration !== undefined || options.resumeFrom !== undefined)
         throw fail("Archive migration is retired; restart this host with the same log directory to resume its save.", 409);
+      const preset = options.preset;
+      if (preset !== undefined) {
+        if (preset !== Tutorial.PRESET_ID) throw fail("Unknown system-match preset.");
+        const pinned = { ...Tutorial.SCENARIO_CONFIG, aiOpponent: false };
+        for (const [key, value] of Object.entries(options)) {
+          if (key === "preset") continue;
+          if (!Object.hasOwn(pinned, key)) throw fail("Ember Watch accepts only its pinned match settings.");
+          if (value !== pinned[key]) throw fail(`Ember Watch does not accept a conflicting ${key} override.`);
+        }
+        const { aiOpponent, ...config } = pinned;
+        options = { ...config, controllers: { a: "external", b: "heuristic" } };
+      }
       const skirmish = require("./skirmish-scenario.js");
       if (Object.keys(options).some(k => !["seed", "relicSeed", "controllers", "budget", "relicCount", "victoryTarget", "arrivalScenario", "executionWindow", "timeLimit", "decisionCadence", "objectiveVisibility", "signalPropagation", "resumeStateHash", "scenario", "defenderSide", "rulesVersion", "planningClock", "patternSorties", "patternTest", ...skirmish.PARAMETERS].includes(k))) throw fail("Unknown system-match option.");
       let test, testLibrary;
@@ -1598,13 +1625,14 @@ function createSystemService({ logDir, captureBuild, atomicJSON, model, captainS
       for (const side of ["a", "b"]) { const token = crypto.randomBytes(32).toString("hex"); players[side] = { side, token }; auth[side] = tokenHash(token); }
       const saved = { schemaVersion: SCHEMA, kind: "system-match", id, buildId: build.id, seed, relicSeed, objectiveOptions,
         controllers, auth, history: [], createdAt: new Date().toISOString(),
+        ...(preset ? { preset, tutorialPolicyVersion: DrillDirector.VERSION } : {}),
         ...(options.patternSorties ? { patternSorties: true } : {}),
         ...(test ? { patternTest: test } : {}),
         ...(planningClock ? { planningClock } : {}),
         ...(backgroundResolution ? { resolutionPolicy: "background-v1" } : {}) };
       if (game.Captains) {
         saved.captainDecisions = [];
-        const strategy = captainStrategy || game.Captains.algorithms;
+        const strategy = !preset && captainStrategy || game.Captains.algorithms;
         saved.captainStrategy = { id: strategy.id, version: strategy.version, builtin: strategy === game.Captains.algorithms,
           defaultCaptains: !!strategy.capabilities?.conversation };
       }
@@ -1617,7 +1645,7 @@ function createSystemService({ logDir, captureBuild, atomicJSON, model, captainS
       entries.set(id, entry);
       await startResolution(entry);
       clockSync(entry);
-      return { matchId: id, buildId: build.id, players: test ? { [test.side]: players[test.side] } : players, logPath: filename(id),
+      return { matchId: id, buildId: build.id, players: preset ? { a: players.a } : test ? { [test.side]: players[test.side] } : players, logPath: filename(id),
         ...(saved.continuation ? { continuation: saved.continuation } : {}) };
       } finally { creating--; }
     },
@@ -1630,7 +1658,9 @@ function createSystemService({ logDir, captureBuild, atomicJSON, model, captainS
         if (body.turn !== observation.turn || typeof body.shipId !== "string" ||
             Object.keys(body).some(k => !["turn", "shipId", "program"].includes(k)))
           throw Object.assign(fail("Compilation requires the current turn, own shipId and exact program."), { code: "CAPTAIN_COMPILE_REQUEST" });
-        return planningCompiler.request({ matchId: id, observation, shipId: body.shipId, program: body.program });
+        const entry = entries.get(id);
+        return planningCompiler.request({ matchId: id, observation, shipId: body.shipId, program: body.program,
+          ...(entry?.game.Captains ? { matchStrategy: matchCaptainStrategy(entry) } : {}) });
       }
       if (nonblockingLoad && !entries.has(id)) {
         let timer;
@@ -1765,7 +1795,7 @@ function createSystemService({ logDir, captureBuild, atomicJSON, model, captainS
                 recovery: 'Use {"phase":"orders","turn":<current turn>,"command":{...}}; for deployment use {"phase":"deployment","plan":{...}}.' }],
             });
             if (body.turn !== e.world.turn) throw fail("Stale turn.", 409);
-            require("./captain-planning.cjs").assertReady(body.command, captainStrategy?.capabilities);
+            require("./captain-planning.cjs").assertReady(body.command, e.game.Captains && matchCaptainStrategy(e).capabilities);
             const command = resolvePatternOrders(e, side, body.command);
             const result = await validatePlanning(e, side, command, signal);
             return body.command?.patternStrike ? reviewScheduledStrikeSensor(result, command) : result;
@@ -1824,7 +1854,7 @@ function createSystemService({ logDir, captureBuild, atomicJSON, model, captainS
             return state(e, side);
           }
           if (decision.phase === "orders" && e.world.phase === "planning") {
-            require("./captain-planning.cjs").assertReady(decision.command, captainStrategy?.capabilities);
+            require("./captain-planning.cjs").assertReady(decision.command, e.game.Captains && matchCaptainStrategy(e).capabilities);
           }
           await act(e, side, decision, patternLibrary); await automatic(e); await persist(e, e, { unchangedWorld: pendingOnly }); e.transitionFailure = null;
           await closeOfficers(e, true);

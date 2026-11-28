@@ -12,7 +12,7 @@ async function main({ dir, logDir, port, requireCaptainOrders = false, patternWo
     const patterns = runtime.patterns || (patternWorkshop ? await require("./skirmish-patterns.cjs").hostProfiles(dir) : undefined);
     server = (runtime.createGameServer || require("./game-server.cjs").createGameServer)({
       ...(composition.captainStrategy ? { captainStrategy: composition.captainStrategy,
-        captainTimeoutMs: composition.captainTimeoutMs } : {}),
+        captainTimeoutMs: composition.captainTimeoutMs, ownsCaptainStrategy: false } : {}),
       logDir, ...(patterns ? { patterns } : {}),
       aiOpponent: { enabled: false }, backgroundResolution: true, liveReplay: { combatSummary: true },
       truthLedger: process.env.CBEAMS_TRUTH_LEDGER !== "0" && {
