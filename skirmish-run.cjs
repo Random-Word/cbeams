@@ -526,6 +526,7 @@ async function main(argv) {
       "--play-minutes", "--debrief-minutes", "--log-dir", "--port",
       ...(action === "run" ? [...effortFlags, "--relic-seed"] : [])].includes(key) || !argv.length)
       throw fail(usage);
+    if (key === "--relic-seed" && !/^\d+$/.test(argv[0])) throw fail("Use an unsigned 32-bit relic seed.");
     options[key.slice(2)] = argv.shift();
   }
   const dir = options.dir || ".test-work/skirmish-baseline";

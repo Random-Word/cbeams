@@ -162,8 +162,8 @@ function encounterCue(tools, observation, snapshotId, pendingDraft) {
     const ship = hulls.find(s => (s.layer ?? 0) === (track.layer ?? 0));
     if (!ship || observation.contacts.some(c => c !== track && c.id === track.id && (c.ownerId ?? c.receiverId) === ownerId)) continue;
     const encounter = { exampleIds: { contactId: track.id, ownerId, shipIds: [ship.id] }, ...(draft && { draftId: draft.id }),
-      use: "Optional: preview_encounter compares flights to timed slots relative to a constant-velocity track. " +
-        "preview_draft forecasts your draft. Neither stages orders. stage_encounter stages only the chosen flights; validate and seal separately." };
+      use: "Optional: preview_encounter compares timed group arrivals, drive peaks and final coasts relative to a constant-velocity track. " +
+        "preview_draft forecasts your draft. Neither stages orders. stage_encounter stages flights only; validate and seal separately." };
     if (utf8({ encounter }) <= 512) return encounter;
   }
 }
