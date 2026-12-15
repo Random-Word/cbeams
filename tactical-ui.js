@@ -45,6 +45,8 @@
     const minimum = kind === "moon" ? 8 : 9, growth = kind === "moon" ? 1 : 3;
     return minimum + Math.min(growth, Math.sqrt(Math.max(0, projectedRadius)) * .35);
   }
+  const bodyInks = { planet: "#8ec9eb", moon: "#b2c8d6", star: "#ffbd38" };
+  function bodyColor(body) { return bodyInks[mapGlyphKind(body)]; }
   function relicMarkerKind(relic, bodyId) {
     if (!relic || relic.securedSites?.[bodyId]) return null;
     if ([relic.location, relic.fix, ...(relic.anchored?.fixes || [])].some(f =>
@@ -83,13 +85,23 @@
   function mapGlyph(ctx, object, q, radius = mapGlyphRadius(object), options = {}) {
     const kind = mapGlyphKind(object), gateway = kind.startsWith("gateway-");
     ctx.save(); ctx.setLineDash([]); ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.shadowBlur = 0;
-    ctx.strokeStyle = options.color || (kind.startsWith("relic-") ? "#baabed" : "#ffbd38");
-    if (kind === "star") {
+    const world = kind === "planet" || kind === "moon";
+    ctx.strokeStyle = options.color || (kind.startsWith("relic-") ? "#baabed" : bodyInks[kind] || "#ffbd38");
+    if (world) {
+      // Keep the hit glyph compact, but show the surface to scale at orbital zoom.
+      radius = Math.max(radius, options.surfaceRadius || 0);
+      const light = ctx.createLinearGradient(q.x - radius, q.y - radius * .4, q.x + radius, q.y + radius * .4);
+      light.addColorStop(0, kind === "moon" ? "#7995a8" : "#4485aa");
+      light.addColorStop(.52, kind === "moon" ? "#263e4e" : "#153b54");
+      light.addColorStop(1, "#081724");
+      ctx.fillStyle = light;
+      ctx.beginPath(); ctx.arc(q.x, q.y, radius, 0, Math.PI * 2); ctx.fill();
+    } else if (kind === "star") {
       ctx.fillStyle = ctx.strokeStyle; ctx.beginPath(); ctx.arc(q.x, q.y, radius * .46, 0, Math.PI * 2); ctx.fill();
     }
     traceMapGlyph(ctx, kind, q, radius);
     const width = options.width ?? (gateway ? 1 : canvasStyle.secondary);
-    if (options.glow === false) { ctx.lineWidth = width; ctx.stroke(); }
+    if (world || options.glow === false) { ctx.lineWidth = width; ctx.stroke(); }
     else glowStroke(ctx, width);
     ctx.restore();
     return kind;
@@ -359,6 +371,17 @@
   }
   function orbitArrowCount(radius) { return radius < 120 ? 0 : Math.max(0, Math.min(8, Math.floor(2 * Math.PI * radius / 90))); }
   function orbitArrowSize(radius) { return orbitArrowCount(radius) ? 4 : 0; }
+  function draftOrbit(ctx, x, y, radius, direction = 1) {
+    ctx.save();
+    ctx.strokeStyle = "#00e5ff"; ctx.lineWidth = canvasStyle.secondary;
+    ctx.setLineDash([6, 4]); ctx.beginPath(); ctx.arc(x, y, radius, 0, Math.PI * 2); ctx.stroke();
+    ctx.setLineDash([]); ctx.beginPath();
+    for (const side of [-1, 1]) {
+      const dx = direction * side * 4, edge = y + side * radius;
+      ctx.moveTo(x - dx, edge - 3); ctx.lineTo(x + dx, edge); ctx.lineTo(x - dx, edge + 3);
+    }
+    ctx.stroke(); ctx.restore();
+  }
   const PURCHASE_LIMIT = 8;
   const purchaseLimitMessage = kind => `Purchase limit: ${PURCHASE_LIMIT} ${glyphs[kind][0].toLowerCase()} modules per ship.`;
   const purchaseLimitNote = `${PURCHASE_LIMIT}/ship buy cap · transfer/merge for more`;
@@ -2910,6 +2933,6 @@
     ctx.globalAlpha = .35; ctx.setLineDash([2, 5]);
     ctx.beginPath(); ctx.moveTo(limb.x, limb.y); ctx.lineTo(estimate.x, estimate.y); ctx.stroke(); ctx.restore();
   }
-  return { frameRect, mapLabelLeader, assemblyHistory, assemblyEditLabel, assemblyHistoryNotice, countIssueAction, countCommitFocus, kitCountRange, kitCountBound, kitPurchaseNote, describeKitCount,
+  return { frameRect, bodyColor, draftOrbit, mapLabelLeader, assemblyHistory, assemblyEditLabel, assemblyHistoryNotice, countIssueAction, countCommitFocus, kitCountRange, kitCountBound, kitPurchaseNote, describeKitCount,
     glyphs, icon, moduleStrip, moduleBubble, modulePaletteItem, moduleTransfer, moduleKinds, points, budgetReadout, kitDeltaTip, kitStats, kitReadout, kitStepper, kitCountEdit, showKitCountEdit, PURCHASE_LIMIT, purchaseLimitMessage, cancelledCountEdit, undoShortcut, ratedAcceleration, railReserve, escape, fleetEdit, fleetEditor, deploymentPlan, deployFeedback, arrivalCandidates, crossesSurface, moduleGesture, wheelFactor, zoomAt, instrumentButton, instrumentSelect, enhanceSelects, orbitArrowSize, orbitArrowCount, installHelp, mapInsets, hudObstacles, safeViewportRect, edgeThreats, pathState, contextMenu, placeOverlay, segmentIntersectsRect, compareMapLabels, mapLabelOccurrenceKey, placeMapLabel, timeScrubber, timeProjection, shipGlyph, surfaceLossMark, impactConsentControl, arrivalGeometry, canvasStyle, fontsReady, glowStroke, mapGlyphKind, mapGlyphRadius, relicMarkerKind, traceMapGlyph, mapGlyph, mapText, selectionBrackets, selectionHullRect, calloutTether, burnPie, dockCallout, controlAvailability, guardAvailability, orderAcknowledgements, idleContinuations, fireControlReadout, drawFireControlRelation, SIGNATURE_SENSOR, plannedBandAmplitudes, deceptionRings, bandStrip, bandStripHTML, strikeEditor, strikeGeometry };
 });

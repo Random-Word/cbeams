@@ -61,7 +61,7 @@ test("layer-local map, faded choices and selected route context", { skip: !chrom
         window.__systemUI.draw(); ctx.stroke = stroke;
         return strokes.filter(s => s.alpha < .75);
       });
-      const fadedOrbits = alpha.filter(s => s.color === "#ffbd38" && s.dash.join() === "5,6");
+      const fadedOrbits = alpha.filter(s => s.dash.join() === "5,6");
       assert.ok(fadedOrbits.length); assert.ok(fadedOrbits.every(s => s.glow === 0));
       assert.ok(fadedOrbits.some(s => s.alpha >= .35 && s.alpha <= .45),
         "faded orbital references do not compound transparent stroke colours with the layer alpha");

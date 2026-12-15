@@ -738,6 +738,20 @@
         labels.push({ ...p, labelKey: contact.id, text, fit: true, evidence: true, crossFix, markRadius,
           priority: contact.kind === "bearing" ? 0 : 1, color: contact.stale ? "#b8849c" : "#ff83b0" });
       }
+      if (layer === 0) for (const object of frame.bodies) {
+        const p = point(object), projected = object.radius * camera.scale;
+        const radius = ui.mapGlyphRadius(object, projected);
+        const surfaceRadius = ui.mapGlyphKind(object) === "star" ? radius : Math.max(radius, projected || 0);
+        ui.mapGlyph(ctx, object, p, radius, { surfaceRadius });
+        const starting = publicSites(frame).some(site => site.bodyId === object.id);
+        if (starting) ui.mapGlyph(ctx, { kind: "relic-fix" }, p, Math.max(12, radius + 4));
+        const evidence = perspective !== "truth" && ui.relicMarkerKind(frame.relic, object.id);
+        if (evidence) ui.mapGlyph(ctx, { kind: evidence }, p, Math.max(12, radius + 4));
+        if (starting || selected === object.id || !object.id.includes("moon") || projected > 2) {
+          ctx.fillStyle = "#91afbc";
+          caption(`${object.name || object.id}${starting ? " / PUBLIC START t0" : ""}`, p.x + surfaceRadius + 6, p.y - 6);
+        }
+      }
       if (index.effectsVersion === 1) {
         for (const effect of effectsAt(index, perspective, time)) {
           if ((effect.layer ?? 0) !== layer || !Number.isFinite(effect.x) || !Number.isFinite(effect.y)) continue;
@@ -760,19 +774,8 @@
         if (!Number.isFinite(gate.x) || !Number.isFinite(gate.y)) continue;
         ui.mapGlyph(ctx, gate, point(gate));
       }
-      for (const object of visibleObjects()) {
-        if (object.body) {
-          const p = point(object), radius = ui.mapGlyphRadius(object, object.radius * camera.scale);
-          ui.mapGlyph(ctx, object, p, radius);
-          const starting = publicSites(frame).some(site => site.bodyId === object.id);
-          if (starting) ui.mapGlyph(ctx, { kind: "relic-fix" }, p, Math.max(12, radius + 4));
-          const evidence = perspective !== "truth" && ui.relicMarkerKind(frame.relic, object.id);
-          if (evidence) ui.mapGlyph(ctx, { kind: evidence }, p, Math.max(12, radius + 4));
-          if (starting || selected === object.id || !object.id.includes("moon") || object.radius * camera.scale > 2) {
-            ctx.fillStyle = "#72949d"; caption(`${object.name || object.id}${starting ? " / PUBLIC START t0" : ""}`, p.x + 8, p.y - 6);
-          }
-          continue;
-        }
+      for (const object of frame.ships) {
+        if ((object.layer ?? 0) !== layer) continue;
         const active = isActor(object), enemy = perspective === "truth" ? object.side === "b" : object.side && object.side !== perspective;
         const color = active ? enemy ? "#ff367d" : "#348aff" : "#6198ae";
         const trail = (past.get(`${perspective}:${object.id}`) || []).filter(p => p.time <= frame.time && p.layer === layer);

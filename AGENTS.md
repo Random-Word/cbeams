@@ -243,7 +243,7 @@ The interface is an in-universe holographic tactical instrument in a CIC, not a
 web dashboard decorated as science fiction. The visual reference is early
 science-fiction vector/holographic CG, including the original Ghost in the Shell
 film: dark negative space, fine luminous geometry, a bright holographic palette
-(saturated cyan, allied electric blue, enemy red/magenta, amber bodies/gateways,
+(saturated cyan, allied electric blue, enemy red/magenta, muted blue planets and moons, amber stars/gateways,
 violet intelligence, green confirmation), subtle glow and ghosted
 trajectories. Keep the playable geometry honestly 2D. Do not add fake altitude,
 parallax, decorative cockpit frames, scanlines, glitch effects or excessive bloom.

@@ -429,7 +429,8 @@ test("replay map plays, seeks exact cargo/topology epochs, switches perspective 
       document.querySelector("#layer").dispatchEvent(new Event("change"));
       return window.__replayGlyphs;
     });
-    assert.deepEqual([...new Set(glyphs)], ["gateway-up", "star", "planet", "moon"]);
+    assert.deepEqual(new Set(glyphs), new Set(["gateway-up", "star", "planet", "moon"]));
+    assert.ok(glyphs.indexOf("gateway-up") > glyphs.indexOf("planet"), "opaque bodies must not cover gateways");
     await page.selectOption("#layer", "2");
     assert.ok(await page.evaluate(() => window.__replayGlyphs.includes("gateway-down")));
     if (process.env.GAME_UI_SHOTS) {
