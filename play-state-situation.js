@@ -2176,7 +2176,7 @@ function boundaryReviewFacts(view) {
       const invalidFor = (target, flight) => target?.status === "invalidated" && target.bodyId === flight.bodyId;
       const hullCapture = legs.filter(l => l?.mode === "capture" && slotsAvailable(l));
       const loaded = slots.hardware?.some(m => m.hp > 0 && slots.occupied.has(m.id));
-      const departing = loaded && alive && (plannedDeparture(ship, legs) ||
+      const departing = loaded && alive && (ship.layer ?? 0) === 0 && (plannedDeparture(ship, legs) ||
         deps.Commands.ballisticDeparture(ship, view.time, view));
       if (departing) departureRoutes.push(ship.id);
       const route = hullCapture.some(f => !invalidFor(ship.captureTarget, f));
@@ -2466,35 +2466,39 @@ function terminalDecisionInput(view, draft) {
     return {};
   }
 function plannedDeparture(ship, legs) {
-    if ((ship.layer ?? 0) !== 0) return false;
-    if (legs.some(leg => leg.mode === "escape")) return true;
-    if (!(ship.x * ship.vx + ship.y * ship.vy >= 0)) return false;
+    const escape = legs.findIndex(leg => leg.mode === "escape");
+    if (escape >= 0) return escape === 0 ? "escaping" : "queued";
+    if ((ship.layer ?? 0) !== 0 || !(ship.x * ship.vx + ship.y * ship.vy >= 0)) return null;
     // A tangential heading can have a tiny positive dot product from trig roundoff.
     const radialTolerance = Number.EPSILON * Math.hypot(ship.x, ship.y);
     const outward = leg => leg.mode === "burn" && leg.power > 0 && ctx.finite(leg.heading) &&
       ctx.finite(leg.duration) && leg.duration > 0 &&
       ship.x * Math.cos(leg.heading) + ship.y * Math.sin(leg.heading) > radialTolerance;
     const first = legs.findIndex(outward);
-    if (first === -1) return false;
+    if (first === -1) return null;
     // A subsequent incompatible order can cancel an outward burn. Examine the
     // authored suffix even if it is not itself reachable.
     const authored = ship.flight.mode === "sequence" ? ship.flight.legs : legs;
     const start = ship.flight.mode === "sequence" ? ship.flightProgress?.index ?? 0 : 0;
-    return authored.slice(start + first + 1).every(leg => leg.mode === "coast" || outward(leg));
+    if (!authored.slice(start + first + 1).every(leg => leg.mode === "coast" || outward(leg))) return null;
+    return first === 0 ? "outward-burn" : "queued-outward-burn";
   }
-function carrierRace(view, live) {
+function carrierRace(view, live, departureRoutes) {
     const layers = view.source.layers || view.source.public?.layers || [];
     const outerRadiusKm = layers.find(l => l.layer === 0)?.outerRadius ?? view.rules.outerRadius ?? 4000000;
     return live.filter(s => (s.layer ?? 0) === 0 &&
-      (s.carryingRelic || s.cargoCount > 0 || s.cargoCount == null && ctx.captureSlots(view, s).loaded > 0) &&
+      (s.carryingRelic || s.cargoCount > 0 || ctx.captureSlots(view, s).loaded > 0) &&
       [s.x, s.y].every(ctx.finite)).map(s => {
       const radius = Math.hypot(s.x, s.y), remaining = Math.max(0, outerRadiusKm - radius);
       const outward = [s.vx, s.vy].every(ctx.finite) && radius > 0 ? (s.x * s.vx + s.y * s.vy) / radius : null;
-      const legs = deps.Commands.remainingExecutableLegs(s, view.time), escape = legs.findIndex(leg => leg.mode === "escape");
+      const legs = deps.Commands.remainingExecutableLegs(s, view.time);
+      const departureStatus = plannedDeparture(s, legs) ?? (departureRoutes.includes(s.id) ? "coast-crossing-forecast" :
+        outward > 0 && ["burn", "coast"].includes(legs[0]?.mode ?? ctx.active(s).mode) ?
+          "outbound-crossing-unverified" : "no-qualifying-departure");
       return { shipId: s.id, radiusKm: r1(radius), outerRadiusKm, remainingToBoundaryKm: r1(remaining),
         outwardSpeedKmS: r1(outward), conditionalCrossingSeconds: remaining === 0 ? 0 : outward > 0 ? r1(remaining / outward) : null,
-        escapeLegActive: escape === 0, ...(escape > 0 ? { escapeLegQueued: true } : {}),
-        note: "Conditional at current outward radial speed; ignores steering, gravity and threats." };
+        departureStatus, escapeLegActive: departureStatus === "escaping", ...(departureStatus === "queued" ? { escapeLegQueued: true } : {}),
+        note: "Conditional at current outward radial speed, not a route forecast; ignores steering, gravity and threats." };
     }).sort((a, b) => (a.conditionalCrossingSeconds ?? Infinity) - (b.conditionalCrossingSeconds ?? Infinity) ||
       a.remainingToBoundaryKm - b.remainingToBoundaryKm || a.shipId.localeCompare(b.shipId));
   }
@@ -2561,7 +2565,8 @@ function md1BudgetNotices(view) {
   }
 function commanderDecisionBrief(view, state, context = {}) {
     const live = view.own.filter(s => s.alive !== false);
-    const race = carrierRace(view, live);
+    const departureRoutes = context.current?.review?.departureRoutes ?? boundaryReviewFacts(view).departureRoutes;
+    const race = carrierRace(view, live, departureRoutes);
     const rows = items => ({ total: items.length, rows: items.slice(0, 3), omitted: Math.max(0, items.length - 3) });
     const blockers = live.flatMap(ship => {
       const pending = [], flight = ctx.active(ship);
@@ -2623,10 +2628,13 @@ function commanderDecisionBrief(view, state, context = {}) {
       r.warning?.code === "SHIELD_EMPTY_BEFORE_INTERVENTION")?.warning || shieldClocks.find(r => r.warning)?.warning;
     const coverageWarning = ctx.sensorCoverageWarning(view), reserveWarning = ctx.reserveReviewWarning(view);
     const process = processWarnings(view, context.command || context.draft?.input?.command || view.source.ownPending);
-    const departureRoutes = context.current?.review?.departureRoutes ?? boundaryReviewFacts(view).departureRoutes;
     const loaded = live.filter(s => ctx.captureSlots(view, s).loaded > 0 && !departureRoutes.includes(s.id));
+    const unverified = loaded.filter(s => race.some(r => r.shipId === s.id && r.departureStatus === "outbound-crossing-unverified"));
     const departure = loaded.length ? { code: "CARGO_DEPARTURE_REVIEW", blocking: false, shipIds: loaded.map(s => s.id),
-      message: "Loaded cargo has no reachable escape leg, qualifying outward burn, or confirmed outward coast. Review departure or the remaining sequence.",
+      ...(unverified.length ? { outboundUnverifiedShipIds: unverified.map(s => s.id) } : {}),
+      message: !unverified.length ? "Loaded cargo has no qualifying departure. Review standing orders." :
+        "Loaded cargo outbound, crossing unverified. Check clearance and remaining orders." +
+        (unverified.length < loaded.length ? " Other listed hulls lack a qualifying departure." : ""),
       inspect: { tool: "inspect", kind: "ship", id: loaded[0].id, facet: "departure" } } : null;
     const idleWarning = idle.count > (idle.held || 0) ? { code: "OWN_HULLS_WITHOUT_TASK", count: idle.count - (idle.held || 0),
       [reviewSubjects]: ctx.idleHulls(view).filter(row => !row.acknowledged).map(row => row.shipId),
@@ -4288,7 +4296,7 @@ function situation(view, context = {}) {
       officerPlanningSource, officerRecovery, officerRollout, operational,
       outcomeSummary, ownCombatHulls, ownDamageSummary, ownIncoming,
       ownStrikeExecution, ownStrikeOutcome, ownStrikeReceiptNotice, passiveRangeQualification,
-      pauseOwners, payloadHypotheses, payloadSummary, planHazards, planSummary, planningSensing,
+      pauseOwners, payloadHypotheses, payloadSummary, planHazards, plannedDeparture, planSummary, planningSensing,
       policyActions, policyLine, previousReview, processWarnings, programPolicy, programSummary,
       projectStrikeReceipts, pruneCaptainCall, r1, regionId, regions, requiresCaptainBrief,
       resolvedPolicy, responseDiagnosticText, responseReadiness, responseTrace, responseTrigger,

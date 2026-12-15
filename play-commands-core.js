@@ -1778,19 +1778,27 @@ Examples:
     const legs = remainingExecutableLegs(ship, time, true), first = legs[0];
     return !!first && (first.mode !== "coast" || first.until || Number.isFinite(first.duration));
   }
-  function ballisticDeparture(ship, time, context) {
-    const publicBodies = context?.bodies, rules = context?.rules;
-    if (!Array.isArray(publicBodies) || ship.alive === false || (ship.layer ?? 0) !== 0 ||
-        !(ship.x * ship.vx + ship.y * ship.vy > 0) || sequenceInProgress(ship, time)) return false;
+  function outboundCoastOrders(ship, time) {
+    if (ship.alive === false || (ship.layer ?? 0) !== 0 || !(ship.x * ship.vx + ship.y * ship.vy > 0)) return false;
     const f = ship.flight || { mode: "coast" }, p = ship.flightProgress;
     const complete = ["complete", "completed"].includes(p?.status);
     const leg = f.mode === "sequence" ? complete ? f.legs?.at(-1) : f.legs?.[p?.index ?? 0] : f;
-    const coasting = !leg || leg.mode === "coast" ||
+    if (sequenceInProgress(ship, time)) {
+      // The index can still point at the burn at its exact end. A timed coast
+      // tail stays ballistic through completion, but never assume a future turn.
+      let index = p?.index ?? 0;
+      if (leg.mode === "burn" && time === (p?.startedAt ?? f.startedAt) + leg.duration) index++;
+      return index < f.legs.length && f.legs.slice(index).every(l => l.mode === "coast" && !l.until);
+    }
+    return !leg || leg.mode === "coast" ||
       leg.mode === "burn" && (leg.power === 0 || f.mode !== "sequence" && time >= leg.startedAt + leg.duration) ||
       p?.status === "failed" && ["sequence", "strike"].includes(f.mode) ||
       complete && f.mode === "sequence" && !["orbit", "rendezvous", "waypoint", "station"].includes(leg.mode) &&
         !(leg.mode === "formation" && leg.maintainStation);
-    if (!coasting) return false;
+  }
+  function ballisticDeparture(ship, time, context) {
+    const publicBodies = context?.bodies, rules = context?.rules;
+    if (!Array.isArray(publicBodies) || !outboundCoastOrders(ship, time)) return false;
     try {
       // Production observations carry the same public Kepler catalogue as adjudication.
       const bodies = publicBodies.some(b => b.mu === undefined) ? publicBodies.map(b => ({ ...b, mu: b.mu ?? 0 })) : publicBodies;
@@ -2861,7 +2869,7 @@ Examples:
     childOrders, separation, scopedOrders, patch, editPatch, preset, presets, reconfigure, reconfigureChildId, validSeparationChildId, hypotheses, command, patternPreview, strikeEnvelope,
     missileStrikeRequest, quickFallbackMaxSeconds, strikeSupport, strikeRequest, strikeSolve, strikeStage, strikeAbort, stageFormationRole, strikePresets,
     arrivalGroup, deployFormed, deployment, deploymentFor, validation, edit, forObservation, validate, compose, wireSchema, rangeGate, ballisticAim, coordinateSalvo, projectTopology, resolveOwnHull, resolveOwnModule, canHoldWithGroup,
-    ownerLabel, overrideModule, moduleOrderPreview, moduleOrderLine, orderOwnership, ownerView, responseScope, shieldScheduleDiagnostics, normalizeDeployment, deploymentDefaults, defaultInactiveSystems, captureApproach, captureConditions, brakingEstimate, gatewayRoutes, ftlTransit, bodyClearEscapeHeading, standaloneStrikeTerrain, standaloneStrikeImpactDiagnostics, forecastDiagnostics, forecastResult, standingOrderSummary, timedFlight, remainingExecutableLegs, sequenceInProgress, ballisticDeparture, taskSummary, deploymentPosition, deploymentPositions, deploymentSlots, defenderPlacement, defenderPlacementIssue, formedRadialIssue, friendlySectorWarnings, orderCoverage, holdIds, normalizeHold, withoutHeld, idleWarnings, hasOrder,
+    ownerLabel, overrideModule, moduleOrderPreview, moduleOrderLine, orderOwnership, ownerView, responseScope, shieldScheduleDiagnostics, normalizeDeployment, deploymentDefaults, defaultInactiveSystems, captureApproach, captureConditions, brakingEstimate, gatewayRoutes, ftlTransit, bodyClearEscapeHeading, standaloneStrikeTerrain, standaloneStrikeImpactDiagnostics, forecastDiagnostics, forecastResult, standingOrderSummary, timedFlight, remainingExecutableLegs, sequenceInProgress, outboundCoastOrders, ballisticDeparture, taskSummary, deploymentPosition, deploymentPositions, deploymentSlots, defenderPlacement, defenderPlacementIssue, formedRadialIssue, friendlySectorWarnings, orderCoverage, holdIds, normalizeHold, withoutHeld, idleWarnings, hasOrder,
     strikeGuidanceCapSeconds, captainFlightLocked, strikePositionSigma, fuseQuality, fusePassReport, rendezvousForecast, circularHitProbability, editForPhase, validateEditPhase, expandShieldStagger, responseWrites, responseAudit, responseWriteRoutes, moduleSettings, moduleOwner, mergeMission, settingEffects, shadowCorrection,
     effectiveCaptainDirective, withCaptainBriefing, executableCaptainProgram, patchModuleMission, resetsModule, samePolicyFields,
     normalizeCaptainBriefings, patternParticipantConflict };

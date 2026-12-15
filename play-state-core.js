@@ -1523,7 +1523,7 @@
       inspect: { kind: "evidence", facet: "full" } };
   }
   const travelAssumptions = "Public body routes accelerate from rest once, carry speed through gateways and allow for turns but not terminal braking. Loose cargo estimates include braking. Without rated acceleration, travel uses current speed. Targets are frozen; gravity, obstacles and combat are omitted.";
-  const timelineAssumptions = `Estimate, not a forecast: ${travelAssumptions} Escape assumes radial L0 travel, accelerating from current speed to the cap without braking, or coasting at current speed without drives. Dwell assumes qualified, uncontested, continuously eligible work. Additional capture modules add capacity, not speed. Unknown stages are not zero.`;
+  const timelineAssumptions = `Estimate, not a forecast: ${travelAssumptions} Escape assumes radial L0 travel regardless of standing orders, accelerating from current speed to the cap without braking, or coasting at current speed without drives. Dwell assumes qualified, uncontested, continuously eligible work. Additional capture modules add capacity, not speed. Unknown stages are not zero.`;
   function radialEscapeSeconds(view, ship, distance, speed) {
     if (distance === null || distance === 0) return distance;
     const a = ship.acceleration, cap = ship.maxSpeed ?? view.rules.maxSpeed ?? Parameters.maxSpeed;
@@ -3100,7 +3100,7 @@
       (finite(limit) ? `; at ${t(limit)}: more extractions, then more destroyed enemy materiel (purchase points, warheads 0), else draw` : "") +
       `. SCORE own ${objectives.score?.[src.side] ?? 0}, opposing ${objectives.score?.[other] ?? 0}` +
       (finite(limit) ? `; ${s(Math.max(0, limit - now))} left` : "; no time limit") +
-      (earliest !== null ? `; own earliest extraction estimate ${t(earliest)} (not a forecast)` : "") + ".";
+      (earliest !== null ? `; own earliest extraction estimate ${t(earliest)} (conditional radial departure, not an order or forecast)` : "") + ".";
     return { scenario: "relic-run", level: "info", line, ...(finite(limit) ? { timeLimit: limit } : {}),
       ...(earliest !== null ? { ownEarliestExtractionEstimate: earliest } : {}) };
   }
@@ -3142,9 +3142,10 @@
       (r.pickupEscape?.allowFlightChange === true || r.orders?.flight?.mode && r.orders.flight.mode !== "capture"))?.id ?? null;
     const escapeOrdered = legs.some(f => f?.mode === "escape");
     const status = flightStatus(ship, view.time);
-    const escape = Commands.remainingExecutableLegs(ship, view.time).findIndex(leg => leg.mode === "escape");
-    const escapeStatus = escape === 0 ? "escaping" : escape > 0 ? "queued" :
-      ["failed", "stale", "invalid", "stalled"].includes(status) && escapeOrdered ? status : "no-escape-order";
+    const remaining = Commands.remainingExecutableLegs(ship, view.time);
+    const escapeStatus = ctx.plannedDeparture(ship, remaining) ??
+      (["failed", "stale", "invalid", "stalled"].includes(status) && escapeOrdered ? status :
+        loaded && Commands.outboundCoastOrders(ship, view.time) ? "outward-coast" : "no-escape-order");
     return { departureWatch, ...(loaded || escapeOrdered || forecast ? { escapeStatus,
       escapeCrossingAt: forecast?.escapeCrossingAt ?? null,
       ...(forecast ? { escapeCrossingBasis: "conditional draft forecast" } : {}) } : {}) };
