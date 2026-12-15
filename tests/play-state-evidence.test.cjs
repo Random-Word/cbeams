@@ -1227,6 +1227,24 @@ test("G28 picture preserves resolved scans, layer/parallax boundaries and non-tr
   assert.equal(bounded.total, 100);
   assert.ok(bounded.unassessedAssociations > 0, "Untested associations are explicit and preserve their rows.");
 });
+test("bearing geometry compares the delivered ray with public sites at measurement, not the current map", () => {
+  const o = observation();
+  o.rules.captureAltitude = 160;
+  o.bodies = [{ id: "star", x: 0, y: 0 }, { id: "site", radius: 100, parentId: "star",
+    orbitRadius: 5000, phase: 0, direction: 1, period: 500, x: 1545, y: 4755 }];
+  const ray = { id: "ray", ownerId: "a-1", kind: "bearing", layer: 0, measurementEpoch: 500, epoch: 590,
+    deliveredAt: 599, receiverX: 1000, receiverY: 220, bearing: 0, bearingSigma: .01 };
+  o.contacts = [ray];
+  const view = P.commander(o), row = P.trackPicture(view).rows[0];
+  assert.equal(row.uncertainty.rangeKm, null);
+  assert.equal(row.siteRay.at, 500);
+  assert.deepEqual(row.siteRay.sites, [{ bodyId: "site", centerMissKm: 220 }]);
+  assert.deepEqual(P.fleetContacts(view)[0].siteRay, row.siteRay);
+  for (const patch of [{ layer: 1 }, { bearing: Math.PI }, { receiverY: 261 }, { receiverX: 5000 },
+    { deliveredAt: 601 }, { stale: true }, { measurementEpoch: 600 }, { receiverX: undefined }])
+    assert.equal(P.bearingSiteCue(view, { ...ray, ...patch }), undefined, JSON.stringify(patch));
+  assert.equal(P.bearingSiteCue({ ...view, publicRelicSites: [] }, ray), undefined);
+});
 test("G28 readiness and legality retain known laser/payload exposure without claiming survival", () => {
   const o = observation(), ship = o.own[0];
   Object.assign(o, { time: 162.75, rules: { version: 21, engagementRange: 2000, blastRadius: 12 } });

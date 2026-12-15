@@ -220,7 +220,8 @@ async function encounterController(t, { locked = false } = {}) {
       x: 60010, y: 10, vx: 0, vy: 1, positionSigma: 6, velocitySigma: .03 },
   ]);
   const observation = S.observe(w, "a"), calls = [];
-  const f = await compactController(t, { allowSubmissions: true, observationOverrides: { ...observation, boundaryRevision: 7 }, respond: async (url, opts) => {
+  const f = await compactController(t, { allowSubmissions: true, settings: { experiment: false },
+    observationOverrides: { ...observation, boundaryRevision: 7 }, respond: async (url, opts) => {
     if (opts.method !== "POST") return;
     const { turn, command, horizon } = JSON.parse(opts.body);
     const action = url.split("/").at(-1);
@@ -236,13 +237,19 @@ async function encounterController(t, { locked = false } = {}) {
 }
 test("encounter preview stages only an exact reviewed flight and leaves validation and seal separate", async t => {
   const f = await encounterController(t);
-  const result = await f.step(async ({ tools }) => {
-    const { snapshotId } = await tools.situation.call({});
+  const result = await f.step(async ({ tools, prompt }) => {
+    const { snapshotId, decisionBrief: { encounter } } = JSON.parse(prompt.split("\n")[0]);
+    assert.match(encounter.use, /Optional.*preview_encounter.*constant-velocity.*preview_draft.*Neither stages.*stage_encounter.*validate and seal/);
+    assert.deepEqual(encounter.exampleIds, { contactId: f.intent.contactId, ownerId: f.intent.ownerId, shipIds: [f.lead] });
+    assert.equal(encounter.draftId, undefined);
+    assert.ok(Buffer.byteLength(JSON.stringify({ encounter })) <= 512);
+    const { contactId, ownerId, shipIds } = encounter.exampleIds;
+    const intent = { ...f.intent, contactId, ownerId, groups: [{ ...f.intent.groups[0], shipIds }] };
     const unavailable = await tools.preview_encounter.call({ snapshotId, intent: { ...f.intent, contactId: "undelivered-track" } });
     assert.ok(unavailable.options.every(option => !option.feasible && !option.next));
     assert.match(unavailable.options[0].issue, /track|contact/i);
     assert.deepEqual(f.calls, []);
-    const undrafted = await tools.preview_encounter.call({ snapshotId, intent: f.intent });
+    const undrafted = await tools.preview_encounter.call({ snapshotId, intent });
     assert.equal(undrafted.draftId, null);
     assert.ok(undrafted.options[0].next);
     const setup = { snapshotId, shipId: f.lead, patch: { flight: { mode: "coast" }, systems: { shield: { enabled: false } },
@@ -298,15 +305,40 @@ test("encounter preview stages only an exact reviewed flight and leaves validati
   assert.equal(result.phase, "waiting", JSON.stringify(result.lastError));
   assert.deepEqual(f.calls.filter(call => call.action !== "preview").map(call => call.action), ["validate", "orders"]);
 });
+test("encounter discovery excludes ineligible evidence, ambiguous addresses and unavailable layers", async t => {
+  const own = [{ id: "a-1", alive: true, layer: 2, x: 0, y: 0, vx: 0, vy: 0, mass: 1,
+    inventory: [{ id: "drive", type: "drive", hp: 10 }], systems: {}, flight: { mode: "coast" } }];
+  const contacts = [{ kind: "bearing" }, { stale: true }, { suspect: true }, { retiredAt: 995 }, { sweptClear: true },
+    { measurementEpoch: 800 }, { deliveredAt: 1001 }, { stateEpoch: 1001 }, { vx: null }, { ownerId: "other" },
+    { id: "duplicate" }, { id: "duplicate" }, { layer: 0 }, { id: "界".repeat(160) }].map((patch, i) => ({
+    id: `track-${i}`, ownerId: own[0].id, kind: "track", layer: 2, epoch: 999, x: 20, y: 30, vx: 1, vy: 0, ...patch }));
+  const f = await compactController(t, { observationOverrides: { own, contacts } });
+  const result = await f.step(async ({ prompt }) => {
+    assert.equal(JSON.parse(prompt.split("\n")[0]).decisionBrief.encounter, undefined);
+    return {};
+  });
+  assert.equal(result.lastError?.code, "PLAYER_INCOMPLETE", JSON.stringify(result.lastError));
+  assert.ok(f.requests.every(method => method === "GET"));
+});
 test("encounter rejects other sides' hulls and active or drafted captain flight locks", async t => {
   const f = await encounterController(t, { locked: true });
-  const result = await f.step(async ({ tools }) => {
+  let staged;
+  const initial = await f.step(async ({ tools, prompt }) => {
+    const { snapshotId } = JSON.parse(prompt.split("\n")[0]);
+    staged = await tools.draft_edit.call({ snapshotId, shipId: f.wing, patch: { flight: { mode: "coast" } } });
+    return {};
+  });
+  assert.equal(initial.lastError?.code, "PLAYER_INCOMPLETE", JSON.stringify(initial.lastError));
+  const result = await f.step(async ({ tools, prompt }) => {
+    const { encounter } = JSON.parse(prompt.split("\n")[0]).decisionBrief;
+    assert.equal(encounter.draftId, staged.draftId);
+    assert.deepEqual(encounter.exampleIds.shipIds, [f.wing]);
     const { snapshotId } = await tools.situation.call({});
-    const preview = intent => tools.preview_encounter.call({ snapshotId, intent });
+    const preview = intent => tools.preview_encounter.call({ snapshotId, draftId: encounter.draftId, intent });
     await assert.rejects(preview({ ...f.intent, groups: [{ ...f.intent.groups[0], shipIds: ["b-1"] }] }), { code: "INVALID_COMMAND" });
     await assert.rejects(preview({ ...f.intent, groups: [f.intent.groups[0], f.intent.groups[0]] }), /one encounter slot/);
     await assert.rejects(preview(f.intent), error => error.issues?.[0]?.code === "ENCOUNTER_CAPTAIN_LOCK");
-    const { draftId } = await tools.draft_edit.call({ snapshotId, shipId: f.wing,
+    const { draftId } = await tools.draft_edit.call({ snapshotId, draftId: staged.draftId, shipId: f.wing,
       patch: { flight: { mode: "burn", heading: 0, power: .1, duration: 60, captainFlightLock: "until-pass" } } });
     await assert.rejects(tools.preview_encounter.call({ snapshotId, draftId, intent: { ...f.intent,
       groups: [{ ...f.intent.groups[0], shipIds: [f.wing] }] } }), error => error.issues?.[0]?.code === "ENCOUNTER_CAPTAIN_LOCK");
@@ -315,6 +347,11 @@ test("encounter rejects other sides' hulls and active or drafted captain flight 
     return {};
   });
   assert.equal(result.lastError?.code, "PLAYER_INCOMPLETE", JSON.stringify(result.lastError));
+  const retry = await f.step(async ({ prompt }) => {
+    assert.equal(JSON.parse(prompt.split("\n")[0]).decisionBrief.encounter, undefined, "Both flights are locked.");
+    return {};
+  });
+  assert.equal(retry.lastError?.code, "PLAYER_INCOMPLETE", JSON.stringify(retry.lastError));
   assert.deepEqual(f.calls, []);
 });
 test("ordinary and experiment commanders receive optional strategy in both gameplay phases", async t => {

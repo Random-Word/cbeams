@@ -1086,7 +1086,7 @@
   function fleetContactRow(view, group, full = false, weaponLimit = 4) {
     const exact = contactRow(view, group.representative);
     const row = full ? exact : pick(exact, ["kind", "layer", "epoch", "stateEpoch", "measurementEpoch", "age", "exposureAt", "receivedAt", "deliveredAt",
-      "x", "y", "vx", "vy", "positionSigma", "velocitySigma", "wedge", "evidenceAge", "stale", "sweptClear", "pinnedBy", "motion", "weaponEvidence", "bands"]);
+      "x", "y", "vx", "vy", "positionSigma", "velocitySigma", "wedge", "siteRay", "evidenceAge", "stale", "sweptClear", "pinnedBy", "motion", "weaponEvidence", "bands"]);
     if (exact.crossFix) Object.assign(row, { crossFix: exact.crossFix, provenance: exact.provenance });
     delete row.weaponEvidence;
     const fireControl = view.own.filter(s => s.alive !== false &&
@@ -1204,6 +1204,7 @@
     const ageRanges = group.reports.map(r => r.ageRangeSeconds).filter(Boolean);
     return compactNumbers({ id: best.id, kind: c.kind, layer: c.layer ?? 0, status: best.status,
       evidenceAgeSeconds: best.evidenceAge, observedAt: measurementEpoch(c) ?? null,
+      ...bearingSiteCue(view, c),
       estimate: c.kind === "bearing" ? { originX: c.receiverX ?? c.originX ?? null, originY: c.receiverY ?? c.originY ?? null } :
         { ...pick(c, ["x", "y", "vx", "vy"]), at: c.stateEpoch ?? c.epoch ?? null, model: "delivered-CV-estimate-not-fused" },
       uncertainty: c.kind === "bearing" ? { bearingRad: c.bearing ?? c.angle ?? null,
@@ -1522,7 +1523,7 @@
       inspect: { kind: "evidence", facet: "full" } };
   }
   const travelAssumptions = "Public body routes accelerate from rest once, carry speed through gateways and allow for turns but not terminal braking. Loose cargo estimates include braking. Without rated acceleration, travel uses current speed. Targets are frozen; gravity, obstacles and combat are omitted.";
-  const timelineAssumptions = `Estimate, not a forecast: ${travelAssumptions} Escape assumes radial L0 travel, accelerating from current speed to the cap without braking, or coasting at current speed without drives. Dwell assumes qualified, uncontested, continuously eligible work. Additional capture modules add capacity, not speed. Unknown stages are not zero.`;
+  const timelineAssumptions = `Estimate, not a forecast: ${travelAssumptions} Escape assumes radial L0 travel regardless of standing orders, accelerating from current speed to the cap without braking, or coasting at current speed without drives. Dwell assumes qualified, uncontested, continuously eligible work. Additional capture modules add capacity, not speed. Unknown stages are not zero.`;
   function radialEscapeSeconds(view, ship, distance, speed) {
     if (distance === null || distance === 0) return distance;
     const a = ship.acceleration, cap = ship.maxSpeed ?? view.rules.maxSpeed ?? Parameters.maxSpeed;
@@ -2671,6 +2672,27 @@
     return { present, weak, notDetected, ...(notDetected.length ? { upperBound } : {}),
       epoch, ageSeconds: finite(epoch) ? view.time - epoch : null };
   }
+  function bearingSiteCue(view, c, bodyPose = hooks.system?.bodyPose) {
+    if (c.kind !== "bearing" || c.layer !== 0 || !view.publicRelicSites?.length || c.stale ||
+        c.sweptClear || c.retiredAt != null || c.mergedInto || c.supersededBy || Targeting.expired(c, view.time)) return;
+    const at = measurementEpoch(c), angle = c.bearing ?? c.angle;
+    const x = c.receiverX ?? c.originX, y = c.receiverY ?? c.originY;
+    if (![at, angle, x, y, c.deliveredAt, view.time, view.rules?.captureAltitude].every(finite) ||
+        at > view.time || c.deliveredAt > view.time) return;
+    const dx = Math.cos(angle), dy = Math.sin(angle), sites = [];
+    for (const { bodyId } of view.publicRelicSites) {
+      const body = view.bodies.find(b => b.id === bodyId);
+      if (!body || !finite(body.radius)) continue;
+      const p = at === view.time ? body : body.parentId && bodyPose?.(view.bodies, bodyId, at);
+      if (!p || !finite(p.x) || !finite(p.y)) continue;
+      const rx = p.x - x, ry = p.y - y, radius = body.radius + view.rules.captureAltitude;
+      // A receiver inside the shell sees an intersection in every direction.
+      if (rx * dx + ry * dy <= 0 || Math.hypot(rx, ry) <= radius) continue;
+      const miss = Math.abs(rx * dy - ry * dx);
+      if (miss <= radius) sites.push({ bodyId, centerMissKm: Math.round(miss) });
+    }
+    if (sites.length) return { siteRay: { at, sites, basis: "Ray crosses public capture zone; no range or occupancy inferred." } };
+  }
   function contactRow(view, c) {
     const row = pick(c, ["id", "kind", "bodyId", "evidenceId", "layer", "epoch", "exposureAt", "receivedAt", "deliveredAt", "x", "y", "vx", "vy",
       "positionSigma", "velocitySigma", "covariance", "positionCovariance", "velocityCovariance",
@@ -2690,6 +2712,7 @@
     Object.assign(row, { age: contactAge(view, c), measurementEpoch: measurementEpoch(c) ?? null,
       stateEpoch: c.stateEpoch ?? c.epoch ?? null });
     if (c.kind === "bearing" || !finite(c.x) || !finite(c.y)) {
+      Object.assign(row, bearingSiteCue(view, c));
       row.wedge = { origin: { x: c.receiverX ?? c.originX ?? c.x, y: c.receiverY ?? c.originY ?? c.y }, direction: c.bearing ?? c.angle,
         uncertainty: c.sigma ?? c.bearingSigma, range: null };
     }
@@ -3077,7 +3100,7 @@
       (finite(limit) ? `; at ${t(limit)}: more extractions, then more destroyed enemy materiel (purchase points, warheads 0), else draw` : "") +
       `. SCORE own ${objectives.score?.[src.side] ?? 0}, opposing ${objectives.score?.[other] ?? 0}` +
       (finite(limit) ? `; ${s(Math.max(0, limit - now))} left` : "; no time limit") +
-      (earliest !== null ? `; own earliest extraction estimate ${t(earliest)} (not a forecast)` : "") + ".";
+      (earliest !== null ? `; own earliest extraction estimate ${t(earliest)} (conditional radial departure, not an order or forecast)` : "") + ".";
     return { scenario: "relic-run", level: "info", line, ...(finite(limit) ? { timeLimit: limit } : {}),
       ...(earliest !== null ? { ownEarliestExtractionEstimate: earliest } : {}) };
   }
@@ -3119,9 +3142,10 @@
       (r.pickupEscape?.allowFlightChange === true || r.orders?.flight?.mode && r.orders.flight.mode !== "capture"))?.id ?? null;
     const escapeOrdered = legs.some(f => f?.mode === "escape");
     const status = flightStatus(ship, view.time);
-    const escape = Commands.remainingExecutableLegs(ship, view.time).findIndex(leg => leg.mode === "escape");
-    const escapeStatus = escape === 0 ? "escaping" : escape > 0 ? "queued" :
-      ["failed", "stale", "invalid", "stalled"].includes(status) && escapeOrdered ? status : "no-escape-order";
+    const remaining = Commands.remainingExecutableLegs(ship, view.time);
+    const escapeStatus = ctx.plannedDeparture(ship, remaining) ??
+      (["failed", "stale", "invalid", "stalled"].includes(status) && escapeOrdered ? status :
+        loaded && Commands.outboundCoastOrders(ship, view.time) ? "outward-coast" : "no-escape-order");
     return { departureWatch, ...(loaded || escapeOrdered || forecast ? { escapeStatus,
       escapeCrossingAt: forecast?.escapeCrossingAt ?? null,
       ...(forecast ? { escapeCrossingBasis: "conditional draft forecast" } : {}) } : {}) };
@@ -3240,7 +3264,7 @@
     fixedArcs, fixes, fleetContactRow, fleetPicture, flightFeasibility, flightStatus, formationBrief, friendlyOcclusion,
     geometry, groupedEvents, groupedEvidenceMeaning, hasRangedPosition, hitConfirmation, holdStatus, hullCrisis, idleHulls, idleOutbound,
     interruptBrief, kindFacets, kinds, laserIntents, laserTargeting, lineOfFireReasons, matchesContact,
-    measurementChannel, measurementEpoch, minimumCommanderWindow, mission, noEffectiveOrders, nominalCoverage,
+    bearingSiteCue, measurementChannel, measurementEpoch, minimumCommanderWindow, mission, noEffectiveOrders, nominalCoverage,
     objectiveClock, objectiveWarning, orderLifecycle, originalContacts, passOf, pick, planningQuestion, planningWindow,
     projectedCrossFix, publicGeometry, publicRoutes, receiverFacets, receiverKinds, receiverFormationBrief, receiverHoldsContact, rejectionFamily,
     rejectionHints, rejectionSummary, reserveReviewWarning, resolveReceiverContact, resources, rounded,
@@ -3267,7 +3291,7 @@
     updatePlanningMemory, planningQuestion, orderLifecycle, nominalCoverage, fleetContacts, contactAge, contactPins,
     captainBriefings,
     laserIntents, fireGateView, routeExposure, strikeDefensiveExposure, routeSafety, routeThreatSummary,
-    trackPicture, stationCaptureStatus, unsealedDecision,
+    bearingSiteCue, trackPicture, stationCaptureStatus, unsealedDecision,
     orderStatus, situationSummary, outcomeSummary, ownStrikeExecution, isStrikeExecutionReceipt,
     activeStrikeSlotReview, decisionSituation, decisionBriefing, decisionTurnBrief, materialReview,
     firstPlanningGaps, compactCommitment, previewObjective, officerFailureDecision,

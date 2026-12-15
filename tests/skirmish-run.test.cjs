@@ -87,7 +87,8 @@ for (const scenario of ["skirmish", "relic-run"]) for (const requireCaptainOrder
   const dir = await fs.mkdtemp(path.join(root, "runner-"));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const matchId = crypto.randomUUID(); let closed = false, post;
-  const result = await Runner.run({ dir, scenario, notebooks: { a: "A lessons", b: "B lessons" },
+  const relicSeed = scenario === "relic-run" && requireCaptainOrders ? 0 : undefined;
+  const result = await Runner.run({ dir, scenario, relicSeed, notebooks: { a: "A lessons", b: "B lessons" },
     campaign: true, briefings: { a: "A mission", b: "B mission" }, heapMB: 9000, requireCaptainOrders }, {
     async startHost(options) {
       assert.equal(options.heapMB, 9000);
@@ -112,6 +113,8 @@ for (const scenario of ["skirmish", "relic-run"]) for (const requireCaptainOrder
   assert.ok(closed); assert.equal(result.phase, "closeout-pending");
   assert.deepEqual(post.controllers, { a: "external", b: "external" });
   assert.equal(post.budget, 125); assert.equal(post.seed, 1573);
+  assert.equal(post.relicSeed, relicSeed);
+  assert.equal((await readJSON(path.join(dir, "run.json"))).relicSeed, relicSeed);
   for (const side of ["a", "b"]) {
     const state = await readJSON(path.join(dir, "controllers", side, "state.json"));
     assert.equal(state.campaign, true); assert.equal(state.notebook, `${side.toUpperCase()} lessons`);
@@ -136,6 +139,33 @@ for (const scenario of ["skirmish", "relic-run"]) for (const requireCaptainOrder
   assert.equal(result.requireCaptainOrders, requireCaptainOrders ? true : undefined);
   assert.equal(result.captainOrdersRequirementDisclosed, requireCaptainOrders ? true : undefined);
   assert.equal((await readJSON(path.join(dir, "run.json"))).captainOrdersRequirementDisclosed, requireCaptainOrders ? true : undefined);
+});
+test("reject invalid or inapplicable placement seeds before opening the host", async () => {
+  const dir = path.resolve(".test-work", crypto.randomUUID());
+  for (const [scenario, relicSeed] of [["skirmish", 0], ["relic-run", -1], ["relic-run", 2 ** 32], ["relic-run", 1.5]])
+    await assert.rejects(Runner.run({ dir, scenario, relicSeed }, fakeRuntime()), /unsigned 32-bit relic seed/);
+  await assert.rejects(fs.stat(dir), { code: "ENOENT" });
+});
+test("variation sampler separates close opposing arrivals from compact and dispersed maps", () => {
+  const { select, sample } = require("../tools/match-variations.cjs");
+  const map = (seed, nearestKm, farthestKm, angle, gap, secondSiteGapSeconds = 0) => ({
+    run: { seed }, nearestKm, farthestKm, sites: [{ angle, seconds: [1200, 1200 + gap] }], secondSiteGapSeconds });
+  const pool = [map(1, 20, 90, 120, 30), map(2, 30, 70, 0, 0), map(3, 80, 160, 180, 700),
+    map(4, 10, 50, 180, 0, 601), map(5, 15, 75, 175, 350)];
+  assert.deepEqual(select(pool).map(m => m.run.seed), [1, 2, 3]);
+  assert.throws(() => select(pool.slice(1, 4)), /No distinct crossing/);
+  assert.throws(() => sample(0xffffffff, 3), /firstSeed/);
+});
+test("variation run pairs regenerate their public sites and reference comparisons", () => {
+  const { measure } = require("../tools/match-variations.cjs");
+  const S = require("../system-model.js");
+  const { run, sites, nearestKm, farthestKm } = measure(1573, 0);
+  const { seed, relicSeed } = run;
+  const deployment = S.observe(S.create(seed, relicSeed, { deploymentBudgetPolicy: "exact-v1" }), "b");
+  assert.deepEqual(sites.map(s => s.bodyId), deployment.publicRelicSites.map(s => s.bodyId));
+  assert.ok(nearestKm > 0 && nearestKm < farthestKm);
+  assert.ok(sites.every(s => s.seconds.every(t => t > 0) && s.exits.every(id =>
+    deployment.gateways.some(g => g.layer === 0 && g.id === id))));
 });
 test("resume rehosts original settings, retains sessions/deadlines/evidence and reclaims dead locks", async t => {
   const { dir, manifest } = await interruptedRun(t);

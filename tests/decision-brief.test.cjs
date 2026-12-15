@@ -61,9 +61,9 @@ test("carrier race shows conditional outward time for live layer 0 carriers only
   const cards = brief(o).decisionBrief.objective.carrierRace;
   assert.deepEqual(cards.map(({ note, ...card }) => card), [
     { shipId: s.id, radiusKm: 4000, outerRadiusKm: 5000, remainingToBoundaryKm: 1000, outwardSpeedKmS: 10,
-      conditionalCrossingSeconds: 100, escapeLegActive: true },
+      conditionalCrossingSeconds: 100, departureStatus: "escaping", escapeLegActive: true },
     { shipId: "inward", radiusKm: 4000, outerRadiusKm: 5000, remainingToBoundaryKm: 1000, outwardSpeedKmS: -1,
-      conditionalCrossingSeconds: null, escapeLegActive: false },
+      conditionalCrossingSeconds: null, departureStatus: "no-qualifying-departure", escapeLegActive: false },
   ]);
   assert.match(cards[0].note, /Conditional.*outward radial speed/);
   const full = P.decisionSituation(P.commander(o));
@@ -178,6 +178,49 @@ test("loaded outbound layer-zero coast after a burn counts as a task", () => {
     assert.equal(tasks.rows[0][tasks.columns.indexOf("task")], "active-mission");
     assert.deepEqual(Commands.orderCoverage(o.own, { continue: [s.id] }, o.time, [], view).idleContinued, []);
   }
+});
+test("loaded burn through timed coast tails retains the objective route at the leg boundary", () => {
+  const o = observation(), s = o.own[0];
+  o.bodies[0].mu = 2500000;
+  o.relic.ownCargo.push({ moduleId: "capture", bodyId: "site" });
+  Object.assign(s, { x: 1000000, vx: 600, flight: { mode: "sequence", legs: [
+    { mode: "burn", heading: 0, power: 1, duration: 600 }, { mode: "coast", duration: 300 },
+    { mode: "coast", duration: 900 }] } });
+  let baseline;
+  for (const [time, index, startedAt, expected] of [[500, 0, 0, "outward-burn"], [600, 0, 0, "coast-crossing-forecast"],
+    [700, 1, 600, "coast-crossing-forecast"], [1000, 2, 900, "coast-crossing-forecast"]]) {
+    o.time = time;
+    s.flightProgress = { status: "running", index, startedAt };
+    const view = P.commander(o), current = P.semanticSnapshot(view), b = P.decisionTurnBrief(view, { current, baseline });
+    assert.equal(b.decisionBrief.objective.carrierRace[0].departureStatus, expected);
+    assert.ok(!allWarnings(b).some(w => w.code === "CARGO_DEPARTURE_REVIEW" ||
+      w.changes?.some(c => c.change === "last objective route lost")));
+    const site = P.inspect(view, { kind: "board", id: "site", facet: "full" }).data;
+    assert.equal(site.ownCargo[0].escapeStatus, time < 600 ? "outward-burn" : "outward-coast");
+    assert.equal(site.ownCargo[0].escapeCrossingAt, null, "a standing route is not a draft crossing");
+    baseline = current; o.turn++;
+  }
+});
+test("outbound unverified and missing departure remain distinct despite conditional extraction times", () => {
+  const o = observation(), s = o.own[0];
+  o.objectives = { target: 2, total: 3, score: { a: 0, b: 0 } };
+  o.bodies[0].mu = 2500000;
+  s.inventory[1].cargo = true;
+  Object.assign(s, { x: 1000000, vx: .5, acceleration: .66, flight: { mode: "sequence", legs: [
+    { mode: "burn", heading: 0, power: 1, duration: 600 }, { mode: "coast", duration: 300 }] },
+    flightProgress: { status: "running", index: 1, startedAt: 500 } });
+  const orbit = structuredClone(s);
+  Object.assign(orbit, { id: "orbit", flight: { mode: "orbit", bodyId: "site" }, flightProgress: undefined });
+  orbit.inventory[1].id = "other-capture";
+  o.own.push(orbit);
+  const b = brief(o), warning = allWarnings(b).find(w => w.code === "CARGO_DEPARTURE_REVIEW");
+  assert.deepEqual(warning.shipIds, [s.id, orbit.id]);
+  assert.deepEqual(warning.outboundUnverifiedShipIds, [s.id]);
+  assert.match(warning.message, /outbound, crossing unverified/);
+  assert.match(b.decisionBrief.objectiveClock.line, /conditional radial departure, not an order or forecast/);
+  const race = b.decisionBrief.objective.carrierRace;
+  assert.ok(race.every(r => r.conditionalCrossingSeconds > 0));
+  assert.deepEqual(race.map(r => r.departureStatus), ["outbound-crossing-unverified", "no-qualifying-departure"]);
 });
 test("loaded outbound burns suppress departure review only while executing a departure route", () => {
   const o = observation(), s = o.own[0];

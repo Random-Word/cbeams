@@ -284,7 +284,7 @@ async function closeHost(dir, manifest, host, runtime) {
 }
 async function run({ dir = ".test-work/skirmish-baseline", logDir = path.join(dir, "logs"),
   models = { a: "gpt-6-luna", b: "gpt-6-luna" }, provider = "sdk", reasoningEfforts = {}, seed = 1573, budget = 125,
-  scenario: scenarioKind = "skirmish", defenderSide = "a",
+  scenario: scenarioKind = "skirmish", defenderSide = "a", relicSeed,
   rulesVersion = OrdinaryRules.DEFAULT_VERSION,
   decisionCadence = scenarioKind === "relic-run" ? "fixed-planning" : "standard",
   planningClock,
@@ -307,6 +307,10 @@ async function run({ dir = ".test-work/skirmish-baseline", logDir = path.join(di
     throw fail("The pattern workshop experiment requires an SDK skirmish.");
   if (typeof requireCaptainOrders !== "boolean") throw fail("requireCaptainOrders must be boolean.");
   if (requireCaptainOrders) CaptainGate.questions(debriefBriefing);
+  if (relicSeed !== undefined && (scenarioKind !== "relic-run" ||
+      !Number.isInteger(relicSeed) || relicSeed < 0 || relicSeed > 0xffffffff))
+    throw fail("Use an unsigned 32-bit relic seed with --scenario relic-run only.");
+  const placement = relicSeed === undefined ? {} : { relicSeed };
   if (scenarioKind === "relic-run" && (decisionCadence !== "fixed-planning" ||
       !Number.isInteger(timeLimit) || timeLimit < 1 || timeLimit > 172800 ||
       !Number.isSafeInteger(seed) || !Number.isInteger(budget) || budget < 25 || budget > 300 || budget % 5))
@@ -329,7 +333,7 @@ async function run({ dir = ".test-work/skirmish-baseline", logDir = path.join(di
     if (await readJSON(path.join(dir, "run.json"), true)) throw fail("Run already exists; preserve its original sessions and archive.");
     const controllerDir = path.join(dir, "controllers");
     manifest = { version: 1, matchId: null, logDir, controllerDir, runnerPid: process.pid, hostPid: null,
-      seed, budget, defenderSide: isCombat(scenarioKind) ? defenderSide : null,
+      seed, ...placement, budget, defenderSide: isCombat(scenarioKind) ? defenderSide : null,
       scenario, decisionCadence, models, provider, campaign, heapMB, debriefMinutes, startedAt: Date.now(), phase: "starting",
       ...(planningClock !== undefined ? { planningClock } : {}),
       ...(Object.values(reasoningEfforts).some(effort => effort !== undefined) ? { reasoningEfforts } : {}),
@@ -367,7 +371,7 @@ async function run({ dir = ".test-work/skirmish-baseline", logDir = path.join(di
     const response = await request(url + "/api/system/matches", { method: "POST",
       headers: { "Content-Type": "application/json", "X-Cbeams-Token": token },
       signal: AbortSignal.timeout(30000),
-      body: JSON.stringify({ seed, budget, decisionCadence, timeLimit: scenario.timeLimit,
+      body: JSON.stringify({ seed, ...placement, budget, decisionCadence, timeLimit: scenario.timeLimit,
         ...(planningClock !== undefined ? { planningClock } : {}),
         ...(patternWorkshop ? { patternSorties: true } : {}),
         ...(isCombat(scenarioKind) ? { scenario: scenario.id, defenderSide,
@@ -500,6 +504,7 @@ async function replay(dir, { port = 0 } = {}) {
 async function main(argv) {
   const usage = `node skirmish-run.cjs run --dir .test-work/RUN [--scenario skirmish|relic-run --model-a gpt-6-luna --model-b gpt-6-luna --provider sdk|acp --seed 1573 --budget 125 --defender a|b --cadence standard|fixed-planning --excavation-done ${Scenario.DEFAULTS.excavationDone} --attacker-distance ${Scenario.DEFAULTS.attackerDistance} --attacker-speed ${Scenario.DEFAULTS.attackerSpeed} --engagement-margin ${Scenario.DEFAULTS.engagementMargin} --time-limit N --play-minutes 40 --debrief-minutes 5 --heap-mb 12288 --log-dir .test-work/RUN/logs --port 0]\nRelic Run defaults: fixed-planning, time-limit 86400. Skirmish defaults: standard, time-limit ${Scenario.DEFAULTS.timeLimit}.\nResume interrupted run: resume --dir .test-work/RUN (original port, sessions and deadlines; stop surviving controllers explicitly first).\nOther actions: watch|status|summary --dir .test-work/RUN\nView captured replay: replay --dir .test-work/RUN [--port 0]\nRun records live frames and a native combat summary; it never runs a cold audit.\nManual full cold audit: node skirmish-audit.cjs --dir .test-work/RUN [--timeout-ms N] (no timeout by default).`;
   if (argv.includes("--help")) return console.log(usage +
+    "\nFor reproducible Relic Run maps, pair --seed with --relic-seed (otherwise random). See node tools/match-variations.cjs --help." +
     "\nSDK commander effort: --reasoning-effort low|medium|high|xhigh|max; --reasoning-effort-a and --reasoning-effort-b override each side." +
     "\nSelect --scenario skirmish-v3 for the extended approach and private defender deployment (opts in to --rules-version 21)." +
     "\nOptional run --pattern-workshop lets each SDK commander author its own tactical patterns before play." +
@@ -519,8 +524,9 @@ async function main(argv) {
     if (!["--dir", "--scenario", "--model-a", "--model-b", "--provider", "--seed", "--budget", "--defender", "--cadence", "--heap-mb",
       "--time-limit", "--excavation-done", "--attacker-distance", "--attacker-speed", "--engagement-margin", "--rules-version",
       "--play-minutes", "--debrief-minutes", "--log-dir", "--port",
-      ...(action === "run" ? effortFlags : [])].includes(key) || !argv.length)
+      ...(action === "run" ? [...effortFlags, "--relic-seed"] : [])].includes(key) || !argv.length)
       throw fail(usage);
+    if (key === "--relic-seed" && !/^\d+$/.test(argv[0])) throw fail("Use an unsigned 32-bit relic seed.");
     options[key.slice(2)] = argv.shift();
   }
   const dir = options.dir || ".test-work/skirmish-baseline";
@@ -550,6 +556,7 @@ async function main(argv) {
       reasoningEfforts: Object.fromEntries(["a", "b"].map(side =>
         [side, options[`reasoning-effort-${side}`] ?? options["reasoning-effort"]])),
       provider, seed: Number(options.seed ?? 1573), budget: Number(options.budget ?? 125),
+      relicSeed: options["relic-seed"] === undefined ? undefined : Number(options["relic-seed"]),
       scenario: options.scenario ?? "skirmish",
       defenderSide: options.defender ?? "a", decisionCadence: options.cadence,
       timeLimit: options["time-limit"] === undefined ? undefined : Number(options["time-limit"]),

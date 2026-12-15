@@ -887,12 +887,16 @@
   }
   function contactInspection(c, view = state.view) {
     const fix = c.crossFix, pins = contactMark(c) ? Play.contactPins(view, c, view === state.view ? state.groups : []) : [];
+    const aligned = Play.bearingSiteCue(view, c, Time.bodyPose)?.siteRay.sites;
     const marked = c.sweptClear, observedBy = view.own.find(ship => ship.id === marked?.observerId)?.name;
     return [c.stale && `Stale (${contactAgeText(view, c)}) · no recent signal`,
       marked && `Active sweep covered ${marked.coverage === "region" ? "the 2σ region" : "the estimated center only"} ` +
         `at T+${elapsed(marked.at)}${observedBy ? ` (${observedBy})` : ""} — no hull echo detected.`,
       pins.length && `Pinned by ${pins.flatMap(pin => pin.tasks.map(task => `${pin.shipName} ${task}`)).join(", ")}`,
-      `Contact ID: ${c.id}`, contactEvidenceLabel(c, view), fix?.status === "localized" &&
+      `Contact ID: ${c.id}`, contactEvidenceLabel(c, view),
+      ...(aligned || []).map(({ bodyId, centerMissKm }) =>
+        `Ray · ${number(centerMissKm)} km from ${view.bodies.find(b => b.id === bodyId).name} center at measurement`),
+      aligned && "Range unknown · site occupancy unknown", fix?.status === "localized" &&
       [Number.isFinite(fix.rayCount) && `${number(fix.rayCount)} rays`,
         Number.isFinite(fix.baselineKm) && `${number(fix.baselineKm)} km baseline`].filter(Boolean).join(" · ")].filter(Boolean);
   }

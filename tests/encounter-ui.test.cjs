@@ -7,13 +7,7 @@ let chromium;
 try { ({ chromium } = require(process.env.PLAYWRIGHT || "playwright")); }
 catch (error) { if (error.code !== "MODULE_NOT_FOUND") throw error; }
 
-test("Coordinate previews a moving track, compares mixed hulls and stages one reversible flight edit", { skip: !chromium }, async t => {
-  const w = S.create(1573, 125);
-  for (const side of ["a", "b"]) S.deploy(w, side, S.initialPlan(side, w.entryBearings[side], w.arrival));
-  for (const [i, s] of w.ships.entries()) if (s.side === "a")
-    Object.assign(s, { x: 135000 + i * 100, y: 3200 + i * 35, vx: 3, vy: -2, layer: 2 });
-  deliverContact(w, { id: "local-estimate", ownerId: "a-1", layer: 2, kind: "track", epoch: 0,
-    x: 137000, y: 3700, vx: 3, vy: -2, positionSigma: 60, velocitySigma: .03, observations: 3 });
+async function planningPage(t, w) {
   const browser = await launch({ chromium });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } }), errors = [];
@@ -39,13 +33,55 @@ test("Coordinate previews a moving track, compares mixed hulls and stages one re
   const ready = () => page.waitForFunction(() => window.__systemUI?.state.view?.phase === "planning" &&
     !window.__systemUI.state.busy && !window.__systemUI.state.previewing);
   const drafts = () => page.evaluate(() => window.__systemUI.state.groups);
+  await ready();
+  return { page, ready, drafts, observation, errors };
+}
+
+test("bearing inspection shows a public site crossing without claiming range or issuing orders", { skip: !chromium }, async t => {
+  const w = S.create(9513, 2391370877, { deploymentBudgetPolicy: "exact-v1" });
+  for (const side of ["a", "b"]) S.deploy(w, side, S.observe(w, side).plan);
+  const site = S.observe(w, "a").publicRelicSites[0], body = S.bodyPose(w.bodies, site.bodyId, 0);
+  const x = body.x - 20000, y = body.y - 13;
+  Object.assign(w.ships.find(s => s.id === "a-1"), { x, y, layer: 0, vx: 0, vy: 0 });
+  deliverContact(w, { id: "site-ray", ownerId: "a-1", layer: 0, kind: "bearing", epoch: 0,
+    receiverX: x, receiverY: y, bearing: 0, bearingSigma: .005, channel: "scout" });
+  const { page, drafts, errors } = await planningPage(t, w);
+  const before = await drafts();
+  const point = await page.evaluate(({ x, y }) => {
+    const ui = window.__systemUI, s = ui.state;
+    s.selected.clear(); s.layer = 0; s.follow = null;
+    s.camera = { ...s.camera, x: x + 10000, y, radius: 14800 };
+    ui.render(); ui.draw();
+    const marker = s.markers.find(m => m.id === "site-ray");
+    return { x: marker.x, y: marker.y };
+  }, { x, y });
+  await page.mouse.move(point.x, point.y);
+  const inspection = page.locator("#contactBands");
+  await inspection.waitFor();
+  assert.match(await inspection.innerText(), /13 km from .* center at measurement\s*Range unknown/);
+  await page.screenshot({ path: ".test-work/bearing-site.png" });
+  await page.mouse.click(point.x, point.y);
+  await page.mouse.move(36, 400);
+  await page.keyboard.press("Escape");
+  await inspection.waitFor({ state: "hidden" });
+  assert.deepEqual(await drafts(), before);
+  assert.deepEqual(errors, []);
+});
+
+test("Coordinate previews a moving track, compares mixed hulls and stages one reversible flight edit", { skip: !chromium }, async t => {
+  const w = S.create(1573, 125);
+  for (const side of ["a", "b"]) S.deploy(w, side, S.initialPlan(side, w.entryBearings[side], w.arrival));
+  for (const [i, s] of w.ships.entries()) if (s.side === "a")
+    Object.assign(s, { x: 135000 + i * 100, y: 3200 + i * 35, vx: 3, vy: -2, layer: 2 });
+  deliverContact(w, { id: "local-estimate", ownerId: "a-1", layer: 2, kind: "track", epoch: 0,
+    x: 137000, y: 3700, vx: 3, vy: -2, positionSigma: 60, velocitySigma: .03, observations: 3 });
+  const { page, ready, drafts, observation, errors } = await planningPage(t, w);
   const open = async () => {
     await findMapObject(page, "local-estimate");
     await openMapContext(page, "local-estimate", "contact");
     await page.click('[data-context-action="coordinate-encounter"]');
     await page.waitForSelector("#encounter[open]");
   };
-  await ready();
   await findMapObject(page, "a-1");
   await page.click("#continueRemaining");
   await ready();
