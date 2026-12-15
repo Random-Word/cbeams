@@ -1347,6 +1347,8 @@ body[data-instrument=system] .planner.selection-moving { user-select:none; }
 #targetParameterLabel { white-space:nowrap; }
 #targetParameterField input { flex:1; min-width:0; }
 .target-param-status { display:block; min-height:1.35em; margin-top:4px; color:#e8c5ff; overflow-wrap:anywhere; }
+.target-parameter.orbit-parameter { border-color:var(--cyan); color:var(--cyan); }
+.orbit-parameter input, .orbit-parameter .target-param-status { color:inherit; }
 .target-param-status[data-error=true] { color:var(--amber); }
 .order-staged-flash { animation:leg-staged-sweep .8s ease-out both; }
 #flightLegs.order-staged-rail { animation:leg-staged-rail .8s ease-out both; }

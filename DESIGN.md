@@ -191,7 +191,8 @@ readable text. Keep each signal attached to its existing meaning.
 
 ### Secondary
 - **Allied Electric Blue** (`own`) and **Enemy Red-Magenta** (`enemy`): fleet affiliation and delivered threat marks.
-- **Orbital Amber** (`amber`): bodies, gateways and important time markers.
+- **Orbital Amber** (`amber`): stars, gateways and important time markers.
+- **Planets and moons**: filled blue (`#8ec9eb` rim) and blue-grey (`#b2c8d6` rim) discs at the map clock. Use faint hollow dashed rings for forecasts and cyan dashed tracks for orbit drafts.
 - **Intelligence Violet** (`violet`): intelligence, cargo and post-match truth framing.
 - **Confirmation Green** (`valid`): deployment, sealing and capture progress.
 - **Fault Coral** (`bad`): invalid budgets, failures and corrective warnings.

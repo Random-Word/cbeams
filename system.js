@@ -11788,18 +11788,13 @@
   function visibleBody(body) {
     return crossLayerStyle(0).visible || targetBodyIds().has(body.id);
   }
-  function layerStroke(layer, width = UI.canvasStyle.reference, bodyId = null) {
-    const style = crossLayerStyle(layer, bodyId);
-    if (style.faded) { ctx.lineWidth = Math.min(width, style.width); ctx.shadowBlur = 0; ctx.stroke(); }
-    else UI.glowStroke(ctx, width);
-  }
   function bodyRadius(body, t) {
     return UI.mapGlyphRadius(body, body.radius * celestialScale(t));
   }
-  function drawBodyGlyph(body, q, radius, relic) {
+  function drawBodyGlyph(body, q, radius, relic, surfaceRadius) {
     const style = crossLayerStyle(0, body.id);
     ctx.save(); ctx.globalAlpha *= style.alpha;
-    const options = { glow: !style.faded, width: style.faded ? style.width : UI.canvasStyle.secondary };
+    const options = { surfaceRadius, glow: !style.faded, width: style.faded ? style.width : UI.canvasStyle.secondary };
     const shape = UI.mapGlyph(ctx, body, q, radius, options), evidence = UI.relicMarkerKind(relic, body.id);
     const relicRadius = evidence === "relic-fix" || evidence && display.overlays.evidence ? Math.max(12, radius + 4) : 0;
     if (relicRadius) UI.mapGlyph(ctx, { kind: evidence }, q, relicRadius, options);
@@ -11818,7 +11813,7 @@
       const scale = state.view.rules.layerScales[state.layer];
       const radius = b.orbitRadius * scale * t.scale;
       if (radius < 3) continue;
-      ctx.strokeStyle = (moon ? "#b5a0ff" : "#ffbd38") + (style.faded ? "" : "40"); ctx.lineWidth = style.width;
+      ctx.strokeStyle = moon ? "#233744" : "#254256"; ctx.lineWidth = UI.canvasStyle.reference;
       ctx.setLineDash(moon ? [2, 4] : [5, 6]); ctx.beginPath(); ctx.arc(center.x, center.y, radius, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
       const count = UI.orbitArrowCount(radius);
       if (!count) continue;
@@ -11921,57 +11916,60 @@
     }
     return bodyArcCache.get(key);
   }
-  const bodyColor = body => body.kind === "moon" ? "#b5a0ff" : "#ffbd38";
+  const bodyColor = UI.bodyColor;
   const bodyTimeTag = seconds => Time.tag(seconds).replace(/^T/, "");
   const arrivalTimeTag = seconds => bodyTimeTag(seconds).replace(/^\+0h0?/, "+");
   function arrivalRange(seconds) {
     const first = arrivalTimeTag(Math.min(...seconds)), last = arrivalTimeTag(Math.max(...seconds));
     return first === last ? first : `${first}–${last}`;
   }
-  function strokeBodyArc(bodyId, horizon, t, color, width = 1.5) {
+  function strokeBodyArc(bodyId, horizon, t, color) {
     const points = cachedBodyArc(bodyId, horizon, t);
-    ctx.strokeStyle = color; ctx.setLineDash([]); ctx.beginPath();
+    ctx.save(); ctx.shadowBlur = 0; ctx.lineWidth = 1; ctx.strokeStyle = color + "70"; ctx.setLineDash([2, 4]); ctx.beginPath();
     points.forEach((pose, i) => {
       const p = t.point(celestialPoint(pose));
       if (!i) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
     });
-    layerStroke(0, width, bodyId);
+    ctx.stroke(); ctx.restore();
   }
-  function bodyGhost(t, body, pose, time, kind, color, alpha, fill = false) {
-    const q = t.point(celestialPoint(pose)), radius = Math.max(6, body.radius * celestialScale(t));
-    const style = crossLayerStyle(0, body.id);
-    ctx.save(); ctx.globalAlpha *= alpha; ctx.strokeStyle = color; ctx.lineWidth = style.faded ? style.width : 1.5; ctx.setLineDash([]);
+  function bodyGhost(t, body, pose, time, kind, color) {
+    const q = t.point(celestialPoint(pose)), radius = Math.max(bodyRadius(body, t), body.radius * celestialScale(t));
+    ctx.save(); ctx.globalAlpha *= kind === "body-arrival" ? .62 : .48;
+    ctx.shadowBlur = 0; ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.setLineDash([3, 4]);
     ctx.beginPath(); ctx.arc(q.x, q.y, radius, 0, Math.PI * 2); ctx.stroke();
-    // Never wash the entire viewport when zoomed tightly onto a star or large body ghost.
-    if (fill && radius <= Math.min(t.width, t.height) * 0.42) { ctx.globalAlpha *= .1; ctx.fillStyle = color; ctx.fill(); }
     ctx.restore();
     state.bodyHorizonMarkers.push({ id: body.id, kind, ...q, radius: Math.max(10, radius), time });
     return q;
   }
   function drawBodyHorizons(t, label) {
-    state.bodyHorizons = []; state.bodyHorizonMarkers = []; state.bodyTurnTicks = [];
-    if (isViewingPast()) return;
+    state.bodyHorizons = []; state.bodyHorizonMarkers = []; state.bodyTurnTicks = []; state.bodyGhosts = [];
+    const o = state.view, targets = targetBodyIds();
+    // At system scale a moon can cover its parent. Paint the inspected destination last.
+    const rank = b => targets.has(b.id) || state.picked === b.id ? 2 : b.kind === "moon" ? 0 : 1;
+    const bodies = o.bodies.filter(visibleBody).sort((a, b) => rank(a) - rank(b));
+    if (isViewingPast()) return bodies;
     ctx.save(); const alpha = ctx.globalAlpha;
-    const o = state.view, horizon = mapHorizon(), targets = targetBodyIds();
+    const horizon = mapHorizon();
     const arrivals = bodyArrivals();
     const duration = o.phase === "deployment" ? o.commandLimits?.defaultDuration ?? o.rules.strategicTurn : Number($("duration").value);
-    for (const body of o.bodies.filter(b => b.parentId && visibleBody(b)).sort((a, b) => (b.kind === "moon") - (a.kind === "moon"))) {
+    for (const body of bodies) {
+      if (!body.parentId) continue;
       const style = crossLayerStyle(0, body.id); ctx.globalAlpha = alpha * style.alpha;
       const relevant = targets.has(body.id), hovered = state.hoverBody === body.id, focused = state.picked === body.id;
-      const arcEnd = Math.max(horizon, ...arrivals.filter(a => a.bodyId === body.id).map(a => a.time - o.time));
-      const pose = Time.bodyPose(o.bodies, body.id, o.time + horizon), color = bodyColor(body);
       const live = t.point(celestialPoint(Time.bodyPose(o.bodies, body.id, state.mapEpoch ?? o.time)));
       state.bodyHorizonMarkers.push({ id: body.id, kind: "body-live", ...live, radius: Math.max(9, body.radius * celestialScale(t)) });
-      if (display.overlays.orbits || relevant && !arrivals.some(a => a.bodyId === body.id)) {
-        strokeBodyArc(body.id, arcEnd, t, color);
-        const q = bodyGhost(t, body, pose, o.time + horizon, "body-horizon", color, .45);
+      const hasArrival = arrivals.some(a => a.bodyId === body.id);
+      const scrubbing = state.mapEpoch !== null;
+      if (!hasArrival && (relevant || display.overlays.orbits && (scrubbing || focused))) {
+        const pose = Time.bodyPose(o.bodies, body.id, o.time + horizon), color = bodyColor(body);
+        strokeBodyArc(body.id, horizon, t, color);
+        const q = bodyGhost(t, body, pose, o.time + horizon, "body-horizon", color);
         const basis = o.phase === "deployment" ? assemblyBodyRoute() ? "geometric seed horizon" : "first turn" : "forecast";
-        if (!style.faded && (hovered || focused || relevant) && !arrivals.some(a =>
-          a.bodyId === body.id && (Math.abs(a.time - o.time - horizon) < 1 || state.selected.size > 1 && !hovered && !focused)))
+        if (!style.faded && (hovered || focused || relevant))
           label({ ...q, labelKey: `body-horizon:${body.id}` }, `${body.name} · ${bodyTimeTag(horizon)} · ${basis}`, color, 13, true);
-        state.bodyHorizons.push({ bodyId: body.id, start: o.time, time: o.time + horizon, arcEnd: o.time + arcEnd, pose, ...q });
+        state.bodyHorizons.push({ bodyId: body.id, start: o.time, time: o.time + horizon, pose, ...q });
       }
-      if ((relevant || hovered || focused) && duration > 0 && duration < horizon &&
+      if ((relevant || scrubbing && hovered || focused) && duration > 0 && duration < horizon &&
         (display.overlays.orbits || relevant)) {
         const p = Time.bodyPose(o.bodies, body.id, o.time + duration), q = t.point(celestialPoint(p));
         const next = t.point(celestialPoint(Time.bodyPose(o.bodies, body.id, o.time + duration + 1)));
@@ -11986,12 +11984,12 @@
       }
     }
     ctx.restore();
+    drawBodyArrivals(t, label, arrivals);
+    return bodies;
   }
-  function drawBodyArrivals(t, label) {
-    state.bodyGhosts = [];
-    if (isViewingPast()) return;
+  function drawBodyArrivals(t, label, arrivals) {
     const groups = new Map(), hover = state.hoverArrivalPath;
-    for (const a of bodyArrivals()) {
+    for (const a of arrivals) {
       const key = state.selected.size > 1 ? a.bodyId : `${a.bodyId}:${a.index}:${a.time}`;
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(a);
@@ -12005,8 +12003,8 @@
       const style = crossLayerStyle(0, body.id);
       const color = bodyColor(body);
       ctx.save(); ctx.globalAlpha *= style.alpha;
-      strokeBodyArc(a.bodyId, (exact ? a.time : shown.at(-1).time) - state.view.time, t, color, 2);
-      const q = bodyGhost(t, body, a.pose, a.time, "body-arrival", color, .85, true);
+      strokeBodyArc(a.bodyId, (exact ? a.time : shown.at(-1).time) - state.view.time, t, color);
+      const q = bodyGhost(t, body, a.pose, a.time, "body-arrival", color);
       if (!style.faded) {
         const time = arrivalTimeTag(a.time - state.view.time);
         const status = a.seed ? "geometric seed" : a.confirmed ? "arrival" : a.geometry ? "capture geometry" : "forecast end";
@@ -12023,7 +12021,8 @@
         if (a.from) {
           const from = t.point(celestialPoint(a.from)); ctx.beginPath(); ctx.moveTo(from.x, from.y); ctx.lineTo(end.x, end.y); ctx.stroke();
         }
-        ctx.setLineDash([]); ctx.beginPath(); ctx.moveTo(end.x, end.y); ctx.lineTo(q.x, q.y); ctx.stroke();
+        ctx.strokeStyle = color + "70"; ctx.beginPath(); ctx.moveTo(end.x, end.y); ctx.lineTo(q.x, q.y); ctx.stroke();
+        ctx.setLineDash([]); ctx.strokeStyle = a.draft ? "#00e5ff" : color;
         ctx.strokeRect(end.x - 3, end.y - 3, 6, 6);
       }
       ctx.restore();
@@ -12389,7 +12388,7 @@
   }
   function drawTimeMap(t, label, circle, view) {
     const epoch = state.mapEpoch, now = state.view, past = isViewingPast();
-    state.timeView = view; state.bodyGhosts = [];
+    state.timeView = view;
     const clockLabel = past ? elapsed(epoch) : `PROJECTED · ${elapsed(epoch)}`;
     if ($("phaseReadout").textContent !== clockLabel) $("phaseReadout").textContent = clockLabel;
     const tracked = view.contacts.filter(c => c.kind === "track").length;
@@ -12401,16 +12400,15 @@
     $("objectiveScore").title = past ? "Own recorded boundary score, not later outcomes." : "Live score at NOW; no score prediction.";
     $("objectiveScore").setAttribute("aria-label", `${$("objectiveScore").textContent}. ${$("objectiveScore").title}`);
     drawOrbitalTracks(t, now.bodies, epoch);
-    drawBodyHorizons(t, label);
-    for (const b of now.bodies.filter(visibleBody)) {
+    for (const b of drawBodyHorizons(t, label)) {
       const pose = celestialPoint(Time.bodyPose(now.bodies, b.id, epoch)), q = t.point(pose);
       const radius = bodyRadius(b, t);
       const color = bodyColor(b);
-      drawBodyGlyph(b, q, radius, view.relic);
+      drawBodyGlyph(b, q, radius, view.relic, b.radius * celestialScale(t));
       if (state.layer === 0) state.markers.push({ id: b.id, name: b.name, kind: "body", ...q, radius: Math.max(12, radius) });
       if (state.layer !== 0) {
         state.fadedMarkers.push({ id: b.id, name: b.name, kind: "body", ...q, layer: 0, radius: 10 });
-        if (targetBodyIds().has(b.id)) label({ ...q, labelKey: `body:${b.id}` }, `${b.name} · L0`, "#ffcf68", 14, true);
+        if (targetBodyIds().has(b.id)) label({ ...q, labelKey: `body:${b.id}` }, `${b.name} · L0`, color, 14, true);
         continue;
       }
       const candidate = view.relic?.candidates?.find(c => c.bodyId === b.id);
@@ -12485,7 +12483,6 @@
         const q = t.point(p); ctx.strokeRect(q.x - 5, q.y - 5, 10, 10);
         label({ ...q, labelKey: `ship:${path.id}` }, `${now.own.find(s => s.id === path.id)?.name || path.id} ${path.draft ? "△ draft" : "◇ standing"}`, path.draft ? "#00e5ff" : "#8cafff", 8, true);
       }
-      drawBodyArrivals(t, label);
     }
     collectArcDiscs(t);
     const localTimeContacts = view.contacts.filter(local);
@@ -12739,7 +12736,7 @@
     threatLayer.hidden = progressLayer.hidden = o.phase === "deployment";
     if (o.phase !== "deployment") { renderThreats(t); renderMapProgress(t); }
     drawOrbitalTracks(t, o.bodies, o.time);
-    drawBodyHorizons(t, label);
+    const mapBodies = drawBodyHorizons(t, label);
     drawOtherLayers(t, label);
     drawSquadrons(t, label);
     if (o.phase === "deployment" && state.layer === o.arrival.layer) {
@@ -12808,13 +12805,14 @@
       if (featured && !state.exitMarkers.some(m => m.id === g.id && local(m)))
         label({ ...q, labelKey: `gateway:${g.id}` }, `L${state.layer} → L${g.toLayer}`, "#a5ece2", state.picked === g.id || state.hoverGateway === g.id ? 14 : 8);
     }
-    for (const b of o.bodies.filter(visibleBody)) {
+    for (const b of mapBodies) {
       const q = t.point(celestialPoint(b)), radius = bodyRadius(b, t);
-      if (q.x + radius < 0 || q.x - radius > t.width || q.y + radius < 0 || q.y - radius > t.height) continue;
-      const relicRadius = drawBodyGlyph(b, q, radius, o.relic);
+      const surfaceRadius = b.kind === "star" ? radius : Math.max(radius, b.radius * celestialScale(t));
+      if (q.x + surfaceRadius < 0 || q.x - surfaceRadius > t.width || q.y + surfaceRadius < 0 || q.y - surfaceRadius > t.height) continue;
+      const relicRadius = drawBodyGlyph(b, q, radius, o.relic, surfaceRadius);
       if (state.layer !== 0) {
         state.fadedMarkers.push({ id: b.id, name: b.name, kind: "body", ...q, layer: 0, radius: Math.max(14, radius) });
-        if (targetBodyIds().has(b.id)) label({ ...q, labelKey: `body:${b.id}` }, `${b.name} · L0`, "#ffcf68", 14, true);
+        if (targetBodyIds().has(b.id)) label({ ...q, labelKey: `body:${b.id}` }, `${b.name} · L0`, bodyColor(b), 14, true);
         continue;
       }
       const candidate = o.relic.candidates?.find(c => c.bodyId === b.id);
@@ -12969,7 +12967,6 @@
       }
     }
     surfaceConsentControl(t);
-    drawBodyArrivals(t, label);
     ctx.lineWidth = 1;
     const location = o.relic.location, fix = relicDisplayLocation();
     const ownCargoGroups = [...new Map((o.relic.ownCargo || []).map(c => [c.shipId, { ...c,
@@ -15272,13 +15269,14 @@
     let orbitHandle;
     if (orbitTarget) {
       const q = t.point(orbitTarget), radius = (orbitTarget.radius + orbit.altitude) * t.scale;
-      circle(orbitTarget, orbitTarget.radius + orbit.altitude, "#ddabff", [5, 4]);
-      if (radius < 18) circle(orbitTarget, 18 / t.scale, "#ddabff", [5, 4]);
       const visualRadius = Math.max(18, radius);
+      const draft = orbitDraft && !state.view.submitted, ink = draft ? "#00e5ff" : "#8cc6ff";
+      if (draft && orbit.hold !== "station") UI.draftOrbit(ctx, q.x, q.y, visualRadius, orbit.direction);
+      else circle(orbitTarget, visualRadius / t.scale, ink, draft ? [6, 4] : []);
       orbitHandle = { x: q.x + (radius < 18 ? 24 : radius), y: q.y, center: q, kind: "target-handle", radius: 12 };
       label({ x: q.x, y: q.y - Math.min(visualRadius + 14, 52) },
-        `ORBIT · ${number(orbit.altitude)} km · ${state.view.submitted ? "SEALED" : orbitDraft ? "DRAFT" : "STANDING"}`, "#ddabff", 29, true);
-      if (radius < 18) state.targetBounds.push({ x: q.x - 18, y: q.y - 18, w: 36, h: 36 });
+        `ORBIT · ${number(orbit.altitude)} km · ${state.view.submitted ? "SEALED" : orbitDraft ? "DRAFT" : "STANDING"}`, ink, 29, true);
+      state.targetBounds.push({ x: q.x - visualRadius, y: q.y - visualRadius, w: visualRadius * 2, h: visualRadius * 2 });
     }
     if (markerFlight && !state.prototypes.some(d => d.shipId === p.shipId) && local(p.target)) {
       const leg = markerFlight, q = t.point(p.target);
@@ -15296,7 +15294,7 @@
     }
     if (handle && !state.view.submitted) {
       if (handle.kind) {
-        ctx.strokeStyle = "#e2b1ff"; ctx.strokeRect(handle.x - 5, handle.y - 5, 10, 10);
+        ctx.strokeStyle = handle === orbitHandle ? "#00e5ff" : "#e2b1ff"; ctx.strokeRect(handle.x - 5, handle.y - 5, 10, 10);
         state.markers.unshift(handle);
       }
       state.parameterHandle = handle;
@@ -15312,6 +15310,7 @@
     if (!handle) return;
     const p = state.parameter, status = $("targetParameterStatus"),
       failure = state.routeFailures.get(p.shipId), error = failure ? routeFailureText(failure) : state.previewError;
+    el.classList.toggle("orbit-parameter", p.kind === "orbit");
     const text = error || (state.previewing ? "Previewing…" : `${targetParameterReadout(p, false)} · ${["guard", "relay"].includes(p.kind) ? "Prototype" : "Draft"}`);
     status.dataset.error = String(!!error);
     if (status.textContent !== text) status.textContent = text;
@@ -15319,12 +15318,14 @@
       left: map.left + r.x - 8, right: map.left + r.x + r.w + 8,
       top: map.top + r.y - 8, bottom: map.top + r.y + r.h + 8,
     });
-    const protectedRects = [...mapOverlayObstacles(el), ...[...state.targetBounds,
-      ...state.markers.filter(m => ["ship", "gateway", "contact", "target-handle"].includes(m.kind))
-        .map(m => ({ x: m.x - m.radius, y: m.y - m.radius, w: m.radius * 2, h: m.radius * 2 }))].map(rect)];
+    const markers = state.markers.filter(m => ["ship", "gateway", "contact", "target-handle"].includes(m.kind));
+    if (p.kind === "orbit") markers.push(...state.bodyHorizonMarkers.filter(m => m.id === p.target.id && m.kind !== "body-live"));
+    const anchorRects = state.targetBounds.map(rect);
+    const protectedRects = [...mapOverlayObstacles(el), ...anchorRects,
+      ...markers.map(m => rect({ x: m.x - m.radius, y: m.y - m.radius, w: m.radius * 2, h: m.radius * 2 }))];
     const r = el.getBoundingClientRect(), position = UI.placeOverlay({ width: r.width, height: r.height,
       x: map.left + handle.x, y: map.top + handle.y, protectedRects,
-      anchorRects: state.targetBounds.map(rect),
+      anchorRects,
       obstacles: UI.hudObstacles([el]) });
     el.style.left = `${position.left}px`; el.style.top = `${position.top}px`;
   }
@@ -15526,7 +15527,7 @@
         marker?.kind === "leg-end" ? "Drag along the path to change burn duration. Later legs move with it." :
         marker?.kind === "contact" ? contactInspection(marker.contact).join("\n") :
         marker?.kind === "gateway" ? `${marker.sites ? marker.sites.map(s => s.layers.join("↔")).join(" · ") + ". " : ""}Double-click: view other side (${display.keys.viewGateway.toUpperCase()} on map).` :
-        bodyMarker ? `${state.view.bodies.find(b => b.id === bodyMarker.id).name} · public orbital motion. Orbits (${display.keys.orbits.toUpperCase()}): bright arc is the forecast horizon; outline is its end. Green tick is the requested turn upper bound. Target arrivals stay visible.` :
+        bodyMarker ? `${state.view.bodies.find(b => b.id === bodyMarker.id).name} · ${bodyMarker.kind === "body-live" ? "Position at the map clock" : bodyMarker.kind === "body-turn" ? "Requested turn upper bound" : `Projected position ${arrivalTimeTag(bodyMarker.time - state.view.time)}`}. Orbits (${display.keys.orbits.toUpperCase()}): reference tracks. Selected flights keep their forecast.` :
         routeBurn?.ambiguous ? "Forecasts overlap. Select a ship or zoom in to pick its course." :
         routeBurn ? `${regroupName(routeBurn.shipId)} · +${number(routeBurn.time - state.view.time)} s · Ctrl/Cmd-drag for direction and thrust; Ctrl/Cmd-click places a burn.` :
           state.hoverTime !== null ? `+${number(state.hoverTime - state.view.time)} s` : "";

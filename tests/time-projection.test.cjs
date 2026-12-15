@@ -139,22 +139,10 @@ test("body horizons, target arrivals and turn ticks respect overlays, public lay
       c.url = `http://127.0.0.1:${server.address().port}`;
       const solver = require("./ux/scenarios/deployment-solver.cjs");
       await solver.steps[0].run(c);
-      let data = await page.evaluate(() => {
+      assert.ok(await page.evaluate(() => {
         const s = window.__systemUI.state;
-        return { horizons: s.bodyHorizons, now: s.view.time, duration: s.view.commandLimits.defaultDuration,
-          orbiting: s.view.bodies.filter(b => b.parentId).length };
-      });
-      assert.equal(data.horizons.length, data.orbiting);
-      assert.ok(data.horizons.every(h => h.time === data.now + data.duration), "assembly uses the actual first-turn default");
-      const hover = await page.evaluate(() => {
-        const s = window.__systemUI.state, h = s.bodyHorizons.find(h => h.bodyId === "planet-1");
-        const r = document.querySelector("#map").getBoundingClientRect();
-        return { x: r.left + h.x, y: r.top + h.y };
-      });
-      await page.mouse.move(hover.x, hover.y);
-      assert.ok(await page.evaluate(() => window.__systemUI.state.labelBounds.some(l => /first turn/.test(l.text))),
-        "hover reveals the assembly horizon basis without labelling every body");
-      await page.mouse.move(1800, 800);
+        return s.layerDrawing.orbits.length > 1 && !s.bodyHorizons.length && !s.bodyGhosts.length;
+      }), "assembly shows reference tracks without projecting every body");
       await solver.steps[1].run(c); await solver.steps[2].run(c);
       assert.equal(await page.evaluate(() => window.__systemUI.state.bodyGhosts[0]?.seed), true,
         "assembly's unverified candidate is explicitly geometric");
@@ -167,8 +155,8 @@ test("body horizons, target arrivals and turn ticks respect overlays, public lay
         return { horizons: s.bodyHorizons, ghosts: s.bodyGhosts, ticks: s.bodyTurnTicks,
           labels: s.labelBounds.map(l => l.text), now, layer: s.layer, selected: [...s.selected] };
       });
-      data = await snapshot();
-      assert.ok(data.horizons.length > 1);
+      let data = await snapshot();
+      assert.equal(data.horizons.length, 0, "the selected arrival replaces the generic endpoint");
       assert.ok(data.ghosts.some(g => data.selected.includes(g.pathId)), "L0 selected body flight has an arrival ghost");
       assert.ok(data.ticks.length > 0, "requested turn is separate from the longer forecast");
       const tick = data.ticks[0], bounds = await page.locator("#map").boundingBox();
@@ -195,12 +183,17 @@ test("body horizons, target arrivals and turn ticks respect overlays, public lay
       assert.ok(data.ghosts.length > 0, "selected target remains contextual on L2");
       await page.keyboard.press("l");
       assert.ok((await snapshot()).ghosts.length > 0, "All layers permits cross-layer target geometry");
-      await page.keyboard.press("l"); await page.keyboard.press("0"); await page.keyboard.press("o");
+      await page.keyboard.press("l"); await page.keyboard.press("Shift+0"); await page.keyboard.press("o");
       const before = await snapshot();
+      assert.equal(before.layer, 0);
       await page.locator("#mapTime").fill(String(before.now + 300));
-      assert.deepEqual((await snapshot()).horizons, before.horizons, "scrubbing cannot shift the horizon arc");
+      const scrubHorizons = (await snapshot()).horizons;
+      assert.ok(scrubHorizons.length > 1, "forward scrub reveals the other orbital forecasts");
+      await page.locator("#mapTime").fill(String(before.now + 400));
+      assert.deepEqual((await snapshot()).horizons, scrubHorizons, "scrubbing cannot shift the horizon arc");
       await page.locator("#map").press("End"); await clearMapSelection(page);
       if ((await snapshot()).selected.length) await clearMapSelection(page);
+      assert.equal((await snapshot()).horizons.length, 0, "NOW clears unrelated forecasts with Orbits still on");
       await page.locator("#map").focus(); await page.keyboard.press("o");
       data = await snapshot();
       assert.deepEqual(data.selected, []);

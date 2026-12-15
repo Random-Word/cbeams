@@ -179,7 +179,7 @@ window.CbeamsSiteCourses = function ({ subjects, currentKey, stage, frame, draw,
         if (nodes.has(p)) continue;
         nodes.add(p);
         ctx.setLineDash([]);
-        if (p === review.body) label(q, `${p.name} · L0 estimate`, "#ffbd38", 24, true);
+        if (p === review.body) label(q, `${p.name} · L0 estimate`, UI.bodyColor(p), 24, true);
         else if (p.toLayer != null) {
           UI.mapGlyph(ctx, p, q);
           label(q, `L${p.layer} → L${p.toLayer} · ${gatewayName(p, true)}`, "#ffbd38", 23, true);
@@ -376,12 +376,14 @@ window.CbeamsSiteCourses = function ({ subjects, currentKey, stage, frame, draw,
       const [x, y] = project(pose(b, now), now);
       if (!local && b.parentId && b.orbitRadius * scale > 6) {
         const parent = bodies.find(p => p.id === b.parentId);
-        ring(...project(pose(parent, now), now), b.orbitRadius * scale, "#34536a");
+        ring(...project(pose(parent, now), now), b.orbitRadius * scale, "#254256");
       }
-      ring(x, y, Math.max(3, b.radius * scale), b.id === body.id ? "#ffbd38" : "#977e59");
+      const radius = Math.max(b.id === body.id ? 6 : 3, b.radius * scale);
+      if (x + radius < 0 || x - radius > chart.width || y + radius < 0 || y - radius > chart.height) continue;
+      UI.mapGlyph(ctx, b, { x, y }, radius, { glow: false, width: 1 });
       if (b.id === body.id) {
-        ctx.fillStyle = "#ffbd38"; ctx.fillText(b.name, x + (local ? 125 : 15), y - 14);
-        if (local) ring(x, y, (b.radius + rules.orbitAltitude) * scale, "#ffbd3890");
+        ctx.fillStyle = UI.bodyColor(b); ctx.fillText(b.name, x + (local ? 125 : 15), y - 14);
+        if (local) UI.draftOrbit(ctx, x, y, (b.radius + rules.orbitAltitude) * scale);
       }
     }
     const counts = new Map(), gates = new Set();

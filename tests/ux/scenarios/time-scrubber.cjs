@@ -62,7 +62,8 @@ module.exports = {
       });
       c.assert.ok(Math.abs(reached.time - reached.arrival) <= .500001, "one-second slider reaches the nearest arrival epoch");
       c.assert.ok(reached.distance <= reached.roundingAllowance, "cursor body's pose agrees with the arrival ghost within slider quantization");
-      c.assert.match(await c.page.textContent("#timeReadout"), /projected/);
+      c.assert.match(await c.page.textContent("#phaseReadout"), /^PROJECTED/);
+      c.assert.match(await c.page.textContent("#timeReadout"), /view only/);
       c.assert.equal(await facts(c), c.before);
       await clearInstrument(c);
     }, shot: true },
@@ -140,7 +141,7 @@ module.exports = {
       c.assert.ok(past.rays.every(r => r.receivedAt <= past.epoch)); c.assert.deepEqual(past.ghosts, []);
       c.assert.ok(past.contacts.some(p => p.layer === c.recordedLayer && (p.kind === "bearing" || Number.isFinite(p.x))),
         "recorded mode retains earlier delivered bearings or tracks");
-      c.assert.match(await c.page.textContent("#playbackNotice"), /Viewing recorded turn/);
+      c.assert.match(await c.page.textContent("#playbackNotice"), /^PLAYBACK/);
       c.assert.equal(await c.page.isVisible("#fireControlStatus"), false, "recorded geometry does not show current fire-control feedback");
       await c.saveJSON("recorded-evidence", past);
       c.assert.ok(past.trail.length > 1, "recorded navigation contains an actual earlier own track");

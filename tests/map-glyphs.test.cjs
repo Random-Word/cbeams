@@ -6,6 +6,7 @@ const objects = [{ kind: "star" }, { kind: "planet" }, { kind: "moon" },
 function context() {
   const calls = [];
   const ctx = { calls, shadowBlur: 0, globalAlpha: .4, stack: [],
+    createLinearGradient() { return { addColorStop() {} }; },
     save() { this.stack.push({ shadowBlur: this.shadowBlur, globalAlpha: this.globalAlpha }); },
     restore() { Object.assign(this, this.stack.pop()); },
     stroke() { calls.push(["stroke", this.lineWidth, this.shadowBlur, this.globalAlpha]); },
@@ -31,6 +32,16 @@ test("body cores stay readable at distant zoom and radius growth is bounded", ()
     assert.equal(UI.mapGlyphRadius(object, -5), tiny);
   }
   assert.ok(UI.mapGlyphRadius(objects[3]) < UI.mapGlyphRadius(objects[1]));
+});
+test("at orbital zoom the filled surface reaches the physical limb without expanding the glyph hit area", () => {
+  for (const body of objects.slice(1, 3)) {
+    const ctx = context(), core = UI.mapGlyphRadius(body, 46);
+    UI.mapGlyph(ctx, body, { x: 100, y: 100 }, core, { surfaceRadius: 46 });
+    assert.ok(core < 46);
+    const fill = ctx.calls.findIndex(c => c[0] === "fill");
+    assert.deepEqual(ctx.calls[fill - 1], ["arc", 100, 100, 46, 0, Math.PI * 2]);
+    assert.ok(ctx.calls.filter(c => c[0] === "stroke").every(c => !c[2]));
+  }
 });
 test("faded glyphs preserve their silhouettes and alpha, with no halo or second stroke", () => {
   for (const object of [...objects, { kind: "relic-candidate" }, { kind: "relic-fix" }]) {

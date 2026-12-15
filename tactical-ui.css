@@ -836,6 +836,8 @@ body[data-instrument] .instrument-help h3 { margin:0; font-size:var(--fs-title);
 .map-key { display: grid; gap: 8px; margin: 16px 0; padding: 0; list-style: none; }
 .map-key li { display: flex; align-items: center; gap: 12px; }
 .map-key svg { flex: 0 0 28px; width: 28px; height: 28px; color: var(--amber); }
+.map-key [data-map-glyph="planet"] svg { color: #8ec9eb; fill: #153b54; }
+.map-key [data-map-glyph="moon"] svg { color: #b2c8d6; }
 .map-key .evidence-glyph { color: var(--violet); }
 /* Rules v18 module signatures: deceiver band task, observer analysis, contact spectrum strip. */
 .band-task { display:flex; align-items:center; gap:6px; flex-wrap:wrap }
