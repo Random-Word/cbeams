@@ -2302,16 +2302,6 @@
       if (x < 0 || x + w > viewport.width || (side === 1 ? x - anchor : anchor - x - w) < 8) return null;
       return x;
     }
-    // Fan recorded evidence away from the ray or uncertainty circle. Fall back to
-    // ordinary compact slots around obstacles without moving the mark itself.
-    if (label.evidence) {
-      const first = previous?.side || (label.crossFix ? -1 : 1);
-      const gap = Math.max(52, (label.markRadius || 0) + 24);
-      for (const side of [first, -first]) for (const d of evidenceSlots) {
-        const r = trySlot(leftEdge(side, gap), side === 1 ? d : -d - h, side);
-        if (r) return r;
-      }
-    }
     const rn = leftEdge(1, 15), ln = leftEdge(-1, 15), rf = leftEdge(1, 28), lf = leftEdge(-1, 28);
     function trySide(side, slots, retainedDy) {
       const near = side === 1 ? rn : ln, far = side === 1 ? rf : lf;
@@ -2326,6 +2316,22 @@
         if (r) return r;
       }
       return null;
+    }
+    if (label.evidence) {
+      const first = previous?.side || (label.crossFix ? -1 : 1);
+      const gap = Math.max(52, (label.markRadius || 0) + 24);
+      for (const side of [first, -first]) {
+        const x = leftEdge(side, gap);
+        for (const d of evidenceSlots) {
+          const r = trySlot(x, side === 1 ? d : -d - h, side);
+          if (r) return r;
+        }
+        // Keep a moving caption on its side when only the wide fan is blocked.
+        if (side === previous?.side) {
+          const r = trySide(side, mapLabelSlots, previous.dy);
+          if (r) return r;
+        }
+      }
     }
     if (previous?.side) {
       const { side, dy } = previous;

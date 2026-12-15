@@ -46,6 +46,16 @@ test("a blocked map label moves to a nearby slot, then flips only when its side 
   assert.equal(place(label, [], flipped).side, flipped.side);
 });
 
+test("recorded evidence stays on its side when the wide caption runs into a panel", () => {
+  const viewport = { width: 500, height: 500 }, label = { x: 200, y: 240, fit: true, evidence: true };
+  const first = UI.placeMapLabel(label, 80, viewport, [], []);
+  const panel = { x: 310, y: 0, w: 190, h: 500 };
+  const next = UI.placeMapLabel(label, 80, viewport, [panel], [], first);
+  assert.ok(next.x > label.x && next.x + next.w <= panel.x);
+  const moved = UI.placeMapLabel({ ...label, x: 290 }, 80, viewport, [panel], [], next);
+  assert.ok(moved.x + moved.w < 290);
+});
+
 test("map labels prefer a near slot on either side and recover from far offsets", () => {
   const viewport = { width: 500, height: 600 }, label = { x: 240, y: 300, fit: true };
   const place = (l, obstacles, previous) => UI.placeMapLabel(l, 80, viewport, obstacles, [], previous);
