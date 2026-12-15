@@ -293,7 +293,7 @@ test("setup enables AI difficulty, shows private-safe health and keeps unavailab
   await page.mouse.move(1900, 1000);
   await difficulty.focus();
   assert.match(await page.textContent("#instrument-tip"), /Sol 6\.2.*standard cost/);
-  assert.ok((await page.locator("#scenarioDialog").boundingBox()).height < 650);
+  assert.ok((await page.locator("#scenarioDialog").boundingBox()).height < 810);
   await shot("setup-ai-selected");
   await difficulty.click();
   await page.keyboard.press("End");

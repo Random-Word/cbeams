@@ -1421,7 +1421,7 @@
       ...(finite(target.epoch) ? { evidenceEpoch: target.epoch, age } : {}) };
   }
   const routeAssumptions = "Estimate only: straight segments at current own local speed, instant steering and gateway crossing, frozen public body poses; ignores gravity, acceleration, braking, obstacles and combat. Not a guidance forecast or proof of feasibility.";
-  const poweredRouteAssumptions = "Estimate only: accelerate from rest once, carry speed through instant gateway crossings, and add turn time at junctions. Frozen public target; no terminal braking. Ignores current velocity, gravity, obstacles and combat. Not a guidance forecast.";
+  const poweredRouteAssumptions = "Estimate only: accelerate from rest once, carry speed through instant gateway crossings, and add turn time at junctions. Frozen public target; no terminal braking. Ignores current velocity, gravity, obstacles and combat. Not a guidance forecast. Transit rank can differ from orbit arrival order. Preview the first orbit leg for its goal time.";
   function poweredLimits(view, ship) {
     const a = ship.acceleration, cap = ship.maxSpeed ?? view.rules.maxSpeed ?? Parameters.maxSpeed;
     if (!(finite(a) && a > 0 && finite(cap) && cap > 0)) return null;

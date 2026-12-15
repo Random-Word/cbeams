@@ -129,7 +129,11 @@ test("1920 public replay keeps three-frame evidence, perspectives and terminal r
       time, turn, mode: "strategic", phase: time === 30000 ? "complete" : "planning", boundary: true, bodies,
       publicRelicSites: sites, clock: { simulatedTimeLimit: 30000, remaining: 30000 - time },
       score: { a: 0, b: 0 }, ships: side === "truth" ? [ship("a"), ship("b")] : [ship(side)],
-      contacts: [], events: time === 30000 ? [{ time, type: "simulated-time-limit" }] : [],
+      contacts: side === "b" && time === 600 ? [
+        { id: "C3", x: 0, y: -2500, positionSigma: 140, epoch: 599, channel: "passive-cross-fix" },
+        { id: "C1", x: 0, y: -2500, positionSigma: .3, epoch: 600 },
+        { id: "C2", kind: "bearing", bearing: 0, ownerId: "b-1", deliveredAt: 598 },
+      ] : [], events: time === 30000 ? [{ time, type: "simulated-time-limit" }] : [],
       relic: { mobile: { tracks: side === "b" && time >= 600 ? [{ id: "b-delivered-only",
         fix: { x: 2000, y: 2000, epoch: 600, positionSigma: 100, layer: 0 } }] : [] } },
       outcome: time === 30000 ? { time, winner: "a", reason: "simulated-time-limit", materialScore: { a: 12, b: 4 } } : null,
@@ -196,8 +200,15 @@ test("1920 public replay keeps three-frame evidence, perspectives and terminal r
     try {
       await page.addInitScript(() => {
         const clear = CanvasRenderingContext2D.prototype.clearRect, text = CanvasRenderingContext2D.prototype.fillText;
-        CanvasRenderingContext2D.prototype.clearRect = function (...args) { window.__replayLabels = []; return clear.apply(this, args); };
-        CanvasRenderingContext2D.prototype.fillText = function (...args) { (window.__replayLabels ||= []).push(String(args[0])); return text.apply(this, args); };
+        CanvasRenderingContext2D.prototype.clearRect = function (...args) {
+          window.__replayLabels = []; window.__contactLabels = []; return clear.apply(this, args);
+        };
+        CanvasRenderingContext2D.prototype.fillText = function (...args) {
+          const [textValue, x, y] = args;
+          (window.__replayLabels ||= []).push(String(textValue));
+          if (/\bC[123]\b/.test(textValue)) window.__contactLabels.push({ text: textValue, x, y, w: this.measureText(textValue).width });
+          return text.apply(this, args);
+        };
       });
       await page.route("http://public-replay.test/**", async route => {
         const url = new URL(route.request().url()), chunk = url.pathname.match(/\/chunks\/(a|b|truth)\/0$/);
@@ -242,6 +253,13 @@ test("1920 public replay keeps three-frame evidence, perspectives and terminal r
       assert.equal(await page.locator("#selection").isVisible(), true);
       await page.focus("#map"); await page.keyboard.press("f");
       await capture("replay-public-middle", "At600 seconds Side B sees only its now-delivered cargo evidence and static public body details, not the terminal ranking.");
+      const contacts = await page.evaluate(() => window.__contactLabels);
+      assert.equal(contacts.length, 3);
+      assert.ok(contacts.some(l => l.text.includes("Cross-fix · ±140 km")));
+      assert.ok(contacts.some(l => l.text.includes("C1 · ±0.3 km")));
+      assert.ok(contacts.some(l => l.text.includes("0° · No range")));
+      for (const a of contacts) for (const b of contacts) if (a !== b)
+        assert.ok(Math.abs(a.y - b.y) >= 16 || a.x + a.w <= b.x || b.x + b.w <= a.x);
       await page.selectOption("#eventKind", "relic-extracted|score"); await page.locator("#event").focus(); await page.keyboard.press("Enter");
       await page.waitForFunction(() => window.replayState().frame.time === 30000);
       assert.equal(await page.textContent("#outcomeResult"), "Side A won");
@@ -318,7 +336,7 @@ test("replay map plays, seeks exact cargo/topology epochs, switches perspective 
         const chunk = url.pathname.match(/\/chunks\/(a|b|truth)\/0$/);
         if (chunkGate && chunk) await chunkGate;
         return route.fulfill({ contentType: "application/json", body: JSON.stringify(chunk ? samples.map(f => f[chunk[1]]) :
-          url.pathname === "/api/replays" ? { matches: [{ id, createdAt: "2026-10-01T00:00:00Z", status: index.completed ? "complete" : "unfinished",
+          url.pathname === "/api/replays" ? { matches: [{ id: index.id, createdAt: "2026-10-01T00:00:00Z", status: index.completed ? "complete" : "unfinished",
             sourceHash: index.sourceHash, seed: 1, turn: 7, duration: 70, score: { a: 1, b: 1 } }], diagnostics } :
           { status: "ready", index }) });
       }
@@ -363,11 +381,22 @@ test("replay map plays, seeks exact cargo/topology epochs, switches perspective 
     assert.equal(await page.textContent("#outcomeResult"), "", "Truth does not silently reveal the final result");
     await page.selectOption("#perspective", "a");
     await page.waitForFunction(() => window.replayState().perspective === "a" && window.replayState().frame);
-    await page.click("#outcomeToggle");
-    assert.equal(await page.textContent("#outcomeResult"), "Draw", "Explicit expansion permits the post-match reveal at t=0");
+    await page.locator("#scrub").evaluate(el => { el.value = 30; el.dispatchEvent(new Event("input")); });
+    await page.waitForFunction(() => window.replayState().frame?.time === 30);
+    await page.getByRole("button", { name: "Skip to final result" }).click();
+    await page.waitForFunction(() => window.replayState().frame?.time === 70);
+    assert.equal(await page.textContent("#outcomeResult"), "Draw");
+    assert.equal(await page.textContent("#score"), "At 70.0 s · A 1 : 1 B");
     await shot("result-expanded");
+    await page.getByRole("button", { name: "Back to 30.0 s" }).click();
+    await page.waitForFunction(() => window.replayState().frame?.time === 30);
+    assert.equal(await page.textContent("#outcomeRows"), "");
+    assert.equal(await page.textContent("#score"), "At 30.0 s · A 1 : 0 B");
+    await page.evaluate(() => localStorage.setItem("cbeams.replay.resultCollapsed", "false"));
     await page.reload(); await page.waitForFunction(() => window.replayState?.().frame);
-    assert.equal(await page.textContent("#outcomeResult"), "Draw", "An explicitly chosen expand preference persists");
+    assert.equal(await page.textContent("#outcomeResult"), "", "Old expansion preferences must never reveal results");
+    await page.click("#outcomeToggle");
+    await page.waitForFunction(() => window.replayState().frame?.time === 70);
     await page.click("#outcomeToggle");
     assert.equal(await page.locator("#outcomeDetails").isVisible(), false);
     await shot("card-collapsed");
@@ -377,6 +406,7 @@ test("replay map plays, seeks exact cargo/topology epochs, switches perspective 
     await page.focus("#outcomeToggle"); await page.keyboard.press("Space");
     assert.equal(await page.locator("#outcomeDetails").isVisible(), true);
     assert.equal(await page.evaluate(() => window.replayState().playing), false, "Space activates focused controls, not playback");
+    await page.reload(); await page.waitForFunction(() => window.replayState?.().frame);
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.waitForFunction(() => window.replayState().reducedMotion);
     await page.locator("#scrub").evaluate(el => { el.value = 5; el.dispatchEvent(new Event("input")); });
@@ -435,7 +465,7 @@ test("replay map plays, seeks exact cargo/topology epochs, switches perspective 
     assert.equal(await page.evaluate(() => window.replayState().followCargo), "m1");
     await page.selectOption("#eventKind", "relic-extracted|score"); await page.click("#event");
     await page.waitForFunction(() => window.replayState().frame?.time === 30);
-    assert.equal(await page.textContent("#score"), "A 1 : 0 B");
+    assert.equal(await page.textContent("#score"), "At 30.0 s · A 1 : 0 B");
     assert.equal(await page.locator("#eventTicks button").count(), 3);
     assert.ok((await page.textContent("#eventLabel")).includes("Relic extracted"));
     assert.ok(!(await page.textContent("#eventLabel")).includes("relic-extracted"));
@@ -508,14 +538,42 @@ test("replay map plays, seeks exact cargo/topology epochs, switches perspective 
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
     await page.click("#closeArchive");
     assert.equal(await page.locator("#archiveDialog").evaluate(e => e.open), false);
+    await page.click("#outcomeToggle");
+    await page.waitForFunction(() => window.replayState().frame?.time === 70);
+    assert.equal(await page.textContent("#outcomeResult"), "Draw");
+    index.id = "00000000-0000-4000-8000-000000000004";
     index.completed = false;
+    index.capture = { complete: false, gaps: [{ from: 30, to: 40 }] };
     await page.click("#archive");
     await page.getByRole("button", { name: /UNFINISHED/ }).click();
     await page.waitForFunction(() => window.replayState()?.frame && window.replayState().index.completed === false);
+    assert.equal(await page.evaluate(() => window.replayState().matchId), index.id);
     assert.match(await page.textContent("#status"), /UNFINISHED POSTMORTEM/);
+    assert.match(await page.textContent("#status"), /Side A · delivered evidence · Replay gap/);
+    assert.equal(await page.textContent("#outcomeResult"), "");
+    assert.equal(await page.textContent("#outcomeRows"), "");
+    await page.locator("#scrub").evaluate(el => { el.value = 35; el.dispatchEvent(new Event("input")); });
+    await page.waitForFunction(() => document.getElementById("epoch").textContent.includes("Replay gap"));
+    assert.equal(await page.evaluate(() => window.replayState().frame), null);
+    assert.equal(await page.textContent("#score"), "A — : — B");
+    await page.focus("#map"); await page.keyboard.press("End");
+    await page.waitForFunction(() => window.replayState().frame?.time === 70);
     assert.equal(await page.textContent("#outcomeResult"), "Unfinished");
     assert.ok(!(await page.textContent("#outcome")).includes("Completed"));
     await shot("unfinished-archive");
+    index.completed = true;
+    index.capture.gaps = [{ from: 60, to: 70 }];
+    samples.pop();
+    await page.reload(); await page.waitForFunction(() => window.replayState?.().frame);
+    await page.click("#outcomeToggle");
+    await page.waitForFunction(() => document.getElementById("epoch").textContent.includes("Replay gap"));
+    assert.equal(await page.textContent("#outcomeResult"), "", "A completed index cannot stand in for a missing terminal frame");
+    assert.equal(await page.textContent("#score"), "A — : — B");
+    await shot("missing-terminal-frame");
+    await page.getByRole("button", { name: "Back to 0.0 s" }).click();
+    await page.waitForFunction(() => window.replayState().frame?.time === 0);
+    index.completed = false;
+    delete index.capture;
     const duration = 10136.96715325553, previousTime = duration - 30;
     samples.splice(0, samples.length, ...[0, previousTime, duration].map((time, n) => {
       const common = { ...samples[0].a, time, turn: n === 2 ? 28 : 27, phase: "planning", boundary: true };

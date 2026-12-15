@@ -195,6 +195,8 @@
     const horizontal = [[side.right + gap, y], [side.left - width - gap, y]];
     if (rail) horizontal.push([side.right + gap, above], [side.right + gap, below]);
     const positions = sideRoot ? horizontal.concat(vertical) : vertical.concat(horizontal);
+    if (mark.classList.contains("is-tutorial") && node.matches("#shipFlight"))
+      positions.unshift([(box.left + box.right - width) / 2, above]);
     for (const [left, top] of positions.slice()) {
       for (const delta of [24, -24, 48, -48, 96, -96, 144, -144])
         positions.push([left + delta, top], [left, top + delta]);
@@ -365,7 +367,7 @@
       </div>
       <output id="adjutantNotice" role="status" hidden></output>
       <div id="adjutantBar">
-        <button type="button" id="adjutantToggle" aria-expanded="false" aria-controls="adjutantPanel">${icon("wave")}ADJUTANT</button>
+        <button type="button" id="adjutantToggle" aria-expanded="false" aria-controls="adjutantPanel">${icon("wave")}<span>ADJUTANT</span></button>
         ${button("adjutantMute", "Mute and stop speech", "sound", 'aria-pressed="false"')}
         ${button("adjutantLive", "Start Adjutant Live voice (V)", "live", 'aria-keyshortcuts="V" aria-pressed="false" aria-disabled="true"')}
         <button type="button" id="adjutantBriefing" hidden>${icon("play")}Briefing</button>
@@ -947,13 +949,14 @@
       writeTranscript(transcript, []);
       log.replaceChildren(); blockedClip = null; $("Briefing").hidden = true; voice.stop();
     }
-    function onView({ matchId, side, turn, intro, captainLines = [], sealed = false }) {
+    function onView({ matchId, side, turn, intro, compactBriefing = false, captainLines = [], sealed = false }) {
       if (typeof matchId !== "string" || !matchId || !["a", "b"].includes(side)) return;
       const key = `${matchId}:${side}`;
       const changed = transcript?.key !== key;
       if (changed) {
         void liveLink?.stop({ immediate: true });
-        expand(!collapsed, { focus: false });
+        $("Toggle").querySelector("span").textContent = compactBriefing ? "ADJUTANT · Briefing" : "ADJUTANT";
+        expand(!collapsed && !compactBriefing, { focus: false });
         request?.abort(); request = null; voice.stop();
         clearPings();
         introAttempts.clear();

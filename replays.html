@@ -22,8 +22,8 @@
 </nav>
 <output id="status" aria-live="polite">Choose a recorded expedition.</output>
 <aside id="outcome" hidden aria-label="Post-match result">
-  <button id="outcomeToggle" aria-expanded="false" aria-controls="outcomeDetails" data-tip="Reveal the post-match result, or watch to the end. Explicit expand/collapse choices are remembered."><span>Result</span><span class="outcome-chevron" aria-hidden="true"></span></button>
-  <div id="outcomeDetails" hidden><h2 id="outcomeResult"></h2><dl id="outcomeRows"></dl></div>
+  <button id="outcomeToggle" aria-expanded="false" aria-controls="outcomeDetails"><span>Skip to final result</span><span class="outcome-chevron" aria-hidden="true"></span></button>
+  <div id="outcomeDetails" hidden><h2 id="outcomeResult"></h2><dl id="outcomeRows"></dl><button id="backToTime" hidden></button></div>
 </aside>
 <aside id="selection" hidden aria-label="Selected object"></aside>
 <aside id="forensicPanel" hidden aria-label="Forensic reference">
@@ -32,7 +32,7 @@
   <details><summary>Past event records</summary><pre id="rawEvents"></pre></details>
 </aside>
 <footer id="transport" data-tip-anchor>
-  <div class="time-row"><output id="clock">0 s</output><output id="epoch" tabindex="0" data-tip="Compatible positions interpolate between recorded samples. Hardware, cargo, score and delivered evidence stay at the actual frame epoch. Reduced motion disables interpolation, not playback.">Actual frame</output><output id="score" aria-label="Extractions at playback time">A 0 : 0 B</output></div>
+  <div class="time-row"><output id="clock">0 s</output><output id="epoch" tabindex="0" data-tip="Compatible positions interpolate between recorded samples. Hardware, cargo, score and delivered evidence stay at the actual frame epoch. Reduced motion disables interpolation, not playback.">Actual frame</output><output id="score" aria-label="Extractions at playback time">A — : — B</output></div>
   <div class="replay-timeline" data-tip-placement="above">
     <input id="scrub" type="range" min="0" max="1" step="any" value="0" aria-label="Replay time" data-tip="Drag to seek. Only past ticks appear. Comma/period jump between already-reached events; Home/End explicitly skip to the start/end.">
     <div id="eventTicks" aria-label="Past replay events" role="group"></div>
@@ -61,7 +61,7 @@
     <dt>Previous / next reached event</dt><dd><kbd>,</kbd> / <kbd>.</kbd></dd>
     <dt>Past tick selection / jump</dt><dd>Left / right / <kbd>Enter</kbd></dd>
     <dt>Skip to next event</dt><dd><kbd>E</kbd></dd>
-    <dt>Start / end</dt><dd><kbd>Home</kbd> / <kbd>End</kbd></dd>
+    <dt>Start / skip to last frame</dt><dd><kbd>Home</kbd> / <kbd>End</kbd></dd>
     <dt>Layer</dt><dd><kbd>0</kbd> / <kbd>1</kbd> / <kbd>2</kbd></dd>
     <dt>Fit / focus</dt><dd><kbd>F</kbd> / <kbd>C</kbd></dd>
     <dt>Forensic data</dt><dd><kbd>D</kbd></dd>
@@ -69,6 +69,7 @@
     <dt>Pan / zoom</dt><dd>Arrow keys / <kbd>+</kbd> / <kbd>−</kbd></dd>
     <dt>Clear selection</dt><dd><kbd>Escape</kbd></dd>
   </dl>
+  <p>The score follows the recorded frame. Skip to final result jumps to the end. Back returns to your previous time and hides the result. Missing frames are marked as gaps, not reconstructed.</p>
   <a href="/spec.html" target="_blank" rel="noopener">Game specification</a>
 </dialog>
 <script src="ordinary-parameters.js"></script>

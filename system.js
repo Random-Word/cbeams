@@ -608,7 +608,7 @@
     else if (fromPlayback && turnReplay.playback) releaseCaptainReports(state.mapEpoch, turnReplay.playback.live);
     if (state.mapEpoch !== null || !wasLive) canvas.title = "";
     if (state.mapEpoch !== null && !state.timeHUD) {
-      state.timeHUD = ["phaseReadout", "relicSummary", "objectiveScore"].map(id => ({ id, text: $(id).textContent, html: $(id).innerHTML,
+      state.timeHUD = ["phaseReadout", "relicReadout", "objectiveScore"].map(id => ({ id, text: $(id).textContent, html: $(id).innerHTML,
         ariaLabel: $(id).getAttribute("aria-label"), tip: $(id).dataset.tip, title: $(id).title }));
     } else if (state.mapEpoch === null) restoreTimeHUD();
     const past = isViewingPast();
@@ -1129,6 +1129,7 @@
     if (changed && !restored && view.phase === "planning" && view.turn === 0 && !view.submitted && view.patternTest)
       queueMicrotask(() => stageTestPattern(view));
     $("intro").hidden = true;
+    if (!before) $("titleArt")?.remove();
     render();
     if (changed) {
       loadSelection();
@@ -1186,6 +1187,7 @@
       const captainLines = !captainAcknowledgements ? immediateReports : !reports.length ? captainAcknowledgements :
         [...captainAcknowledgements.map(row => ({ ...row, speak: false })), ...immediateReports];
       adjutant.onView({ matchId: state.player.matchId, side: view.side, turn: view.turn,
+        compactBriefing: view.preset === window.TutorialScenario.NAV_REGROUP_ID,
         intro: !window.TutorialScenario.isTutorialPreset(view.preset) && view.turn === 0 && (view.phase === "deployment" ? "intro-deployment" :
           view.phase === "planning" && before?.phase === "deployment" && before.matchId === view.matchId ? "intro-planning" : null),
         captainLines, sealed: sealed || captainAcknowledgements !== null });
@@ -1267,10 +1269,16 @@
     selection: state.fleetSelection, selected: [...state.assemblySelection],
   });
   function saveFleetUndo(label, replacesFleet = false) { fleetHistory.record(captureFleet(), label, replacesFleet); }
+  function fleetBudget() {
+    const { rules, costs, physics } = state.view;
+    const spent = state.plan?.ships.reduce((sum, s) => sum + UI.kitStats(s.modules, physics, costs).cost, 0) ?? 0;
+    return { remaining: rules.budget - spent, exactBudget: rules.deploymentBudgetPolicy === "exact-v1" };
+  }
   function fleetModel() {
     syncArrivalGroups();
     const warnings = Play.sectorObstruction(Play.commander(state.view), state.plan);
     return { ships: state.plan.ships.map(ship => ({ ...ship, laneWarning: warnings.find(w => w.shipId === ship.id) })),
+      ...fleetBudget(),
       scope: `${state.view.matchId}:${state.view.side}`,
       costs: state.view.costs, selectedId: state.fleetSelection,
       pickUnassigned: state.view.preset === window.TutorialScenario.PRESET_ID && state.view.side === "a",
@@ -1375,17 +1383,18 @@
     if (state.fleetSelection && !p.ships.some(s => s.id === state.fleetSelection)) state.fleetSelection = p.ships[0]?.id || null;
     if (arrivalPrecision && (activeArrival()?.id !== arrivalPrecision.groupId ||
       (state.fleetSelection || p.ships[0]?.id) !== arrivalPrecision.shipId)) closeArrivalPrecision(false);
-    fleetEditor.render(fleetModel());
+    const model = fleetModel();
+    fleetEditor.render(model);
     $("fleetDetails").replaceChildren();
-    budget(); renderFleetExamples(); renderAssemblyKit();
+    budget(model); renderFleetExamples(); renderAssemblyKit();
   }
-  function budget() {
+  function budget({ remaining, exactBudget } = fleetBudget()) {
     for (const [id, ready, action] of [["undoFleet", fleetHistory.canUndo, "undo"], ["redoFleet", fleetHistory.canRedo, "redo"]])
       UI.controlAvailability($(id), [!ready && `No assembly edit to ${action}.`, state.view.submitted && "Fleet sealed.", state.busy && "Request in progress."].filter(Boolean));
-    const spent = state.plan.ships.reduce((sum, s) => sum + Object.entries(s.modules).reduce((n, [k, v]) => n + state.view.costs[k] * v, 0), 0);
     const allowance = state.view.rules.budget;
-    const remaining = allowance - spent, exact = state.view.rules.deploymentBudgetPolicy === "exact-v1";
-    $("budget").textContent = UI.budgetReadout(spent, allowance); $("budget").className = "budget-readout" + (remaining < 0 || exact && remaining !== 0 ? " budgetBad" : "");
+    $("budget").textContent = `${allowance - remaining} / ${UI.points(allowance)}`;
+    $("budgetBalance").textContent = !remaining ? "Exact fit" : `${Math.abs(remaining)} ${remaining > 0 ? "left" : "over"}`;
+    $("budgetBalance").classList.toggle("budgetBad", remaining < 0 || exactBudget && remaining !== 0);
     $("deploymentBudgetWarning").hidden = remaining >= 0 || state.view.submitted;
     updateCommitAvailability();
     updateTutorial();
@@ -1603,8 +1612,12 @@
       "side-immobile": `${o.winner === "draw" ? "DRAW" : o.winner === o.side ? "YOUR FLEET WINS" : "OPPONENT WINS"} / FLEET IMMOBILE`,
       "no-relics-remaining": `${o.winner === "draw" ? "DRAW" : o.winner === o.side ? "YOUR FLEET WINS" : "OPPONENT WINS"} / ALL RELICS EXTRACTED`,
       "no-capture-hardware": `${o.winner === "draw" ? "DRAW" : o.winner === o.side ? "YOUR FLEET WINS" : "OPPONENT WINS"} / NO CAPTURE HARDWARE` }[o.outcome?.reason] ||
-      (o.simulation?.predeployed ? o.outcome?.message || "Simulation ended" : "Mission ended: outcome reason unavailable");
-    const status = o.phase === "complete" ? `${terminalReason}${secure || o.outcome?.materielDestroyed ? "" : ` · ${o.objectives?.score.a ?? 0}:${o.objectives?.score.b ?? 0}`} at ${elapsed(o.time)}` :
+      (o.simulation?.predeployed ? o.outcome?.message || "Simulation ended: reason unavailable" :
+        `${o.winner === "draw" ? "Draw" : !["a", "b"].includes(o.winner) ? "Mission ended" :
+          o.winner === o.side ? "Your fleet wins" : "Opponent wins"}: outcome reason unavailable`);
+    const terminalPoints = o.outcome?.materielDestroyed ?? o.outcome?.materialScore;
+    const finalScore = o.outcome?.score ?? o.objectives?.score;
+    const status = o.phase === "complete" ? `${terminalReason}${secure || terminalPoints || !finalScore ? "" : ` · A ${finalScore.a} : ${finalScore.b} B`} · ${elapsed(o.time)}` :
       `${elapsed(o.time)}${o.phase === "planning" && !o.resolving && !o.submitted ? " · Planning · paused" : ""}`;
     const text = status + (o.scenario && o.phase !== "complete" ?
       ` / ${secure ?
@@ -1624,10 +1637,9 @@
         `Game ends at ${limit / 3600}h simulated; extractions, then materiel destroyed (warheads 0), else draw`;
       $("timeLimitCountdown").setAttribute("aria-label", `${elapsed(remaining)} simulated time remaining`);
     }
-    const terminalPoints = o.outcome?.materielDestroyed ?? o.outcome?.materialScore;
     $("timeLimitOutcome").hidden = o.phase !== "complete" || !terminalPoints;
     if (!$("timeLimitOutcome").hidden) {
-      const score = o.outcome.score, points = terminalPoints;
+      const score = finalScore ?? { a: "—", b: "—" }, points = terminalPoints;
       $("timeLimitOutcome").innerHTML = `<table aria-label="Final match tallies"><thead><tr><th></th><th scope="col">A${o.side === "a" ? " · YOU" : ""}</th><th scope="col">B${o.side === "b" ? " · YOU" : ""}</th></tr></thead><tbody><tr><th scope="row">Extractions</th><td>${score.a}</td><td>${score.b}</td></tr><tr><th scope="row">Materiel destroyed · pts</th><td>${points.a}</td><td>${points.b}</td></tr></tbody></table>`;
       if (o.outcome.message) {
         const explanation = document.createElement("p");
@@ -1720,7 +1732,7 @@
     const o = state.view; if (!o) return;
     renderWakeRules();
     if (o.phase === "deployment") {
-      const spent = state.plan?.ships.reduce((sum, s) => sum + Object.entries(s.modules).reduce((n, [k, v]) => n + o.costs[k] * v, 0), 0);
+      const { remaining, exactBudget } = fleetBudget();
       syncArrivalGroups();
       const translated = UI.deploymentPlan(state.plan, o.arrival);
       $("deploymentPrototype").hidden = !translated.invalid && !state.arrivalDraft;
@@ -1737,10 +1749,10 @@
         deploy.innerHTML = o.submitted ? `${UI.icon("lock")}<span role="status">Fleet sealed</span>` :
           o.patternTest ? "Start test" : "Deploy fleet";
       }
-      const difference = spent - o.rules.budget, point = Math.abs(difference) === 1 ? "point" : "points";
+      const difference = -remaining, point = Math.abs(difference) === 1 ? "point" : "points";
       const countIssues = o.submitted || state.busy ? [] : fleetEditor.countIssues();
       const issues = [difference > 0 && `Refund ${difference} excess ${point}.`,
-        o.rules.deploymentBudgetPolicy === "exact-v1" && difference < 0 &&
+        exactBudget && difference < 0 &&
           `Spend ${-difference} remaining ${point}${fleetHistory.canUndo ? ", undo an assembly edit," : ""} or load a fleet doctrine.`,
         !state.plan?.ships.length ? "Add a ship to the fleet." : translated.invalid && translated.message,
         ...arrivalBlockers(state.plan, o),
@@ -1754,6 +1766,8 @@
       UI.deployFeedback(deploy, $("deploymentIssues"), o.submitted ? [] : issues, !!check?.pending,
         [state.busy && "Wait for the current request.", o.submitted && "Fleet deployment is sealed; wait for the opponent.",
           ...countIssues.map(issue => issue.reason)].filter(Boolean));
+      if (!o.submitted && issues.length === 1 && (difference > 0 || difference < 0 && exactBudget))
+        $("deploymentIssues").textContent = `${UI.points(Math.abs(difference))} ${difference > 0 ? "over" : "left"}`;
       const placementIssue = o.arrival.placement?.phase && check?.error?.issues?.find(issue =>
         issue.code?.startsWith("ARRIVAL_PLACEMENT") || issue.code === "ARRIVAL_OVERLAP");
       if (placementIssue) $("deploymentIssues").textContent = placementIssue.message;
@@ -1775,10 +1789,11 @@
         `${failure.message} ${failure.recovery || ""}`.trim();
       if (recovery.textContent !== text) recovery.textContent = text;
       const commit = $("commitStrip").getBoundingClientRect();
-      recovery.style.bottom = `${innerHeight - commit.top + 8}px`;
+      recovery.style.bottom = `${innerHeight - commit.top + 108}px`;
     }
+    const ordersAtBoundary = !timeOff && (o.ownPending || command());
     const coverage = timeOff ? { unaddressed: [], idleContinued: [] } :
-      Commands.orderCoverage(o.own, o.ownPending || command(), o.time, stagedPatternActors(), o);
+      Commands.orderCoverage(o.own, ordersAtBoundary, o.time, stagedPatternActors(), o);
     const unaddressed = coverage.unaddressed;
     const acknowledgementReasons = timeOff ? ["Exit playback or projection to edit live orders."] : [
       state.busy && "Wait for the current request.", o.submitted && "Orders are sealed at this boundary.",
@@ -1787,7 +1802,13 @@
     ].filter(Boolean);
     const awaiting = $("awaitingOrders");
     const liveCoverage = state.mapEpoch === null ? unaddressed : null;
-    UI.orderAcknowledgements(awaiting, $("continueRemaining"), liveCoverage, acknowledgementReasons, true);
+    const disposition = o.transitionFailure ? "Paused" : o.submitted ? `${coverage.total} sealed` :
+      unaddressed.length ? `${unaddressed.length} awaiting` : state.previewing ? "Checking" :
+        state.previewError || state.routeFailures.size ? "Blocked" : `${coverage.total} ready`;
+    UI.orderAcknowledgements(awaiting, $("continueRemaining"), liveCoverage, acknowledgementReasons, true, disposition);
+    if (!timeOff && !unaddressed.length && (state.previewing || state.previewError || state.routeFailures.size || failure))
+      awaiting.dataset.signal = state.previewing && !failure ? "attention" : "hazard";
+    renderShipDisposition(coverage);
     const rosterToggle = $("awaitingRosterToggle"), rosterEl = $("awaitingRoster");
     if (rosterToggle && rosterEl) {
       const showRosterBtn = !acknowledgementReasons.length && unaddressed.length > 0;
@@ -1846,6 +1867,7 @@
     UI.controlAvailability(roll, reasons);
     const revised = changes.filter(c => c.kinds.length !== 1 || c.kinds[0] !== "Continue");
     const continued = changes.length - revised.length;
+    renderTurnReview(ordersAtBoundary, coverage, revised, disposition, reasons);
     const summary = changes.length && `Revised: ${revised.length} · Continued: ${continued}`;
     const orders = $("commitOrders");
     const text = changes.length ? [summary, ...changes.map(c => `${c.name} (${c.id}) · ${c.kinds.join(", ")}`)].join("\n") : "";
@@ -1862,6 +1884,70 @@
       $("acceptArrival").disabled = state.busy || o.submitted || o.phase !== "deployment" || r.searching || r.accepted ||
         !r.candidates?.length || r.planHash !== JSON.stringify(state.plan);
     }
+  }
+  function renderShipDisposition(coverage) {
+    const row = $("shipDisposition");
+    const selected = viewCaps().planning ? selectedOwnShips().filter(s => s.alive) : [];
+    row.hidden = !selected.length;
+    if (row.hidden) return;
+    const one = selected.length === 1 && selected[0], ids = new Set(selected.map(s => s.id));
+    const awaiting = coverage.unaddressed.filter(s => ids.has(s.shipId)).length;
+    const held = coverage.held.filter(s => ids.has(s.shipId)).length;
+    const carried = [...coverage.idleContinued, ...coverage.activeContinued].filter(s => ids.has(s.shipId)).length;
+    const status = state.view.submitted ? "Sealed" : awaiting ? one ? "Awaiting orders" : `${awaiting} awaiting` :
+      held === ids.size ? "Reserve" : carried === ids.size ? "Continue" : "Draft";
+    row.dataset.set = String(!awaiting && status !== "Draft");
+    const text = one ? selectedFlightIntent(one) : "";
+    const html = `${text ? `<span>${esc(text)}</span>` : ""}<strong>${esc(status)}</strong>`;
+    if (row.innerHTML !== html) row.innerHTML = html;
+  }
+  function renderTurnReview(orders, coverage, revised, disposition, reasons) {
+    const o = state.view, panel = $("turnReview"), action = $("turnAction");
+    const awaiting = coverage.unaddressed.length, carried = coverage.idleContinued.length + (coverage.activeContinued?.length || 0);
+    const failure = state.routeFailures.entries().next().value;
+    const error = failure ? `${ownShipName(failure[0])} · ${routeFailureText(failure[1])}` : state.previewError ||
+      state.sortieRecallError || (state.prototypes.length && "Replace unsupported prototype orders before sealing.");
+    panel.hidden = !viewCaps().planning || !!o.transitionFailure || o.resolving ||
+      !(revised.length || carried || coverage.held?.length || o.submitted || o.saved === false || error || state.previewing || state.sortieStaged ||
+        state.wakeRules || orders.duration !== o.commandLimits?.defaultDuration || orders.continueWindows > 1);
+    if (panel.hidden) return;
+    panel.dataset.hazard = String(!!error);
+    $("turnReviewTitle").textContent = o.submitted ? "Orders sealed" : error ? "Check orders" :
+      state.previewing ? "Checking flight paths…" : "Orders this turn";
+    const status = $("turnDisposition");
+    status.dataset.signal = o.submitted || !reasons.length ? "ready" : "attention";
+    status.textContent = o.submitted ? disposition : error ? "Blocked" : reasons.length && !awaiting && !state.previewing ? "Not sealed" : disposition;
+    const lines = revised.slice(0, 2).map(row => {
+      const flight = orders.groups?.find(g => g.shipIds.includes(row.id))?.flight;
+      const leg = flight?.mode === "sequence" ? flight.legs[0] : flight;
+      const kinds = row.kinds.map(kind => flight && kind === UI.glyphs[flight.mode]?.[0] ?
+        [fleetOrder({}, flight), leg?.mode === "burn" && `${number(leg.duration)} s`,
+          flight.legs?.length > 1 && `+${flight.legs.length - 1} ${flight.legs.length === 2 ? "leg" : "legs"}`].filter(Boolean).join(" · ") : kind);
+      return `<div><span>${UI.icon(o.submitted ? "lock" : "draft")}${esc(row.name)}</span><span>${esc(kinds.join(", "))}</span></div>`;
+    });
+    if (revised.length > lines.length) lines.push(`<div>+${revised.length - lines.length} more · Planning status</div>`);
+    if (state.sortieStaged && !o.submitted) lines.push(`<div>${state.sortieStaged.slots.length} sortie slots staged</div>`);
+    if (orders.wakeRules) lines.push("<div>Wake rules changed</div>");
+    const detail = error ? esc(error) : lines.join("");
+    if ($("turnChanges").innerHTML !== detail) $("turnChanges").innerHTML = detail;
+    $("turnCarry").textContent = [carried && `${carried} continue standing orders`,
+      !o.submitted && awaiting && `${awaiting} ${awaiting === 1 ? "needs" : "need"} a decision`,
+      o.saved === false && "Save pending"].filter(Boolean).join(" · ");
+    const next = o.submitted ? null : failure ? ["Review hull"] :
+      state.previewing ? null : state.previewError ? ["Retry forecast", "retryDraftForecast"] :
+      error ? ["Planning status", "commitPhase"] : awaiting ? ["Continue remaining", "continueRemaining"] :
+      planningHead?.continuedRemaining && !metadataHistoryPending ? ["Undo continue", "undoTarget"] :
+      revised.length > 2 ? ["Planning status", "commitPhase"] : null;
+    action.hidden = !next;
+    if (next) {
+      const [label, sourceId] = next, source = sourceId && $(sourceId);
+      action.textContent = label;
+      action.onclick = source ? () => source.click() : () => focusObject(failure[0]);
+      action.dataset.tip = source?.dataset.tip || label;
+      UI.controlAvailability(action, [source?.dataset.unavailableReason, state.busy && "Wait for the current request."].filter(Boolean));
+    }
+    const windows = orders.continueWindows ?? 1;
+    $("turnMaximum").textContent = `${windows > 1 ? `${windows} × ` : ""}${durationText(orders.duration)}`;
   }
   function changedOrders() {
     const ships = new Map(), add = (id, kind) => {
@@ -2517,6 +2603,7 @@
     roll.dataset.computing = String(!off && (state.submitting || state.previewing) && !state.view.resolving && !state.view.submitted);
     roll.textContent = off ? "End Turn" : state.view.resolving ? "Resolving" : state.view.submitted ? "Sealed" :
       state.submitting ? "Validating…" : state.previewing ? "Plotting…" : "End Turn";
+    if (!off && state.view.submitted && !state.view.resolving) roll.insertAdjacentHTML("afterbegin", UI.icon("lock"));
     if (off) roll.setAttribute("aria-label", "End Turn");
     else if (roll.textContent === "End Turn") roll.setAttribute("aria-label", count ?
       `End Turn · ${count} order${count === 1 ? "" : "s"}` : "End Turn · Continue standing orders");
@@ -2611,7 +2698,7 @@
     if (panel.hidden) return;
     const result = Play.publicRoutes(Play.commander(o), ship, body.id), subject = `${ship.id}:${body.id}`;
     if (panel.dataset.subject !== subject) { panel.open = true; panel.dataset.subject = subject; }
-    $("publicRoutesTitle").textContent = `Est. routes (${result.routes.length}) → ${body.name || body.id} · L0`;
+    $("publicRoutesTitle").textContent = `Est. routes (${result.routes.length}) → ${body.name || body.id} · transit only`;
     panel.dataset.tip = result.assumptions;
     const html = result.routes.length ? result.routes.map(route => {
       const first = route.steps[0];
@@ -2771,7 +2858,10 @@
       ...formationEligibility().excluded,
     ].filter(Boolean));
     renderStatus();
-    if (o.phase === "deployment") { fleetEditor.render(fleetModel()); budget(); renderFleetExamples(); renderAssemblyKit(); }
+    if (o.phase === "deployment") {
+      const model = fleetModel();
+      fleetEditor.render(model); budget(model); renderFleetExamples(); renderAssemblyKit();
+    }
     const selectedShips = subjectShips().filter(s => !isMergedShell(s));
     $("selectedName").textContent = selectedShips.length > 1 ? `${selectedShips.length} ships selected` :
       selectedShips.map(s => s.name).join(" / ");
@@ -2986,29 +3076,39 @@
       fix?.kind === "body" ? `${o.relic.settlement ? "Inferred settlement" : "Triangulated"}: ${o.bodies.find(b => b.id === fix.bodyId)?.name}. ${fix.observations} bearings; ${number(fix.baseline)} km baseline.` :
       fix?.kind === "mobile" ? `${fix.stale ? "STALE / " : ""}Mobile estimate. Projected uncertainty ~${number(fix.projectedPositionSigma ?? fix.positionSigma)} km. Fix age ${number(o.time - fix.epoch)} s. Constant velocity; manoeuvres unknown. Anchored candidates are separate.` :
       `${progress}. ${o.relic.signalState === "mobile" ? `${mobile?.stale ? "STALE / " : ""}Mobile evidence${mobile?.age != null ? ` ${number(mobile.age)} s old` : ""}; anchored candidates are separate. ` : ""}Separate sensor positions or change course to improve localization.`;
-    $("relicSummary").textContent = o.relic.carriedByOwn ? `RELIC / ${o.own.find(s => s.id === o.relic.carriedByOwn)?.name}` :
+    $("relicReadout").textContent = o.relic.carriedByOwn ? `RELIC / ${o.own.find(s => s.id === o.relic.carriedByOwn)?.name}` :
       fix?.kind === "body" ? `${o.relic.settlement ? "INFERRED SETTLEMENT" : "FIX"} / ${o.bodies.find(b => b.id === fix.bodyId)?.name}` :
       fix?.kind === "mobile" ? `${fix.stale ? "STALE" : "FIX"} / mobile / ${number(fix.age ?? o.time - fix.epoch)} s / ±${number(fix.projectedPositionSigma ?? fix.positionSigma)} km` :
       o.relic.signalState === "mobile" ? `${mobile?.stale ? "STALE / " : ""}${progress}${mobile?.age != null ? ` / ${number(mobile.age)} s` : ""}` : progress;
     $("relicSummary").hidden = o.phase === "deployment" || o.simulation?.predeployed === true;
-    $("relicSummary").dataset.tip = $("relicStatus").textContent;
+    $("relicReadout").dataset.tip = $("relicStatus").textContent;
     if (o.objectives?.total > 1 && !o.relic.fix) {
       const knownSites = o.relic.anchored?.fixes?.filter(f => !o.relic.securedSites?.[f.bodyId]).length || 0;
       const cargos = o.relic.mobile?.tracks?.length || 0;
       const summary = [knownSites ? `${knownSites} site${knownSites > 1 ? "s" : ""}` : "",
         cargos ? `${cargos} cargo track${cargos > 1 ? "s" : ""}` : ""].filter(Boolean).join(" · ");
-      if (summary) $("relicSummary").textContent = summary;
+      if (summary) $("relicReadout").textContent = summary;
       $("relicStatus").textContent = `${knownSites} independently surveyed sites; ${cargos} delivered cargo tracks; ${o.relic.ownCargo?.length || 0} own cargo. Select a body or cargo on the map. ${progress}.`;
     }
-    if (publicSites(o).length) {
+    const starts = publicSites(o);
+    for (const button of [$("layerSites"), $("shipSites")]) {
+      button.hidden = !starts.length || o.phase !== "planning";
+      if (button.hidden) { button.textContent = ""; continue; }
+      const text = `${starts.length} public ${starts.length === 1 ? "site" : "sites"} · L0`;
+      if (button.textContent !== text) button.innerHTML = UI.icon("site") + text + UI.icon("roster-chevron");
+      button.dataset.tip = "Inspect public starting sites without staging orders. Current occupancy unknown.";
+      UI.controlAvailability(button, [sitePickBlocked()].filter(Boolean));
+    }
+    if (starts.length) {
       const received = $("relicStatus").textContent;
-      $("relicStatus").textContent = `Public at start (t=0): ${publicSites(o).map(site =>
+      $("relicStatus").textContent = `Public at start (t=0): ${starts.map(site =>
         o.bodies.find(body => body.id === site.bodyId).name).join(", ")}. Static starting knowledge only, not current occupancy. ` +
         `No survey prerequisite; own contradictory search results still apply. Received evidence: ${received}`;
-      if (!o.relic.fix && !o.relic.carriedByOwn && o.relic.signalState !== "mobile") $("relicSummary").textContent =
-        `${publicSites(o).length} PUBLIC START SITES · L0${o.relic.mobile?.tracks?.length ? ` · ${o.relic.mobile.tracks.length} received cargo tracks` : ""}`;
+      if (!o.relic.fix && !o.relic.carriedByOwn && o.relic.signalState !== "mobile") $("relicReadout").textContent =
+        [$("layerSites").hidden && `${starts.length} PUBLIC START SITES · L0`,
+          o.relic.mobile?.tracks?.length && `${o.relic.mobile.tracks.length} received cargo tracks`].filter(Boolean).join(" · ");
       $("relicSummary").hidden = false;
-      $("relicSummary").dataset.tip = $("relicStatus").textContent;
+      $("relicReadout").dataset.tip = $("relicStatus").textContent;
     }
     const objectives = o.objectives;
     $("objectiveScore").hidden = !objectives || o.phase === "deployment" ||
@@ -7718,9 +7818,6 @@
     for (const id of ["executionWindow", "executionWindowRange"])
       UI.controlAvailability($(id), standard ? [] : ["Turn length is adjustable only with Standard order windows."]);
     $("budgetSplit").hidden = !Number.isInteger(values.pointsBudget) || values.pointsBudget % 5 !== 0 || values.pointsBudget < 25 || values.pointsBudget > 300;
-    $("budgetSplit").textContent = "Exact budget";
-    $("budgetSplit").dataset.tip = "The editable starting template spends the full allowance. Refunds must be replaced before deployment; both sides receive the same budget.";
-    $("budgetSplit").setAttribute("aria-label", "Full-budget fleet template; fleet rules");
     const fixedMinutes = 10;
     $("decisionCadence").querySelector('[value="fixed-planning"]').textContent = `Fixed planning — ${fixedMinutes} minutes`;
     $("windowDetails").dataset.tip = values.decisionCadence === "fixed-planning" ?
@@ -7737,6 +7834,9 @@
     $("setupAdvanced").open = false; updateSetup();
   }
   for (const id of ["executionWindow", "executionWindowRange"]) $(id).min = minimumCommanderWindow / 60;
+  $("budgetSplit").innerHTML = UI.icon("help");
+  $("budgetSplit").dataset.tip = "The editable starting template spends the full allowance. Refunds must be replaced before deployment; both sides receive the same budget.";
+  $("budgetSplit").setAttribute("aria-label", "Full-budget fleet template; fleet rules");
   if (!publicHosted) humanOption.textContent = "Human (second tab)";
   resetSetup();
   $("scenarioDialog").addEventListener("close", resetSetup);
@@ -7774,7 +7874,8 @@
     $("pointsBudget").value = Math.max(25, Math.min(300, Math.round((Number.isFinite(value) && value >= 0 ? value : 125) / 5) * 5));
     updateSetup();
   });
-  $("newMatch").addEventListener("pointerdown", e => { if ($("newMatch").getAttribute("aria-disabled") === "true") e.preventDefault(); });
+  for (const button of [$("newMatch"), $("newInviteMatch")])
+    button.addEventListener("pointerdown", e => { if (button.getAttribute("aria-disabled") === "true") e.preventDefault(); });
   function validateSetup(forceInvite = false) {
     const values = setupValues();
     if (forceInvite) values.opponent = "external";
@@ -7813,10 +7914,15 @@
       const error = $(id + "Error");
       if (error) { error.textContent = valid ? "" : message; error.hidden = valid; }
     }
-    $("newMatch").setAttribute("aria-disabled", String(invalid.length > 0));
-    $("newMatch").dataset.tip = invalid.length ? invalid.map(([, , message]) => message).join("\n") : "Start a game with these settings";
-    if (invalid.length) $("newMatch").setAttribute("aria-describedby", invalid[0][0] + "Error");
-    else $("newMatch").removeAttribute("aria-describedby");
+    for (const button of [$("newMatch"), $("newInviteMatch")]) {
+      const invite = button.id === "newInviteMatch";
+      const issues = invite ? invalid.filter(([id]) => id !== "opponent" && id !== "opponentDifficulty") : invalid;
+      button.setAttribute("aria-disabled", String(issues.length > 0));
+      button.dataset.tip = issues.length ? issues.map(([, , message]) => message).join("\n") :
+        invite ? "Start a human game and generate a one-time Player B invite link." : "Start a game with these settings";
+      if (issues.length) button.setAttribute("aria-describedby", issues[0][0] + "Error");
+      else button.removeAttribute("aria-describedby");
+    }
     return invalid;
   }
   $("newGameForm").onsubmit = e => {
@@ -7999,6 +8105,13 @@
       inviteInfo.claimed ? "Player B joined" : expired ? "Invite expired" :
         inviteInfo.inviteMode ? "Waiting for Player B" : "No one-time invite";
     field.value = link; field.hidden = !link;
+    const expiry = $("inviteExpiry");
+    expiry.hidden = loading || !inviteInfo?.expiresAt || inviteInfo.claimed || expired;
+    if (!expiry.hidden) {
+      const date = new Date(inviteInfo.expiresAt);
+      expiry.dateTime = date.toISOString();
+      expiry.textContent = `Expires ${date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`;
+    }
     UI.controlAvailability($("copyInviteDialogBtn"), link ? [] : ["No current link to copy."]);
     UI.controlAvailability($("regenerateInviteBtn"), inviteInfo?.claimed ? ["Player B has already joined."] :
       loading ? ["Checking invite status."] : []);
@@ -8077,6 +8190,8 @@
       const name = player.preset === window.TutorialScenario.PRESET_ID ? "Ember Watch" :
         secureSkirmish(player.preset) ? "Combat skirmish" : "Relic Run";
       row.className = "recent-match"; copy.className = "recent-match-copy";
+      copy.id = `recentMatch-${list.childElementCount}`;
+      resume.setAttribute("aria-describedby", copy.id);
       title.textContent = `${name} · Side ${player.side.toUpperCase()}`;
       const phase = typeof player.phase === "string" && player.phase ? player.phase[0].toUpperCase() + player.phase.slice(1) : "Unknown phase";
       meta.textContent = `${phase} · Turn ${Number.isInteger(player.turn) ? player.turn : "—"} · ${player.matchId.slice(0, 8)} · ${relativeTime(player.updatedAt)}`;
@@ -8604,7 +8719,7 @@
     } else saveCachedDraft({ edited: true });
     render(); standingPreview();
   };
-  $("continueWindows").onchange = () => { saveCachedDraft({ edited: true }); renderStatus(); };
+  $("continueWindows").onchange = () => { saveCachedDraft({ edited: true }); renderStatus(); renderCommit(); };
   const missionGroups = { Flight: ["coast", "burn", "rendezvous", "intercept", "strike", "waypoint", "sequence", "formation"],
     Relic: ["capture", "escape"], Layer: ["translate", "crash-translate"] };
   $("missionToolbar").innerHTML = Object.entries(missionGroups).map(([group, modes]) =>
@@ -8797,10 +8912,12 @@
     $(id).addEventListener("focusout", () => queueMicrotask(() => renderCommit()));
   $("continueRemaining").onclick = () => {
     if (isViewingPast() || $("continueRemaining").getAttribute("aria-disabled") === "true") return;
+    const before = planningHead;
     state.continued = [...new Set([...state.continued,
       ...Commands.orderCoverage(state.view.own, command(), state.view.time, stagedPatternActors()).unaddressed.map(ship => ship.shipId)])];
     if (state.lastValidDraftSnapshot) state.lastValidDraftSnapshot.orders.continued = [...state.continued];
     saveCachedDraft({ edited: true });
+    if (planningHead && planningHead !== before) planningHead.continuedRemaining = true;
     render(); missionContext(); draw();
     confirmOrderStaged("Continue standing orders", { element: $("continueRemaining") });
   };
@@ -9122,14 +9239,10 @@
     return null;
   }
   const stripIcons = {
-    officer: '<path d="M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2z"/><circle cx="12" cy="7" r="4"/>',
-    pause: '<path d="M9 5v14m6-14v14"/>',
-    play: '<path d="M8 5l11 7-11 7z"/>',
     holdFire: '<path d="M5 5l14 14m-14-2 5-5m4-4 5-5"/>',
-    standard: '<path d="M3 12l18-7v14zM10 12h11"/>',
+    standard: '<path d="M3 6H11M16 6H21M3 17H7M12 17H21M11 3H16V9H11ZM7 14H12V20H7Z"/>',
     eliminate: '<path d="M12 2l9 10-9 10-9-10zM12 7l4 5-4 5-4-5z"/>',
     regroup: '<path d="M2 9l4-3 4 3v6l-4 3-4-3zM14 9l4-3 4 3v6l-4 3-4-3zM10 12h4"/>',
-    more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
     aim: '<circle cx="12" cy="12" r="6"/><path d="M12 2v5m0 10v5M2 12h5m10 0h5"/>',
     sync: '<path d="M3 8h17l-4-4M21 16H4l4 4"/>',
     settings: '<path d="M9 3h6l1 3 3 1 2 4-2 2v3l-3 3-3-1-2 2-4-2v-3l-3-2 1-4 3-1z"/><circle cx="12" cy="12" r="3"/>',
@@ -9665,7 +9778,7 @@
   function stripControl(id, label, icon, text, tip, reasons = [], pressed, badge = "") {
     const b = $(id), isSlot = b.parentElement.id === "shipCommandStrip";
     const html = `${icon ? stripIcon(icon) : ""}${text ? `<span>${esc(text)}</span>` : ""}` +
-      (isSlot && !["shipOrders", "shipRevert"].includes(id) ? `<i class="slot-led" aria-hidden="true"></i>` : "") +
+      (isSlot && pressed !== undefined ? `<i class="slot-led" aria-hidden="true"></i>` : "") +
       (badge ? `<span class="slot-eligibility" aria-hidden="true">${badge}</span>` : "");
     if (b.innerHTML !== html) b.innerHTML = html;
     b.setAttribute("aria-label", label);
@@ -9694,7 +9807,7 @@
     summary.setAttribute("aria-label", orderState);
     summary.title = orderState;
     summary.setAttribute("role", "img");
-    const seal = o.submitted ? UI.icon("lock") : "";
+    const seal = o.submitted ? UI.icon("lock") : draft ? UI.icon("draft") : "";
     if (summary.innerHTML !== seal) summary.innerHTML = seal;
     stripName.textContent = one ? one.name : `${selected.length} ships`;
     const moveHint = `Drag or use arrow keys to move the strip. ${display.keys.dock.toUpperCase()} re-docks it.`;
@@ -9769,7 +9882,7 @@
     const heldIds = o.submitted ? o.ownPending?.hold || [] : state.held;
     const held = mixedState(ids.map(id => heldIds.includes(id)));
     const reserve = slot("shipHoldContinue", held === true ? "Continue standing orders" : "Hold reserve",
-      held === true ? "pause" : "play", "Set an explicit standing-order disposition.", reservable, "Revert the staged order first.", held);
+      held === true ? "continue-orders" : "hold-reserve", "Set an explicit standing-order disposition.", reservable, "Revert the staged order first.", held);
     reserve.onclick = () => {
       const ids = reservable.map(s => s.id);
       targetSnapshot(ids);
@@ -9779,7 +9892,7 @@
       saveCachedDraft({ edited: true }); render();
     };
     const intent = one && state.mapEpoch === null ? `${orderState} · ${selectedFlightIntent(one)}\n` : "";
-    const flight = slot("shipFlight", "Flight edit", "burn",
+    const flight = slot("shipFlight", "Flight edit", "flight",
       intent + `Ctrl/Cmd-drag on map to plot a burn, or press ${display.keys.burn.toUpperCase()} to add one.`, commandable,
       "Hull is not editable at this boundary.", ships.some(s => !!shipDraft(s)?.flight));
     flight.setAttribute("aria-expanded", String(state.openSocket?.task === "flight"));
@@ -9838,8 +9951,8 @@
     slot("shipRegroup", "Regroup", "regroup", `Split or transfer modules (${regroupKeys()}).`,
       commandable.filter(s => selected.length === 1 && local(s) && canEditRegroup(s) && s.inventory.length),
       selected.length > 1 ? "Select one hull." : "Hull unavailable for regrouping.", state.openSocket?.task === "regroup");
-    slot("shipOrders", "Orders", "more", "Contextual orders", commandable);
-    slot("shipCaptain", "Captain briefing and watch", "officer", "Captain briefing and watch", commandable, "",
+    slot("shipOrders", "Orders", "orders", "Contextual orders", commandable);
+    slot("shipCaptain", "Captain briefing and watch", "captain", "Captain briefing and watch", commandable, "",
       state.openSocket?.task === "captain");
     const extract = slot("shipExtract", "Extract", "escape", "Stage extraction toward the outer boundary.",
       eligible(s => !!s.carryingRelic && !!s.modules.drive), "Requires own relic cargo and operational drives.");
@@ -9946,6 +10059,26 @@
   function placeShipStrip(position) {
     shipStrip.style.left = `${position.x}px`; shipStrip.style.top = `${position.y}px`;
   }
+  function dockShipSites(t, geometry) {
+    const button = $("shipSites");
+    if (!geometry || button.hidden || state.mapEpoch !== null) return;
+    const { x, y } = stripPosition, width = button.offsetWidth, height = button.offsetHeight;
+    const { map, objectRects, routes } = geometry;
+    const obstacles = UI.hudObstacles([shipStrip]).map(r => ({ left: r.left - map.left, right: r.right - map.left,
+      top: r.top - map.top, bottom: r.bottom - map.top })).concat(objectRects);
+    for (const top of [y - height - 8, y + shipStrip.offsetHeight + 8]) {
+      if (top < 8 || top + height > t.height - 8) continue;
+      for (const left of [x + shipStrip.offsetWidth - width, x]) {
+        const box = { left, top, right: left + width, bottom: top + height };
+        if (obstacles.some(r => stripOverlaps(box, r)) || routes.some(([a, b]) => UI.segmentIntersectsRect(a, b, box, 2))) continue;
+        button.style.left = `${left - x}px`; button.style.top = `${top - y}px`;
+        button.style.visibility = "";
+        return;
+      }
+    }
+    // The same list stays available in Orders and below the layer selector.
+    button.style.visibility = "hidden";
+  }
   function stripDock(t) {
     if (shipStrip.hidden || !stripState) return;
     if (stripPosition && drag?.moved) return;
@@ -9959,12 +10092,13 @@
     const routes = subjectRouteSegments(t, ships), objects = stripMapObjects();
     const objectRects = objects.map(stripObjectRect)
       .filter(r => r.right > 0 && r.left < t.width && r.bottom > 0 && r.top < t.height);
+    const geometry = { map, objectRects, routes };
     if (previous && !previous.redock) {
       const { x, y, height: priorHeight } = previous, socket = state.openSocket;
       const box = { left: x, top: y, right: x + width, bottom: y + height };
       const outside = box.left < 8 || box.top < 76 || box.right > t.width - 8 || box.bottom > t.height - 12;
       if (previous.manual) {
-        if (!outside && !hulls.some(h => stripOverlaps(box, UI.selectionHullRect(h)))) return;
+        if (!outside && !hulls.some(h => stripOverlaps(box, UI.selectionHullRect(h)))) return geometry;
         finishStripMove(true, false);
       } else if (previous.key === key && !outside && !(height > priorHeight &&
         UI.hudObstacles([shipStrip, planner]).some(r => stripOverlaps(box,
@@ -9972,9 +10106,9 @@
         previous.height = height;
         if (shipStripLocked() || wheelFrame ||
             socket && !state.calloutReanchor && planner.dataset.socketPosition === `${socket.subjectKey}:${socket.task}` &&
-            calloutLocked(document.activeElement !== canvas && document.activeElement !== $("socketTitle"), false)) return;
+            calloutLocked(document.activeElement !== canvas && document.activeElement !== $("socketTitle"), false)) return geometry;
         const coversObject = objectRects.some(rect => stripOverlaps(box, rect));
-        if (previous.camera === camera && !coversObject && !routes.some(([a, b]) => UI.segmentIntersectsRect(a, b, box, 2))) return;
+        if (previous.camera === camera && !coversObject && !routes.some(([a, b]) => UI.segmentIntersectsRect(a, b, box, 2))) return geometry;
       }
     }
     const ship = ships.find(local) || ships[0], anchor = t.point(ship);
@@ -10004,6 +10138,7 @@
       y: Math.max(76, Math.min(t.height - height - 90, anchor.y + 40)) };
     placeShipStrip(safe);
     stripPosition = { subject, key, camera, height, cycle, x: safe.x, y: safe.y };
+    return geometry;
   }
   function moveShipStrip(x, y) {
     if (!stripPosition || stripPosition.subject !== stripSubject()) return;
@@ -10979,7 +11114,9 @@
   function centerCamera(point, radius, reanchor = true) {
     if (reanchor) state.calloutReanchor = true;
     const planner = document.querySelector(".planner");
-    const r = canvas.getBoundingClientRect(), safe = UI.safeViewportRect(reanchor ? [planner] : [], r);
+    // Auto-docked controls follow the new camera; their old bounds belong to the previous selection.
+    const moving = !stripPosition?.manual && !shipStripLocked();
+    const r = canvas.getBoundingClientRect(), safe = UI.safeViewportRect(reanchor ? [planner, moving && shipStrip] : [], r);
     const pad = safe.width && safe.height ? { left: safe.left - r.left, right: r.right - safe.right,
       top: safe.top - r.top, bottom: r.bottom - safe.bottom } : UI.mapInsets(canvas, []);
     if (state.view?.phase === "deployment") { pad.left = Math.max(pad.left, 180); pad.top = Math.max(pad.top, 180); pad.bottom = Math.max(pad.bottom, 80); }
@@ -12178,9 +12315,12 @@
       ctx.restore();
     }
   }
+  function contactRingRadius(c, t) {
+    return Math.max(5, Math.min(80, (c.positionSigma || 1) * t.scale));
+  }
   function drawContactFix(c, q, t, view) {
     const swept = !!c.sweptClear, stale = !!c.stale, aging = Play.contactAge(view, c) > 10;
-    const radius = Math.max(5, Math.min(80, (c.positionSigma || 1) * t.scale));
+    const radius = contactRingRadius(c, t);
     ctx.save();
     ctx.strokeStyle = swept ? "#7e98b066" : stale ? "#a9728c78" : aging ? "#ff5c93cc" : "#ff367d";
     ctx.setLineDash(swept ? [3, 5] : stale ? [4, 4] : aging && display.overlays.evidence ? [4, 3] : []);
@@ -12255,8 +12395,8 @@
     const tracked = view.contacts.filter(c => c.kind === "track").length;
     const bearings = view.contacts.filter(c => c.kind === "bearing").length;
     const contactCounts = `${tracked} ship track${tracked === 1 ? "" : "s"} · ${bearings} bearing${bearings === 1 ? "" : "s"}`;
-    $("relicSummary").textContent = past ? view.gap ? "PLAYBACK CAPTURE GAP" : contactCounts : `DELIVERED NOW · ${contactCounts}`;
-    $("relicSummary").dataset.tip = past ? `Private own playback at ${Time.tag(epoch - now.time)}. No later deliveries or hidden opponent state.` : "Only delivered evidence; projected motion is conditional.";
+    $("relicReadout").textContent = past ? view.gap ? "PLAYBACK CAPTURE GAP" : contactCounts : `DELIVERED NOW · ${contactCounts}`;
+    $("relicReadout").dataset.tip = past ? `Private own playback at ${Time.tag(epoch - now.time)}. No later deliveries or hidden opponent state.` : "Only delivered evidence; projected motion is conditional.";
     $("objectiveScore").innerHTML = past ? `${objectiveReadout(view)}` : `NOW ${state.timeHUD?.find(h => h.id === "objectiveScore")?.html || ""}`;
     $("objectiveScore").title = past ? "Own recorded boundary score, not later outcomes." : "Live score at NOW; no score prediction.";
     $("objectiveScore").setAttribute("aria-label", `${$("objectiveScore").textContent}. ${$("objectiveScore").title}`);
@@ -12355,7 +12495,8 @@
       if (rangedContact(c)) {
         const q = t.point(c);
         if (past) {
-          state.markers.push({ id: c.id, kind: "contact", contact: c, ...q, radius: 12 });
+          const markRadius = Math.max(c.acquired ? 13 : 9, display.overlays.evidence ? contactRingRadius(c, t) : 0);
+          state.markers.push({ id: c.id, kind: "contact", contact: c, ...q, radius: 12, markRadius });
           drawRecordedContactTrail(c, q, t);
           drawContactFix(c, q, t, view);
           if (c.acquired && !contactMark(c)) {
@@ -12367,7 +12508,7 @@
           const crossFix = contactFixLabel(c) === "Cross-fix";
           const status = c.acquired ? (crossFix ? " · CROSS-FIX ACQUIRED" : " · FIX ACQUIRED") : crossFix ? " · cross-fix" : "";
           const uncertainty = Number.isFinite(c.positionSigma) ? `±${number(c.positionSigma)} km` : "uncertainty unknown";
-          label({ ...q, contactId: c.id, labelKey: contactLabelKey(c) },
+          label({ ...q, contactId: c.id, labelKey: contactLabelKey(c), markRadius, crossFix },
             contactMark(c) ? `${compactContactLabel(view.contacts, c.id)} · ${contactAgeText(view, c)} · ${contactMark(c)}` :
               `${compactContactLabel(view.contacts, c.id)}${status} · ${uncertainty}`, contactInk(c), c.acquired ? 23 : 6, true);
         } else {
@@ -12548,7 +12689,8 @@
       const shipId = q.hullId ?? q.shipId;
       const labelKey = q.labelKey ?? (q.contactId != null ? contactLabelKey({ id: q.contactId, ownerId: q.ownerId }) :
         shipId != null ? `ship:${shipId}` : `text:${text.split(/ · | \/ /, 1)[0]}`);
-      labels.push({ ...q, labelKey, text, color, priority, fit, font, glyph });
+      const evidence = q.contactId != null && isViewingPast();
+      labels.push({ ...q, labelKey: evidence ? `recorded:${labelKey}` : labelKey, evidence, text, color, priority, fit, font, glyph });
     }
     // Emergency power: bolt glyph + multiplier + forecast heat/risk beside the leg's vector annotation.
     function emergencyLabel(q, flight, legIndex) {
@@ -13055,7 +13197,7 @@
     positionPatternKit();
     labelFadedObject(label);
     renderFormationDesigner();
-    stripDock(t);
+    const stripGeometry = stripDock(t);
     positionSquadronCommands(t);
     positionSquadronEditor(t);
     drawRouteHazards(t);
@@ -13063,6 +13205,7 @@
     dockMapBurn(t, false);
     renderSocketHazard();
     positionCallout(t);
+    dockShipSites(t, stripGeometry);
     positionSortie(t);
     placeArrivalSolver(t);
     drawCalloutCue(t);
@@ -13300,7 +13443,7 @@
     occupied.push(...state.markers.filter(m => ["gateway", "arrival-entry", "course", "ship", "body", "contact"].includes(m.kind))
       .map(m => {
         const rad = m.kind === "body" ? Math.min(38, Math.max(20, (m.radius || 12) + 12)) :
-          m.kind === "ship" && state.selected.has(m.id) ? 20 : 13;
+          m.kind === "ship" && state.selected.has(m.id) ? 20 : m.markRadius ? m.markRadius + 8 : 13;
         return { x: m.x - rad, y: m.y - rad, w: rad * 2, h: rad * 2 };
       }));
     occupied.push(...state.markers.filter(m => !m.otherLayer && mapHandleKinds.has(m.kind)).map(m => {
@@ -13347,10 +13490,7 @@
       state.labelBounds.push({ ...l, ...r, labelKey, anchorX: l.anchor?.x ?? l.x, anchorY: l.anchor?.y ?? l.y });
     }
     // Draw leaders before every text background so later leaders cannot strike through earlier labels.
-    for (const r of state.labelBounds) {
-      ctx.strokeStyle = r.color + "66"; ctx.beginPath(); ctx.moveTo(r.anchorX, r.anchorY);
-      ctx.lineTo(Math.max(r.x, Math.min(r.x + r.w, r.anchorX)), Math.max(r.y, Math.min(r.y + r.h, r.anchorY))); ctx.stroke();
-    }
+    for (const r of state.labelBounds) UI.mapLabelLeader(ctx, r);
     for (const r of state.labelBounds) {
       ctx.shadowBlur = 0;
       ctx.fillStyle = "rgba(4, 11, 16, 0.94)"; ctx.fillRect(r.x - 2, r.y - 1, r.w + 4, r.h + 2);
@@ -13449,6 +13589,11 @@
   let courseFraming;
   const siteCourses = window.CbeamsSiteCourses({
     gatewayName, qualifiedSite, durationText, draw,
+    squadrons: effectiveSquadrons,
+    forecast(flights, signal) {
+      const groups = hullDrafts([...flights.keys()], (draft, id) => ({ ...draft, flight: flights.get(id) }));
+      return requestPreview({ turn: state.view.turn, command: command({ ...state, groups }), horizon: 10800 }, signal);
+    },
     currentKey: () => viewCaps().canEdit && !state.busy && state.layer === 0 ?
       `${selectionDrawerKey()}:${state.previewVersion}` : null,
     subjects() {
@@ -13671,7 +13816,7 @@
     if (metadataHistoryPending) return;
     const target = state.targetUndo.at(-1);
     // Only a target staged after this metadata entry may take precedence over it.
-    if (!target || planningHead?.metadataEdit && target === planningHead.ui.targetUndo.at(-1))
+    if (!target || (planningHead?.metadataEdit || planningHead?.continuedRemaining) && target === planningHead.ui.targetUndo.at(-1))
       return traversePlanningHistory(false);
     const previous = structuredClone(state.targetUndo.pop());
     clearTimeout(previewTimer); state.previewVersion++;
@@ -14617,12 +14762,70 @@
       ["Wake on extraction", "extraction-observed", {}],
     ], [body], "bodyIds", wakeToggle);
   }
+  function sitePickBlocked() {
+    return (otherMapPickActive() || state.laserPicking) && "Finish the map selection or cancel it with Escape.";
+  }
+  $("shipSites").onclick = $("layerSites").onclick = e => openPublicSites(e.currentTarget);
+  function openPublicSites(anchor) {
+    const starts = publicSites();
+    if (!viewCaps().planning || !starts.length || sitePickBlocked()) return;
+    const r = anchor.getBoundingClientRect(), map = canvas.getBoundingClientRect(), key = selectionDrawerKey(), picked = state.picked;
+    const actions = starts.map(({ bodyId }) => {
+      const body = state.view.bodies.find(b => b.id === bodyId);
+      return { id: `site-${bodyId}`, label: body.name, glyph: "site", summary: "Public at start · current occupancy unknown",
+        run: () => {
+          if (key === selectionDrawerKey() && publicSite(bodyId)) inspectPublicSite(body, anchor);
+        } };
+    });
+    targetMenu.element.anchor = anchor === $("layerSites") ? anchor : shipStrip;
+    targetMenu.open({ x: r.left + r.width / 2, y: r.bottom, title: "Public starting sites · L0", actions,
+      obstacles: UI.hudObstacles([targetMenu.element]), focusReturn: anchor,
+      onDismiss: () => { if (key === selectionDrawerKey() && state.picked !== picked) { state.picked = picked; draw(); } },
+      protectedRects: state.markers.filter(m => m.kind === "ship" && state.selected.has(m.id)).map(m =>
+        UI.selectionHullRect({ x: map.left + m.x, y: map.top + m.y })) });
+  }
+  function inspectPublicSite(body, anchor) {
+    const key = selectionDrawerKey(), version = state.previewVersion;
+    const { layer, camera, follow, picked } = state;
+    const restore = () => {
+      if (key !== selectionDrawerKey() || state.previewVersion !== version) return;
+      Object.assign(state, { layer, camera, follow, picked });
+      render();
+      anchor.focus({ preventScroll: true });
+    };
+    state.layer = 0;
+    state.camera = { ...camera };
+    state.follow = null;
+    state.picked = body.id;
+    centerCamera(body, Math.max(1000, body.radius * 6));
+    render();
+    const map = canvas.getBoundingClientRect(), p = transform().point(body);
+    const point = { x: map.left + p.x, y: map.top + p.y };
+    const actions = [];
+    if (selectedOwnShips().length) {
+      const plot = siteCourses.action(body, point);
+      actions.push({ ...plot, glyph: "course", run: () => {
+        if (key !== selectionDrawerKey() || !publicSite(body.id)) return;
+        const current = siteCourses.action(body, point);
+        if (!current.disabled) current.run();
+        if ($("siteCourse").open) $("siteCourse").addEventListener("close", restore, { once: true });
+        else restore();
+      } });
+    }
+    actions.push({ id: "focus-site", label: "Keep in view", glyph: "focus", run: () => canvas.focus() },
+      { id: "all-sites", label: "All public starts", glyph: "site", run: () => { restore(); openPublicSites(anchor); } });
+    targetMenu.open({ ...point, title: `${body.name} · L0`, actions, onDismiss: restore, focusReturn: anchor,
+      obstacles: UI.hudObstacles([targetMenu.element]), protectedRects: [{ left: point.x - 40, right: point.x + 108,
+        top: point.y - 40, bottom: point.y + 40 }] });
+  }
   function openStripOrders(e) {
     const ships = subjectShips(), anchor = $("shipOrders"), actions = [];
     if (!ships.length) return;
     const available = editableSelection();
     const add = (id, label, glyph, run, disabled = false, hint) => actions.push({ id, label, glyph, run, disabled, hint });
-    add("flight-edit", "Edit flight…", "precision", () => openSocket("flight", anchor), !available.length);
+    if (publicSites().length)
+      add("public-sites", "Plot to public site…", "course", () => openPublicSites(anchor), !!sitePickBlocked(), sitePickBlocked());
+    add("flight-edit", "Edit flight…", "flight", () => openSocket("flight", anchor), !available.length);
     add("add-burn", `Add burn (${display.keys.burn.toUpperCase()})`, "burn", () => {
       if (prepareBurn()) queueDraft(true, { summary: "New burn staged", element: anchor });
       else addBurn();
@@ -15975,11 +16178,13 @@
   function overviewFleet(view, overview) {
     const names = new Map([...view.bodies, ...view.own].map(p => [p.id, p.name]));
     const named = route => route.split(" ").map(word => names.get(word) || word).join(" ");
+    const captureLayer = new Set(captureRows(view).filter(r => r.attention?.reason === "body-layer-required").map(r => r.ship.id));
     const memberRow = (m, layer) => {
       const reserve = m.reserve, issues = m.issues.join(" · ");
       const standing = m.idle ? "Idle" : named(m.route);
       const decision = m.sealed ? `Sealed: ${named(m.sealed)}` : m.draft ? `Draft: ${named(m.draft)}` : null;
-      const status = [issues, reserve && (reserve.due ? reserve.purpose : reserve.purpose ? `Reserve: ${reserve.purpose}` : "Reserve"),
+      const status = [issues, captureLayer.has(m.id) && "Capture requires L0",
+        reserve && (reserve.due ? reserve.purpose : reserve.purpose ? `Reserve: ${reserve.purpose}` : "Reserve"),
         m.cargo && `Cargo ×${m.cargo}`, decision].filter(Boolean).join(" · ");
       const tip = [`Focus ${m.name} · ${m.id}`, m.role, `Standing: ${named(m.route)}`, status, m.intent,
         reserve?.reviewTurn != null && `Review turn ${reserve.reviewTurn}`,
@@ -15988,24 +16193,39 @@
         m.intervention && `Captain: ${m.intervention.action} · ${m.intervention.flightOwner}`].filter(Boolean).join("\n");
       return `<button type="button" class="overview-member" data-overview-ship="${esc(m.id)}" data-tip="${esc(tip)}">
         <span>L${layer}</span><strong>${esc(m.name)}</strong><span>${esc(standing)}</span>
-        <span${issues ? ' class="overview-attention"' : ""}>${esc(status || m.intent || m.role || "")}</span></button>`;
+        <span${issues ? ' class="overview-attention"' : captureLayer.has(m.id) ? ' class="amber"' : ""}>${esc(status || m.intent || m.role || "")}</span></button>`;
     };
-    return overview.groups.map((group, index) => {
+    const review = [], active = [], idle = [], idleLayers = new Set();
+    overview.groups.forEach((group, index) => {
       const { members, layer } = group;
-      if (group.kind === "solo") return memberRow(members[0], layer);
       const title = [group.name, group.formation].filter(Boolean).join(" · "), issues = members.filter(m => m.issues.length);
+      const rows = issues.length ? review : active;
+      const quiet = m => m.idle && !m.draft && !m.sealed && !captureLayer.has(m.id);
+      if (group.kind === "solo") {
+        const member = members[0];
+        if (!issues.length && quiet(member)) {
+          idle.push(memberRow(member, layer));
+          idleLayers.add(`L${layer}`);
+        } else rows.push(memberRow(member, layer));
+        return;
+      }
+      const expanded = issues.length > 0 || !members.every(quiet);
       const routes = new Set(members.map(m => m.route)), route = routes.size === 1 ? named(members[0].route) : `${routes.size} routes`;
       const description = [group.enabled === false ? "Disabled" : group.phase, group.objective && named(group.objective),
         issues.length && `${issues.length} to review`].filter(Boolean).join(" · ");
       const tip = `Frame ${title}: ${members.map(m => m.name).join(", ")}\n${route} · ${description}`;
-      return `<div class="overview-group">
+      rows.push(`<div class="overview-group">
         <button type="button" class="icon-button" aria-label="Show members of ${esc(title)}" data-tip="Show members and captain intent"
-          aria-expanded="false" aria-controls="overview-members-${index}">${UI.icon("disclose")}</button>
+          aria-expanded="${expanded}" aria-controls="overview-members-${index}">${UI.icon("disclose")}</button>
         <button type="button" data-overview-group="${index}" data-tip="${esc(tip)}">
           <span>L${layer}</span><strong>${esc(title)} ×${members.length}</strong><span>${esc(route)}</span>
           <span${issues.length ? ' class="overview-attention"' : ""}>${esc(description)}</span></button>
-        </div><div id="overview-members-${index}" hidden>${members.map(m => memberRow(m, layer)).join("")}</div>`;
-    }).join("");
+        </div><div id="overview-members-${index}"${expanded ? "" : " hidden"}>${members.map(m => memberRow(m, layer)).join("")}</div>`);
+    });
+    if (idle.length) active.push(`<button type="button" class="overview-idle" aria-expanded="false" aria-controls="overviewIdleMembers">
+      ${UI.icon("disclose")}<strong>${idle.length} idle ${idle.length === 1 ? "hull" : "hulls"}</strong><span>${[...idleLayers].join(" · ")}</span>
+      </button><div id="overviewIdleMembers" hidden>${idle.join("")}</div>`);
+    return review.join("") + active.join("");
   }
   UI.instrumentButton($("closeOverview"), "close", "Close strategic overview (Esc)");
   $("closeOverview").onclick = () => closeOverview(true);
@@ -16800,6 +17020,7 @@
   UI.guardAvailability($("deployment"));
   UI.guardAvailability($("patternSortie"));
   UI.enhanceSelects(document);
+  $("opponent-combobox").autofocus = true;
   fetch(`${basePath}/api/system`, { signal: AbortSignal.timeout(10000) }).then(async response => {
     if (!response.ok) throw new Error("Capability request failed");
     const capability = await response.json(), value = capability.aiOpponent;
@@ -17434,7 +17655,7 @@
     return { selected, first: hull(), namedExtractor, extractor, transit, sensor, bearingSensor, escort };
   }
   function tutorialCues() {
-    if (state.view.phase === "deployment") return null;
+    if (state.view.phase === "deployment") return { "fit-capture": state.fleetSelection };
     const selected = state.view.own.find(s => s.alive && state.selected.has(s.id));
     const cue = (ship, ...parts) => [state.layer, ship?.id, ship?.layer, !!ship && ship === selected, ...parts].join(":");
     const task = state.openSocket?.task;
@@ -17539,7 +17760,6 @@
       if (!ship) return;
       if (task === "staff") {
         if (!auto) adjutant?.show();
-        control("adjutantLive", "Live voice (V)", "#adjutantLive");
         if (!control("adjutant", "Draft screen orders", "#adjutantStaffExample"))
           control("adjutant", "Open Adjutant", "#adjutantToggle");
         if (pinged && !auto) adjutant.playPingTone();
@@ -17550,7 +17770,10 @@
           step.id === "salvo-defeated" && task === "salvo-continue") &&
           (!state.selected.has(ship.id) || state.selected.size !== 1)) choose(ship.id);
       const t = transform(), q = t.point(ship);
-      if (task === "separate" && !state.selected.has(ship.id))
+      if (task === "burn" && step.id === "burn-plotted") {
+        if (ship.id !== editableSelection()[0]?.id)
+          focus(ship, `Plot a burn · Ctrl/Cmd+drag ${ship.name}`, { focusCamera: false });
+      } else if (task === "separate" && !state.selected.has(ship.id))
         focus(ship, `Select ${ship.name} · Regroup (${regroupKeys()})`, { focusCamera: false });
       else if (task !== "continue" && (!state.openSocket || state.selected.has(ship.id)))
         focus(ship, ship.name, { focusCamera: !local(ship) || q.x < 36 || q.x > t.width - 36 || q.y < 84 || q.y > t.height - 96 });
@@ -17570,8 +17793,6 @@
       if (!auto && state.dockPicking && (task === "rendezvous" || task === "dock")) {
         if (partner) focus(partner, `Choose ${partner.name}`, { focusCamera: false });
       }
-      if (step.id === "burn-plotted" && task === "burn" && !activeMapBurn())
-        control("adjutantLive", "Live voice (V)", "#adjutantLive");
       if (ship.id === editableSelection()[0]?.id) {
         if (!auto && !state.dockPicking && ["rendezvous", "dock"].includes(task)) $("shipOrders").click();
         const arc = (type, handle, label) => control(type, label,
@@ -17611,7 +17832,7 @@
         else if (task === "burn") {
           const burn = activeMapBurn();
           if (!burn) {
-            control("flightToolbar", `Ctrl/Cmd+drag or add burn (${display.keys.burn.toUpperCase()})`, "#shipFlight");
+            control("flightToolbar", `Plot a burn (${display.keys.burn.toUpperCase()}) · Ctrl/Cmd+drag ${ship.name}`, "#shipFlight");
           } else if (!tutorialBurnDurationEdited.has(burn.key)) {
             if (state.openSocket?.task === "flight") control("flightToolbar", "Edit burn duration", "#mapBurnDuration");
             else control("flightToolbar", "Drag amber end-handle or click to set duration", "#burnAnnotation");
@@ -17654,10 +17875,10 @@
         if (!auto) adjutantCamera({ action: "fitDeployment" });
         if (substep === "fit-capture" || !state.plan?.ships.some(s => s.modules.capture)) {
           const ship = state.plan?.ships.find(s => /extractor/i.test(s.name)) || state.plan?.ships[0];
-          control("captureModule", `2. Click Capture or drag it to ${ship?.name || "a ship"}`);
-          if (ship) control("extractorHull", `1. Select ${ship.name}`, `#fleetBuilder [data-vessel="${CSS.escape(ship.id)}"]`);
-          control("help", "Help & shortcuts (?)", ".corner-controls > [data-glossary]");
-          control("adjutantLive", "Live voice (V)", "#adjutantLive");
+          if (ship && state.fleetSelection && state.fleetSelection !== ship.id)
+            control("extractorHull", `Select ${ship.name}`, `#fleetBuilder [data-vessel="${CSS.escape(ship.id)}"]`);
+          else control("captureModule", !ship ? "Add Capture" : state.fleetSelection ?
+            `Fit Capture on ${ship.name}` : `Drag Capture onto ${ship.name}`);
         } else control("deploy", "Deploy fleet");
       } else focus(namedExtractor || extractor);
     } else if (step.id === "chart-transit") {
@@ -17771,6 +17992,56 @@
   $("sortieGeometry").innerHTML = UI.icon("patterns");
   sortieLibrary.capability = sessionStorage.getItem("cbeams-pattern-test-library");
   UI.fontsReady(() => { if (state.view) draw(); });
+  function drawTitleChart() {
+    const polar = (angle, radius) => [1432 + Math.cos(angle) * radius, 516 + Math.sin(angle) * radius];
+    const sample = i => {
+      const value = Math.sin(i * 17.321 + 6) * 6234;
+      return value - Math.floor(value);
+    };
+    const repeat = (n, render) => Array.from({ length: n }, (_, i) => render(i)).join("");
+    $("titleDegrees").setAttribute("d", repeat(360, i => {
+      const angle = i * Math.PI / 180, length = i % 30 === 0 ? 21 : i % 5 === 0 ? 9 : 3;
+      return `M${polar(angle, 407)}L${polar(angle, 407 + length)}`;
+    }));
+    $("titleBelt").innerHTML = repeat(110, i => {
+      const [x, y] = polar(2.67 + sample(i) * 1.78, 453 + 40 * sample(i + 3));
+      return `<circle cx="${x}" cy="${y}" r="${.5 + sample(i + 5) * 1.4}"/>`;
+    });
+    $("titleMoon").innerHTML = repeat(15, i => `<circle r="${4 + i * 3.35}"/>`);
+
+    // March the study's scalar field once per title, grouping segments by height
+    // so each contour level has its own gradient bounds.
+    function field(x, y) {
+      const a = x + .22 * Math.sin(4 * y + 2 * x) + .07 * Math.cos(13 * y - 4 * x);
+      const b = y + .15 * Math.cos(5 * x - y) + .024 * Math.sin(19 * x + 7 * y);
+      return .64 * Math.sin(4 * a + 6 * b) + .43 * Math.cos(7 * a - 3 * b) + .18 * Math.cos(13 * a + 9 * b) +
+        .09 * Math.sin(30 * x + 16 * b) + .035 * Math.cos(54 * y - 23 * a) + .018 * Math.sin(90 * x + 80 * y) + .9 * y;
+    }
+    const n = 210, paths = [], dx = [0, 1, 1, 0], dy = [0, 0, 1, 1];
+    const grid = Array.from({ length: n + 1 }, (_, y) =>
+      Array.from({ length: n + 1 }, (_, x) => field(x * 2 / n - 1, y * 2 / n - 1)));
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      const cell = [grid[y][x], grid[y][x + 1], grid[y + 1][x + 1], grid[y + 1][x]];
+      const last = Math.max(...cell) * 12;
+      for (let k = Math.ceil(Math.min(...cell) * 12); k <= last; k++) {
+        const level = k / 12;
+        let segment = "", move = true;
+        for (let i = 0; i < 4; i++) {
+          const j = (i + 1) % 4;
+          if ((cell[i] < level) === (cell[j] < level)) continue;
+          const t = (level - cell[i]) / (cell[j] - cell[i]);
+          const px = 1103 + (x + dx[i] + t * (dx[j] - dx[i])) * 658 / n;
+          const py = 187 + (y + dy[i] + t * (dy[j] - dy[i])) * 658 / n;
+          segment += `${move ? "M" : "L"}${px.toFixed(1)} ${py.toFixed(1)}`;
+          move = !move;
+        }
+        const index = k + 40;
+        paths[index] = (paths[index] || "") + segment;
+      }
+    }
+    $("titleContours").innerHTML = paths.map((d, i) =>
+      `<path d="${d}" stroke-width="${i % 6 ? 1 : 1.9}" opacity="${i % 6 ? .64 : .96}"/>`).join("");
+  }
   work(async () => {
     if (!window.CBEAMS_BUILD) throw new Error("Start game-server.cjs and open the server's Relic Run page.");
     if (landingLink) {
@@ -17778,8 +18049,9 @@
         await joinPlayerLink(landingLink);
         return;
       } catch (error) {
-        $("scenarioDialog").showModal();
-        setDialogError("setupError", error.message);
+        renderRecent();
+        setDialogError("loadGameError", error.message);
+        $("loadGameDialog").showModal();
         return;
       }
     }
@@ -17813,5 +18085,5 @@
         return;
       }
     }
-  });
+  }).finally(() => { if (!state.view) drawTitleChart(); });
 })();

@@ -36,9 +36,8 @@ async function checkDock(page) {
 
 const capture = '#fleetBuilder [data-palette="capture"]', extractor = '#fleetBuilder [data-vessel="a-drill-1"]';
 const help = ".corner-controls > [data-glossary]";
-const labels = ["2. Click Capture or drag it to Extractor", "1. Select Extractor", "Help & shortcuts (?)", "Live voice (V)"];
-const liveVoicePing = ["#adjutantLive", "Live voice (V)"];
-const plotBurnPing = ["#shipFlight", "Ctrl/Cmd+drag or add burn (N)"];
+const captureLabel = "Drag Capture onto Extractor";
+const plotBurnPing = name => ["#shipFlight", `Plot a burn (N) · Ctrl/Cmd+drag ${name}`];
 const highlightShots = path.resolve(".test-work", "tutorial-highlight-verify");
 const tags = page => page.locator(".adjutant-control-ping > span");
 const tag = (page, label) => tags(page).and(page.getByText(label, { exact: true }));
@@ -84,9 +83,9 @@ async function checkPings(page, controls, mapTargets = []) {
   }
 }
 
-async function checkFitPings(page) {
+async function checkFitPings(page, label = captureLabel) {
   await page.evaluate(async () => { await document.fonts.ready; await new Promise(requestAnimationFrame); });
-  await checkPings(page, [capture, extractor, help, "#adjutantLive"].map((selector, i) => [selector, labels[i]]));
+  await checkPings(page, [[capture, label]]);
   const button = await page.locator(help).boundingBox();
   assert.ok(button.x >= 1800 && button.y < 40, "Help is in the top-right corner");
 }
@@ -432,13 +431,15 @@ test("Arc hardware fits both popover modes and command states stay clear of the 
         cellCenterX: el.parentElement.getBoundingClientRect().x + parseFloat(grid.paddingLeft) + parseFloat(grid.gridTemplateColumns) / 2,
         handleCenterY: handle.y + handle.height / 2, gap: handle.x - indicator.right,
         border: style.borderLeftColor, background: style.backgroundColor, width: handle.width, height: handle.height,
-        lock: el.querySelector("svg")?.getBoundingClientRect().width, stripWidth: strip.getBoundingClientRect().width };
+        glyphWidth: el.querySelector("svg")?.getBoundingClientRect().width, stripWidth: strip.getBoundingClientRect().width,
+        glyph: ["draft", "lock"].find(key => window.TacticalUI.glyphs[key][2] === el.querySelector("svg path")?.getAttribute("d")) };
     });
     assert.deepEqual([layout.border, layout.background, layout.width, layout.height], ["rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)", 24, 24]);
     assert.ok(layout.gap > 0 && layout.stateWidth <= layout.column, JSON.stringify(layout));
     assert.equal(layout.centerX, layout.cellCenterX);
     assert.equal(layout.centerY, layout.handleCenterY);
-    assert.equal(layout.lock, state === "sealed" ? 14 : undefined);
+    assert.equal(layout.glyphWidth, state === "standing" ? undefined : 14);
+    assert.equal(layout.glyph, { drafted: "draft", sealed: "lock" }[state]);
     assert.equal(layout.stripWidth, 550);
     await art(`strip-${state}`, page.locator("#shipCommandStrip"));
   };
@@ -819,9 +820,9 @@ test("the curriculum picker frames Layer 0 drills and advances on delivered mile
   await current("drill-nav-regroup-v1");
   await checkFrame();
   assert.equal(await page.locator("#turnLogToggle").getAttribute("aria-disabled"), "true");
-  const pathfinder = await select("Pathfinder");
+  await select("Pathfinder");
   await card.getByRole("button", { name: "Show me" }).click();
-  await checkPings(page, [liveVoicePing, plotBurnPing], [[pathfinder, "Pathfinder"]]);
+  await checkPings(page, [plotBurnPing("Pathfinder")]);
   assert.equal(await page.locator("#burnStartGrip").isVisible(), false);
   await shot("nav-regroup-drill.png", verificationShots);
   await page.locator("#setupOptions > summary").click();
@@ -913,7 +914,7 @@ test("the curriculum picker frames Layer 0 drills and advances on delivered mile
   await page.waitForFunction(() => window.__systemUI.state.labelBounds.some(label => label.text === "SEARCH AXIS"));
   await card.getByRole("button", { name: "Show me" }).click();
   const outrider = await page.evaluate(() => window.__systemUI.state.view.own.find(s => s.name === "Outrider").id);
-  await checkPings(page, [plotBurnPing], [[outrider, "Outrider"]]);
+  await checkPings(page, [plotBurnPing("Outrider")], [[outrider, "Outrider"]]);
   assert.equal(await page.locator("#burnStartGrip").isVisible(), false);
 
   await page.locator("#setupOptions > summary").click();
@@ -1182,7 +1183,7 @@ test("captain curriculum seals reflexes, shows a playback badge and stages the A
   const staffMilestones = Tutorial.getSimulation(Tutorial.AI_CAPTAINS_ID).milestones;
   await Promise.all([example.waitFor(), composer.waitFor(),
     log.getByText(staffMilestones[0].caption, { exact: true }).waitFor()]);
-  const staffPings = [liveVoicePing, ["#adjutantStaffExample", "Draft screen orders"]];
+  const staffPings = [["#adjutantStaffExample", "Draft screen orders"]];
   await checkPings(page, staffPings);
   await card.getByRole("button", { name: "Show me" }).click();
   await checkPings(page, staffPings);
@@ -1442,15 +1443,16 @@ test("captain seal acknowledgements name untouched presets and withdrawal-only c
   await roll.click();
   for (const name of ["Vanguard", "Skirmisher"]) {
     const acknowledgement = log.and(page.getByRole("article", { name, exact: true }))
-      .filter({ hasText: "Acknowledged. Shield on fire armed. Weapons free." });
+      .filter({ hasText: "Acknowledged. Shield on fire + Withdraw on fire armed. Weapons free." });
     await acknowledgement.getByRole("button", { name: `Replay ${name} transmission` }).waitFor();
   }
   assert.deepEqual(await page.evaluate(() => ({ played: testSpeech, cancelled: testSpeechCancelled })),
-    { played: ["Ready to raise shields under fire. Weapons free."], cancelled: 0 },
+    { played: ["Program ready: Shield on fire and Withdraw on fire. Weapons free."], cancelled: 0 },
     "An already-advanced response without reports plays the acknowledgement without aborting it");
   await page.evaluate(() => testUtterance.onend());
 
   await page.goto(`${url}?preset=drill-nav-regroup-v1`);
+  await page.locator("#adjutantToggle").click();
   await selectCaptain("Pathfinder");
   await posture.selectOption("hold");
   await selectCaptain("Tender");
@@ -1472,11 +1474,16 @@ test("captain seal acknowledgements name untouched presets and withdrawal-only c
     input.checked = false;
     input.dispatchEvent(new Event("change", { bubbles: true }));
   });
+  const acknowledgements = name => log.and(page.getByRole("article", { name, exact: true }))
+    .filter({ hasText: "Acknowledged." }).getByRole("button", { name: `Replay ${name} transmission` });
+  const next = [];
+  for (const name of ["Pathfinder", "Tender"]) {
+    const replays = acknowledgements(name);
+    next.push(replays.nth(await replays.count()));
+  }
   await advanceOnSeal("relic-extracted");
   await roll.click();
-  for (const name of ["Pathfinder", "Tender"])
-    await log.and(page.getByRole("article", { name, exact: true }))
-      .getByRole("button", { name: `Replay ${name} transmission` }).waitFor();
+  for (const replay of next) await replay.waitFor();
   await log.getByText("Relic extracted.").waitFor();
   assert.deepEqual(await page.evaluate(() => ({ played: testSpeech, cancelled: testSpeechCancelled })),
     { played: ["Relic extracted."], cancelled: 0 }, "A turn report takes precedence without even starting the seal acknowledgement");
@@ -1687,8 +1694,13 @@ test("Navigation drill spotlights direct burn controls and can dock a pending sp
   await page.evaluate(() => document.fonts.ready);
   const { Pathfinder: pathfinder, Tender: tender } = await page.evaluate(() =>
     Object.fromEntries(window.__systemUI.state.view.own.map(s => [s.name, s.id])));
-  const pathfinderPing = [[pathfinder, "Pathfinder"]];
-  await checkPings(page, [liveVoicePing], pathfinderPing);
+  await checkPings(page, [], [[pathfinder, "Plot a burn · Ctrl/Cmd+drag Pathfinder"]]);
+  assert.ok(await locator("#adjutantPanel").isHidden());
+  await shot("t1-entry.png");
+  await locator("#adjutantToggle").press("Enter");
+  await locator("#adjutantLog").getByText(/move Pathfinder without leaving Tender behind/).waitFor();
+  assert.doesNotMatch(await locator("#adjutantLog").innerText(), /headset|press V/i);
+  await click("#adjutantCollapse");
   assert.deepEqual(await page.evaluate(() => [...window.__systemUI.state.selected]), []);
   const { x, y } = await page.evaluate(id => {
     const marker = window.__systemUI.state.markers.find(m => m.kind === "ship" && m.id === id);
@@ -1709,11 +1721,11 @@ test("Navigation drill spotlights direct burn controls and can dock a pending sp
   }), [[], []]);
   const showMe = locator("#tutorialCard").getByRole("button", { name: "Show me" });
   await showMe.click();
-  await checkPings(page, [liveVoicePing, plotBurnPing], pathfinderPing);
+  await checkPings(page, [plotBurnPing("Pathfinder")]);
   await click("#adjutantLive");
-  await checkPings(page, [plotBurnPing], pathfinderPing);
+  await checkPings(page, [plotBurnPing("Pathfinder")]);
   await showMe.click();
-  await checkPings(page, [liveVoicePing, plotBurnPing], pathfinderPing);
+  await checkPings(page, [plotBurnPing("Pathfinder")]);
   assert.equal(await locator("#burnStartGrip").isVisible(), false);
   await page.mouse.move(640, 345);
   await shot("t1-start.png");
@@ -1729,10 +1741,10 @@ test("Navigation drill spotlights direct burn controls and can dock a pending sp
   assert.deepEqual(await page.evaluate(() => [...window.__systemUI.state.selected]), [pathfinder]);
   const menu = locator('.holo-context-menu[role="menu"]');
   assert.equal(await menu.count(), 0, "the direct plot never needs Orders");
-  await checkPings(page, [["#burnAnnotation", "Drag amber end-handle or click to set duration"]], pathfinderPing);
+  await checkPings(page, [["#burnAnnotation", "Drag amber end-handle or click to set duration"]]);
   assert.match(await locator("#burnAnnotation").textContent(), /^10% thrust · 60 s · Δv /);
   await click("#burnAnnotation");
-  await checkPings(page, [["#mapBurnDuration", "Edit burn duration"]], pathfinderPing);
+  await checkPings(page, [["#mapBurnDuration", "Edit burn duration"]]);
   await locator("#mapBurnDuration").fill("20");
   await page.waitForFunction(() => {
     const { state } = window.__systemUI;
@@ -2019,6 +2031,23 @@ test("Aegis tracks from its shield handle, map-picks a laser fix, and plays reco
   assert.ok(fitted >= 250 && fitted <= Math.max(250, recorded.radius), JSON.stringify({ fitted, recorded }));
   await page.mouse.move(100, 710);
   await page.screenshot({ path: path.join(shots, "shields-weapons-combat-playback.png") });
+  const evidence = await page.evaluate(() => {
+    const { markers, labelBounds } = window.__systemUI.state;
+    return labelBounds.filter(l => l.contactId).map(l => {
+      const m = markers.find(m => m.kind === "contact" && m.id === l.contactId);
+      const dx = Math.max(l.x - l.anchorX, l.anchorX - l.x - l.w, 0);
+      const dy = Math.max(l.y - l.anchorY, l.anchorY - l.y - l.h, 0);
+      return { text: l.text, distance: Math.hypot(dx, dy), anchor: [l.anchorX, l.anchorY], mark: [m.x, m.y],
+        overlaps: labelBounds.some(other => l !== other && l.x < other.x + other.w + 4 && l.x + l.w + 4 > other.x &&
+          l.y < other.y + other.h + 2 && l.y + l.h + 2 > other.y) };
+    });
+  });
+  assert.ok(evidence.some(l => /NO RANGE/.test(l.text)), JSON.stringify(evidence));
+  assert.ok(evidence.some(l => /cross-fix.*±/i.test(l.text)), JSON.stringify(evidence));
+  for (const l of evidence) {
+    assert.ok(l.distance >= 40 && !l.overlaps, JSON.stringify(l));
+    if (/±/.test(l.text)) assert.deepEqual(l.anchor, l.mark);
+  }
   // Model a retained live selection without changing the playback camera exercise above.
   await page.evaluate(id => window.__systemUI.state.selected.add(id).size, aegis);
   await page.locator("#map").focus();
@@ -2332,25 +2361,19 @@ test("Ember Watch guides all six milestones at 1920×1080", { skip: !chromium, t
   assert.equal(await version(fitRequest), clips["tutorial-fit-deploy"].sha256.slice(0, 16));
   assert.match(await page.locator("#budget").textContent(), /122\s*\/\s*125/);
   assert.equal(await page.locator("#fleetBuilder [data-vessel]").count(), 6);
-  const dropTag = await tag(page, labels[1]).boundingBox();
-  const liveTag = await tag(page, labels[3]).boundingBox();
-  const escort = page.locator('#fleetBuilder [data-vessel="a-drill-2"]');
-  assertNoOverlap(dropTag, await escort.boundingBox(), "The Extractor cue must leave Escort visible");
+  const dropTag = await tag(page, captureLabel).boundingBox();
   for (const card of await page.locator("#fleetBuilder .ship-cluster").all()) {
-    assertNoOverlap(dropTag, await card.boundingBox(), "The Extractor cue must leave every ship card visible");
-    assertNoOverlap(liveTag, await card.boundingBox(), "The Live voice cue must leave every ship card visible");
+    assertNoOverlap(dropTag, await card.boundingBox(), "The Capture cue must leave every ship card visible");
   }
-  for (const selector of ["#tutorialCard", "#adjutantPanel > header"])
-    assertNoOverlap(liveTag, await page.locator(selector).boundingBox(), `The Live voice cue must not cover ${selector}`);
   await page.locator(".tutorial-title").hover();
   await page.locator("#tutorialConditions").waitFor();
   assert.match(await page.locator("#tutorialConditions").innerText(), /Capture rig.*Deployed/s);
-  await page.locator("#adjutantLog").getByText(/Click the highlighted headset or press V/).waitFor();
+  await page.locator("#adjutantLog").getByText(/Drag the highlighted Capture module/).waitFor();
   assert.equal(await page.locator("#adjutantPanel").isVisible(), true);
   await checkDock(page);
   await fs.mkdir(shots, { recursive: true });
   await fs.mkdir(highlightShots, { recursive: true });
-  const captureMark = page.locator(".adjutant-control-ping.is-tutorial").filter({ hasText: labels[0] });
+  const captureMark = page.locator(".adjutant-control-ping.is-tutorial").filter({ hasText: captureLabel });
   const beaconStyle = () => captureMark.evaluate(mark => {
     const style = getComputedStyle(mark);
     return { animation: style.animationName, ripple: getComputedStyle(mark, "::before").animationName,
@@ -2382,10 +2405,10 @@ test("Ember Watch guides all six milestones at 1920×1080", { skip: !chromium, t
   assert.match(await page.locator("#budget").textContent(), /125\s*\/\s*125/);
   await page.keyboard.press("ControlOrMeta+z");
   await page.locator(extractor).click();
-  assert.equal(await tag(page, labels[1]).count(), 0);
+  assert.equal(await tag(page, captureLabel).count(), 0);
   assert.equal(await page.locator(`${extractor}.adjutant-ping-target-tutorial`).count(), 0);
   await page.getByRole("button", { name: "Show me" }).click();
-  await checkFitPings(page);
+  await checkFitPings(page, "Fit Capture on Extractor");
   const [chat] = await Promise.all([
     page.waitForRequest(req => req.method() === "POST" && req.url().endsWith("/adjutant/chat")),
     page.getByRole("button", { name: "Ask Adjutant about this lesson" }).click(),
@@ -2478,12 +2501,14 @@ test("Ember Watch guides all six milestones at 1920×1080", { skip: !chromium, t
   await ship.click();
   assert.deepEqual(await activeSelection(), [shipId]);
   assert.equal(await popover.isVisible(), false);
-  assert.ok(await page.evaluate(id => {
+  const focusedHull = await page.evaluate(id => {
     const ui = window.__systemUI, s = ui.state, row = s.view.own.find(ship => ship.id === id);
     const t = ui.transform(), { x, y } = t.point(row);
-    return s.picked === id && s.camera.radius < 5000 && s.layer === row.layer &&
-      Math.abs(x - t.width / 2) < t.width / 5 && Math.abs(y - t.height / 2) < t.height / 5;
-  }, shipId));
+    return { picked: s.picked, radius: s.camera.radius, layer: s.layer, expectedLayer: row.layer,
+      x: x / t.width, y: y / t.height };
+  }, shipId);
+  assert.ok(focusedHull.picked === shipId && focusedHull.radius < 5000 && focusedHull.layer === focusedHull.expectedLayer &&
+    Math.abs(focusedHull.x - .5) < .2 && Math.abs(focusedHull.y - .5) < .2, JSON.stringify(focusedHull));
   await badge.click(); await page.mouse.click(1300, 520);
   assert.equal(await popover.isVisible(), false);
   assert.deepEqual(await activeSelection(), [shipId], "clicking outside My Ships does not deselect the hull");
@@ -2497,7 +2522,7 @@ test("Ember Watch guides all six milestones at 1920×1080", { skip: !chromium, t
   await boot.reload();
   await boot.locator('body[data-phase="deployment"] #tutorialCard').waitFor();
   assert.equal(new URL(boot.url()).searchParams.has("preset"), false);
-  await tag(boot, labels[0]).waitFor();
+  await tag(boot, captureLabel).waitFor();
   await boot.getByRole("button", { name: "Tutorial options" }).click();
   await boot.getByRole("button", { name: "Quiet coaching" }).click();
   await tags(boot).first().waitFor({ state: "detached" });

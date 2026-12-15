@@ -205,26 +205,31 @@
     "formation-column": ["Column", "#00e5ff", "M10 7L10 1L13 4Z M10 15L10 9L13 12Z M10 23L10 17L13 20Z"],
     "formation-wedge": ["Wedge", "#00e5ff", "M10 7L10 1L13 4Z M4 17L4 11L7 14Z M16 17L16 11L19 14Z M1 22L1 16L4 19Z M19 22L19 16L22 19Z"],
     "formation-custom": ["Custom slots", "#00e5ff", "M2 20L2 4 M2 20L20 20 M7 12L11 12L11 16L7 16Z M14 4L18 4L18 8L14 8Z M15 18L19 18L19 22L15 22Z"],
-    drive: ["Drive", "#d7e9ed", "M7 5L20 12L7 19L11 12Z M5 9L3 9 M5 15L3 15", "Thrust. Each drive adds rated force and, like every module, unit mass; acceleration is total drive force over total module mass."],
-    sensor: ["Sensor", "#69daca", "M5 19L5 5 M5 19L19 19 M5 14A5 5 0 0 1 10 19 M5 9A10 10 0 0 1 15 19 M5 4A15 15 0 0 1 20 19", "Directional observation. Narrower arcs concentrate sensitivity; active sensing can measure range."],
-    "sensor-listen": ["Passive sensor", "", "M3 15c5-7 13-7 18 0 M13 16a1 1 0 1 1-2 0 1 1 0 1 1 2 0"],
+    drive: ["Drive", "#d7e9ed", "M8 5L21 12L8 19Z M3 8H5M1 12H5M3 16H5", "Thrust. Each drive adds rated force and, like every module, unit mass; acceleration is total drive force over total module mass."],
+    sensor: ["Sensor", "#69daca", "M3 6Q3 21 18 21M3 6L18 21M9 15L15 9M14 5Q19 5 19 10M14 1Q23 1 23 10", "Directional observation. Narrower arcs concentrate sensitivity; active sensing can measure range."],
+    "sensor-listen": ["Passive sensor", "", "M3 6Q3 21 18 21M3 6L18 21M9 15L17 7M15 5L19 9"],
     laser: ["Laser", "#efa17c", "M2 19L7 14L10 17L5 22Z M9 15L21 3 M16 4L17 7 M20 8L23 9", "Light-speed fire, aimed using delivered contact estimates. Your raised shield can block outgoing shots."],
     shield: ["Shield", "#8cadf0", "M5 4Q12 0 19 4L18 13Q16 18 12 21Q8 18 6 13Z", "Directional deflection: capacity 130, recharge 12/s after 30 s without hits per module. A narrow protected arc is stronger; blasts bypass shields."],
-    deceiver: ["Deceiver", "#ce91c8", "M2 9L6 5L10 9 M14 9L18 5L22 9 M2 16L6 12L10 16 M14 16L18 12L22 16", "Conceal, displace or jam. Aim toward the observers you intend to deceive."],
+    deceiver: ["Deceiver", "#e69ddd", "M2 13L8 5L14 13L8 21Z M13 5L19 13L13 21M18 5L23 13L18 21", "Conceal, displace or jam. Aim toward the observers you intend to deceive."],
     warhead: ["Warhead", "#dfc273", "M12 3L22 20L2 20Z M12 10L12 14 M12 17L12 18", "A physical explosive payload, not a remote damage command. Blast can affect allies."],
-    capture: ["Capture", "#baabed", "M9 3L3 9L3 15L9 21 M15 3L21 9L21 15L15 21 M8 12L12 8L16 12L12 16Z", "One relic slot. Use a public starting site or independently surveyed site, subject to your own contradictory evidence. Excavate in low orbit for <span data-rule='excavationDwell'>3600</span> s, then sustain <span data-rule='captureDwell'>300</span> s final coupling. Loose cargo pickup takes 20 s."],
+    capture: ["Capture", "#c2a5ff", "M7 3H3V21H7 M17 3H21V21H17 M7 12L12 6L17 12L12 18Z", "One relic slot. Use a public starting site or independently surveyed site, subject to your own contradictory evidence. Excavate in low orbit for <span data-rule='excavationDwell'>3600</span> s, then sustain <span data-rule='captureDwell'>300</span> s final coupling. Loose cargo pickup takes 20 s."],
+    site: ["Public starting site", "#c2a5ff", "M2 12L12 2L22 12L12 22Z"],
+    course: ["Plot route", "#00e5ff", "M2 20H8Q12 20 12 16V10Q12 6 16 6H22 M17 1L22 6L17 11 M4 17V23"],
+    flight: ["Flight editor", "#00e5ff", "M2 16H8V22H2Z M8 16L20 4 M11 4H20V13"],
+    orders: ["Orders", "", "M3 3H8V8H3Z M12 5H22M3 13H8V18H3Z M12 15H21M12 20H17"],
+    captain: ["Captain", "", "M8 12A5 5 0 1 1 16 12 M3 21Q3 14 12 14T21 21 M5 5H19"],
     "quantum-endpoint": ["Quantum endpoint", "#b0bec9", "M9 12A4 4 0 1 1 1 12A4 4 0 1 1 9 12 M23 12A4 4 0 1 1 15 12A4 4 0 1 1 23 12 M9 12L15 12", "Legacy tactical link hardware. A quantum link requires paid endpoints at both ends."],
     fit: ["Fit view", "", "M9 3L3 3L3 9 M15 3L21 3L21 9 M3 15L3 21L9 21 M21 15L21 21L15 21"],
     search: ["Quick-find", "", "M15 10A5 5 0 1 1 5 10A5 5 0 1 1 15 10 M14 14L21 21"],
-    overview: ["Strategic overview", "", "M4 12A8 8 0 1 0 20 12A8 8 0 1 0 4 12 M5 16L11 10L15 13L21 5 M10 4H13 M13 20H15"],
+    overview: ["Strategic overview", "#00e5ff", "M10 12L15 6M10 12L15 18 M2 12L6 8L10 12L6 16Z M15 3H21V9H15Z M15 15H21V21H15Z"],
     labels: ["Labels", "", "M3 5H21 M12 5V20 M8 20H16 M3 5V8 M21 5V8"],
     uncertainty: ["Uncertainty", "", "M17 12A5 5 0 1 1 7 12A5 5 0 1 1 17 12 M12 2V4 M12 20V22 M2 12H4 M20 12H22"],
     resetEntry: ["Reset fleet entry", "", "M3 4H21 M12 4V20 M7 15L12 20L17 15 M5 10H7 M17 10H19"],
     focus: ["Focus selection", "", "M12 1L12 6 M12 18L12 23 M1 12L6 12 M18 12L23 12 M18 12A6 6 0 1 1 6 12A6 6 0 1 1 18 12"],
     follow: ["Follow selection", "", "M4 10A8 8 0 1 1 7 19 M4 4L4 10L10 10 M12 9L15 12L12 15L9 12Z"],
     coast: ["Coast", "", "M3 12L7 12 M10 12L14 12 M17 12L21 12 M18 9L21 12L18 15"],
-    "hold-reserve": ["Hold idle hulls in reserve", "#53ffa8", "M4 4L4 20L20 20L20 4 M7 11L11 15L18 7"],
-    "continue-orders": ["Continue remaining", "", "M4 5L12 12L4 19Z M13 5L21 12L13 19Z"],
+    "hold-reserve": ["Hold idle hulls in reserve", "", "M3 4V21H21V4 M9 5V15 M15 5V15"],
+    "continue-orders": ["Continue remaining", "#53ffa8", "M2 5H11V14H19 M15 10L20 14L15 18 M2 11H5M2 17H5"],
     "turn-log": ["Turn log", "", "M5 3H15L20 8V21H5Z M15 3V8H20 M8 11H16 M8 15H16 M8 18H13"],
     bell: ["Wake rules", "", "M5 17H19L17 14V9A5 5 0 0 0 7 9V14Z M10 20Q12 23 14 20"],
     "order-status": ["Planning status", "", "M12 2L22 12L12 22L2 12Z M12 7V12 M12 16V17"],
@@ -263,7 +268,7 @@
     check: ["Confirmed", "", "M4 12L9 17L20 6"],
     sequence: ["Plot flight sequence", "", "M2 18L8 6L15 16L22 4 M5 6L11 6 M12 16L18 16 M19 4L23 4"],
     exitPlot: ["Exit sequence editing", "", "M13 5H4V19H13 M9 12H21 M17 8L21 12L17 16"],
-    translate: ["Translate through gateway", "", "M3 12L21 12 M16 7L21 12L16 17 M8 4L8 20", "Arm a public adjacent-layer gateway. Crossing its 2000 km local aperture translates position, not velocity. Gates do not activate just because you approach them."],
+    translate: ["Translate through gateway", "#ffbd38", "M8 3H4V8 M4 16V21H8 M16 3H20V8 M20 16V21H16 M1 12H16 M12 8L16 12L12 16", "Arm a public adjacent-layer gateway. Crossing its 2000 km local aperture translates position, not velocity. Gates do not activate just because you approach them."],
     "crash-translate": ["Emergency crash translation", "", "M12 3L22 21L2 21Z M12 8L12 14 M12 17L12 18", "Coast for a 10-second spool detectable in both layers, then jump to the corresponding position. Destroys half the live drives, rounded up in module-ID order. Can strand the ship. Relic carriers cannot translate."],
     emergency: ["Emergency power", "#ffbd69", "M13 2L5 14L11 14L9 22L19 9L13 9L15 2Z", "1.5× rated drive thrust while engaged. Each drive heats while overdriven and cools at or below rated thrust; hot drives can burn out (destroyed). Plotted heat and burnout risk assume no burnout occurs. Brighter drive emission."],
     terminal: ["Strike · emergency power", "#ffbd69", "M12 2L12 7 M12 17L12 22 M2 12L7 12 M17 12L22 12 M17 12A5 5 0 1 1 7 12A5 5 0 1 1 17 12 M13 8L10 12.5L12.5 12.5L11 16", "Explicit terminal homing on emergency power against a chosen delivered ranged contact. Requires live warhead hardware; estimated fuse range is not a confirmed hit."],
@@ -900,6 +905,16 @@
     const shipButtons = () => [...root.querySelectorAll("[data-vessel]")];
     const shipButton = id => shipButtons().find(b => b.dataset.vessel === id);
     const kitField = id => root.querySelector(`[data-kit-count][data-source="${CSS.escape(id)}"]`);
+    function kitFeedback(ship, stats, kind, edit) {
+      const readout = data => kitReadout(data, kitNumber, { ordinary: !!options.ordinary, unit });
+      if (model.remaining == null) return readout(stats);
+      const preview = edit && !edit.invalid;
+      const after = preview ? kitStats({ ...ship.modules, [kind]: Number(edit.value) }, options.physics(), model.costs) : stats;
+      const remaining = model.remaining + stats.cost - after.cost;
+      const message = remaining < 0 ? `Refund ${points(-remaining)} to deploy` :
+        remaining > 0 ? model.exactBudget ? `Spend ${points(remaining)} to deploy` : `${points(remaining)} left` : "Budget balanced";
+      return `${readout(after)}<span class="kit-balance${remaining ? "" : " balanced"}">${preview ? "Preview · " : ""}${message}</span>`;
+    }
     const announce = (text, append = false) => {
       pickupStatus.textContent = [append && pickupStatus.textContent, text].filter(Boolean).join(" ");
     };
@@ -1223,7 +1238,8 @@
             ${kind ? kitStepper(kind, `<input id="${root.id}-kit-count" data-kit-count ${stepAttrs} aria-label="${escape(glyphs[kind][0])} count" type="number" step="1" min="0" max="${Math.max(n, PURCHASE_LIMIT)}" value="${n}"${next.disabled ? ' readonly aria-disabled="true"' : ""}>`,
               `data-kit-step="minus" ${stepAttrs}`, `data-kit-step="plus" ${stepAttrs}`, [minusReason, plusReason]) : ""}
             ${kind && n > PURCHASE_LIMIT ? kitPurchaseNote(`${root.id}-kit-purchase-note`, n) : ""}
-            ${showKit ? kitReadout(stats, kitNumber, { ordinary: !!options.ordinary, unit }) : ""}</div>
+            ${showKit ? `<div class="kit-feedback"${kind ? ' aria-live="polite" aria-atomic="true"' : ""}>${
+              kitFeedback(s, stats, kind, kind && countEdits.get(countKey(s.id, kind)))}</div>` : ""}</div>
         </section>`;
         }).join("")}
         <button type="button" class="new-cluster" data-new-ship aria-label="Split to new ship" data-tip-avoid="#scale,.module-palette,#fleetCard .instrument-heading" data-tip="${tip("Drop a module to split")}"${disabled}>${icon("separate")}<span>Split</span></button></div>
@@ -1341,7 +1357,14 @@
         countEdits.set(key, { ...edit, ship: target, kind: type, hadModule: old > 0 });
         showKitCountEdit(input, edit);
       }
-      if (input.isConnected) positionInventory();
+      if (input.isConnected) {
+        if (model.remaining != null) {
+          const ship = model.ships.find(s => s.id === target);
+          input.closest(".cluster-modules").querySelector(".kit-feedback").innerHTML =
+            kitFeedback(ship, kitStats(ship.modules, options.physics(), model.costs), type, countEdits.get(key));
+        }
+        positionInventory();
+      }
       options.countChanged?.();
     }
     for (const type of ["input", "change"]) root.addEventListener(type, e => {
@@ -1958,6 +1981,7 @@
     const quickStart = grid([
       card("Fleet Assembly", list([
         ["Fit a module.", "Drag it from the palette onto a ship, or click the ship and then the palette module."],
+        ...(shortcutKeys?.()?.overview ? [["Check the cost.", "Select a module and type a count to preview hull cost, rated acceleration and the fleet balance. Enter applies it; Escape cancels."]] : []),
         ["Build or merge.", "Drag a module to Split or empty space for a new hull. Drag a hull onto another to merge."],
         ["Refund.", "Drop a module on Trash."],
         ["Manage a hull.", `Right-click or press ${keys("Shift+F10")} for Rename, Duplicate or Disband.`],
@@ -1970,7 +1994,7 @@
         ["Commit orders.", "Continue keeps standing orders. Review each ship in Planning status before choosing End Turn."],
       ])),
       card("Layers & Arrival", list([
-        ...(shortcutKeys?.()?.overview ? [["Strategic overview.", `${binding("overview")} at NOW shows standing routes, reserves and captain changes. Focus a site, formation or hull without issuing orders.`]] : []),
+        ...(shortcutKeys?.()?.overview ? [["Strategic overview.", `${binding("overview")} at NOW lists hulls needing review first. Expand idle hulls or focus a site, formation or hull without issuing orders.`]] : []),
         ["Switch layers.", `${keys("0")} Normal space (planets, relics, capture) · ${keys("1")} ¼ scale · ${keys("2")} ¹⁄₁₆ scale.`],
         ["Find your fleet.", `In Relic Run, open the ${keys("▸N")} ship count next to a layer. Select a fleet or hull to frame it.`],
         ["Peek through a gateway.", `Double-click it or use ${binding("viewGateway")} over a gateway with the map focused.`],
@@ -2168,7 +2192,7 @@
       if (el.closest(".commit-strip")) {
         x = Math.max(8, Math.min(innerWidth - tooltip.offsetWidth - 8, r.right - tooltip.offsetWidth));
         y = r.top - tooltip.offsetHeight - 8;
-        const readouts = [...document.querySelectorAll("#objectiveScore,#scale")].filter(e => e.getClientRects().length)
+        const readouts = [...document.querySelectorAll("#objectiveScore,#scale,#turnReview,#saveRecovery")].filter(e => e.getClientRects().length)
           .map(e => e.getBoundingClientRect()).sort((a, b) => b.bottom - a.bottom);
         for (const readout of readouts) if (x < readout.right + 8 && x + tooltip.offsetWidth > readout.left - 8 &&
           y < readout.bottom + 8 && y + tooltip.offsetHeight > readout.top - 8)
@@ -2238,6 +2262,7 @@
     return true;
   }
   const mapLabelSlots = [-18, 12];
+  const evidenceSlots = [42, 66, 18, -57, -81, -33];
   for (let dy = 24; dy <= 192; dy += 12) mapLabelSlots.push(-dy, dy);
   const mapLabelNearLimit = 84;
   const mapLabelNearSlots = mapLabelSlots.filter(dy => Math.abs(dy) <= mapLabelNearLimit);
@@ -2277,6 +2302,16 @@
       if (x < 0 || x + w > viewport.width || (side === 1 ? x - anchor : anchor - x - w) < 8) return null;
       return x;
     }
+    // Fan recorded evidence away from the ray or uncertainty circle. Fall back to
+    // ordinary compact slots around obstacles without moving the mark itself.
+    if (label.evidence) {
+      const first = previous?.side || (label.crossFix ? -1 : 1);
+      const gap = Math.max(52, (label.markRadius || 0) + 24);
+      for (const side of [first, -first]) for (const d of evidenceSlots) {
+        const r = trySlot(leftEdge(side, gap), side === 1 ? d : -d - h, side);
+        if (r) return r;
+      }
+    }
     const rn = leftEdge(1, 15), ln = leftEdge(-1, 15), rf = leftEdge(1, 28), lf = leftEdge(-1, 28);
     function trySide(side, slots, retainedDy) {
       const near = side === 1 ? rn : ln, far = side === 1 ? rf : lf;
@@ -2314,6 +2349,15 @@
       }
     }
     return null;
+  }
+  function mapLabelLeader(ctx, r) {
+    const x = Math.max(r.x, Math.min(r.x + r.w, r.anchorX));
+    const y = Math.max(r.y, Math.min(r.y + r.h, r.anchorY));
+    const dx = x - r.anchorX, dy = y - r.anchorY;
+    const inset = r.markRadius ? Math.min(1, r.markRadius / Math.hypot(dx, dy)) : 0;
+    ctx.strokeStyle = r.color.slice(0, 7) + (r.evidence ? "ae" : "66");
+    ctx.beginPath(); ctx.moveTo(r.anchorX + inset * dx, r.anchorY + inset * dy);
+    ctx.lineTo(x, y); ctx.stroke();
   }
   function placeOverlay({ width, height, x, y, protectedRects = [], obstacles = [], anchorRects = protectedRects, nearAnchor = false, hardObstacles = [], fits }) {
     const clamp = ([left, top]) => ({ left: Math.max(8, Math.min(innerWidth - width - 8, left)), top: Math.max(8, Math.min(innerHeight - height - 8, top)) });
@@ -2358,14 +2402,17 @@
     element.className = "holo-context-menu"; element.hidden = true; element.dataset.hudObstacle = "";
     element.setAttribute("aria-label", "Target commands");
     parent.append(element);
-    let restore, detail, detailFor, items = [];
-    function close(focus = true) {
+    let restore, detail, detailFor, dismiss, items = [];
+    function close(focus = true, activated = false) {
       if (element.hidden) return;
       element.hidden = true; element.removeAttribute("role");
+      if (!activated) dismiss?.();
+      dismiss = null;
       if (focus) restore?.focus({ preventScroll: true });
       onVisibilityChange?.();
     }
-    function open({ x, y, title, summary, actions, obstacles = [], protectedRects = [], focusReturn = returnFocus }) {
+    function open({ x, y, title, summary, actions, obstacles = [], protectedRects = [], focusReturn = returnFocus, onDismiss }) {
+      dismiss = onDismiss;
       restore = focusReturn || document.activeElement; items = actions; element.role = "menu"; element.hidden = false;
       element.innerHTML = `<strong>${escape(title)}</strong>` +
         actions.map((a, i) => (a.section ? `<span class="menu-section" role="presentation">${escape(a.section)}</span>` : "") +
@@ -2389,7 +2436,7 @@
     }
     function activate(button, event) {
       if (!button || button.getAttribute("aria-disabled") === "true") return;
-      const action = items[Number(button.dataset.index)]; close(); action.run(event);
+      const action = items[Number(button.dataset.index)]; close(true, true); action.run(event);
     }
     element.onclick = e => activate(e.target.closest("button"), e);
     const describe = e => {
@@ -2410,7 +2457,7 @@
       else {
         const action = items.find(a => a.key?.toLowerCase() === e.key.toLowerCase());
         if (!action || action.disabled) return;
-        close(); action.run();
+        close(true, true); action.run();
       }
       e.preventDefault(); e.stopPropagation();
     };
@@ -2604,11 +2651,11 @@
       previous = { min, max, now, text, ticks, turn, past, future, canPlay, playing, historical };
     } };
   }
-  function orderAcknowledgements(counter, action, ships, reasons = [], compact = false) {
+  function orderAcknowledgements(counter, action, ships, reasons = [], compact = false, disposition) {
     const count = ships?.length ?? 0;
     counter.innerHTML = compact && !ships ? '<span aria-hidden="true">—</span><span class="sr-only">Live orders unavailable</span>' : compact ? count ?
       `<span class="hud-count" aria-hidden="true">${count} <span>awaiting</span></span><span class="sr-only">${count} ship${count === 1 ? "" : "s"} awaiting orders</span>` :
-      `${icon("orders-ready")}<span class="sr-only">All ships addressed</span>` : count ?
+      `${disposition ? `<span class="hud-count" aria-hidden="true">${escape(disposition)}</span>` : icon("orders-ready")}<span class="sr-only">All ships addressed</span>` : count ?
       `${count}<span class="sr-only"> ship${count === 1 ? "" : "s"}</span> awaiting<span class="sr-only"> orders</span>` :
       '<svg class="glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L19 7"/></svg><span class="sr-only">All ships addressed</span>';
     if (compact) {
@@ -2620,7 +2667,7 @@
     counter.dataset.tip = [...(compact ? reasons : []), count ? `Focus next ship awaiting orders:\n${ships.map(ship =>
       `${ship.shipId} · ${ship.mode} · ${ship.progress} · L${ship.layer}`).join("\n")}` : ships && "All ships addressed"].filter(Boolean).join("\n");
     controlAvailability(action, [...reasons, ships && !count && "No ships await orders."].filter(Boolean));
-    action.dataset.tip = [...reasons, count ? `Explicitly continue standing orders for:\n${ships.map(ship => ship.shipId).join(", ")}\nMission clocks are preserved.` :
+    action.dataset.tip = [...reasons, count ? `Continue remaining · keeps standing orders and mission clocks. Does not seal or advance time.\n${ships.map(ship => ship.shipId).join(", ")}` :
       ships && "No ships await orders."].filter(Boolean).join("\n");
     for (const control of [counter, action])
       control.dispatchEvent(new CustomEvent("instrument-tooltip-sync", { bubbles: true, detail: control }));
@@ -2857,6 +2904,6 @@
     ctx.globalAlpha = .35; ctx.setLineDash([2, 5]);
     ctx.beginPath(); ctx.moveTo(limb.x, limb.y); ctx.lineTo(estimate.x, estimate.y); ctx.stroke(); ctx.restore();
   }
-  return { frameRect, assemblyHistory, assemblyEditLabel, assemblyHistoryNotice, countIssueAction, countCommitFocus, kitCountRange, kitCountBound, kitPurchaseNote, describeKitCount,
+  return { frameRect, mapLabelLeader, assemblyHistory, assemblyEditLabel, assemblyHistoryNotice, countIssueAction, countCommitFocus, kitCountRange, kitCountBound, kitPurchaseNote, describeKitCount,
     glyphs, icon, moduleStrip, moduleBubble, modulePaletteItem, moduleTransfer, moduleKinds, points, budgetReadout, kitDeltaTip, kitStats, kitReadout, kitStepper, kitCountEdit, showKitCountEdit, PURCHASE_LIMIT, purchaseLimitMessage, cancelledCountEdit, undoShortcut, ratedAcceleration, railReserve, escape, fleetEdit, fleetEditor, deploymentPlan, deployFeedback, arrivalCandidates, crossesSurface, moduleGesture, wheelFactor, zoomAt, instrumentButton, instrumentSelect, enhanceSelects, orbitArrowSize, orbitArrowCount, installHelp, mapInsets, hudObstacles, safeViewportRect, edgeThreats, pathState, contextMenu, placeOverlay, segmentIntersectsRect, compareMapLabels, mapLabelOccurrenceKey, placeMapLabel, timeScrubber, timeProjection, shipGlyph, surfaceLossMark, impactConsentControl, arrivalGeometry, canvasStyle, fontsReady, glowStroke, mapGlyphKind, mapGlyphRadius, relicMarkerKind, traceMapGlyph, mapGlyph, mapText, selectionBrackets, selectionHullRect, calloutTether, burnPie, dockCallout, controlAvailability, guardAvailability, orderAcknowledgements, idleContinuations, fireControlReadout, drawFireControlRelation, SIGNATURE_SENSOR, plannedBandAmplitudes, deceptionRings, bandStrip, bandStripHTML, strikeEditor, strikeGeometry };
 });

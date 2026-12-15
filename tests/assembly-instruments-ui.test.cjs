@@ -139,8 +139,13 @@ test("keyboard Split shares the source entry; explicit Detach is separate and ca
   const splitTarget = page.locator(".new-cluster");
   assert.equal(await splitTarget.getAttribute("aria-label"), "Split to new ship");
   await splitTarget.press("Tab");
-  assert.equal(await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName),
-    "deploy", "Tab from Split goes directly to Deploy");
+  const focusId = () => page.evaluate(() => document.activeElement?.id);
+  assert.equal(await focusId(), "wakeRulesToggle");
+  assert.equal(await page.getAttribute("#wakeRulesToggle", "aria-disabled"), "true");
+  await page.keyboard.press("Tab");
+  assert.equal(await focusId(), "deploy");
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await focusId(), "wakeRulesToggle");
   await page.keyboard.press("Shift+Tab");
   assert.equal(await splitTarget.evaluate(el => el === document.activeElement), true);
   await page.locator('[data-vessel="a-1"]').focus();
@@ -250,8 +255,33 @@ test("300-point assembly keeps an expanded kit and its controls in the viewport"
   await round4(page, "relic-stepper-laser-cap");
   await sensor.click();
   const sensorCount = largest.modules.sensor;
+  const balance = kit.locator(".kit-balance"), metrics = kit.locator(".kit-metrics output");
+  assert.equal(await balance.innerText(), "Budget balanced");
+  const sensorField = kit.getByRole("spinbutton", { name: "Sensor count" });
+  const originalMetrics = await metrics.allTextContents();
+  await sensorField.fill(String(sensorCount + 1));
+  assert.equal(await balance.innerText(), "Preview · Refund 2 pts to deploy");
+  assert.deepEqual(await metrics.allTextContents(), [String(count(largest) + 1),
+    `${(1.1 * largest.modules.drive / (count(largest) + 1)).toFixed(2)} km/s²`, `${parseInt(originalMetrics[2]) + 2} pts`]);
+  assert.equal((await assembly(page)).ships.find(s => s.id === largest.id).modules.sensor, sensorCount);
+  await sensorField.press("Escape");
+  assert.deepEqual(await metrics.allTextContents(), originalMetrics);
+  const add = kit.getByRole("button", { name: "Add one sensor" });
+  const deployBox = await page.locator("#deploy").boundingBox(), tokenBox = await token.boundingBox();
+  await add.click();
+  assert.equal(await balance.innerText(), "Refund 2 pts to deploy");
+  assert.equal(await page.locator("#deploymentIssues").innerText(), "2 pts over");
+  assert.deepEqual(await page.locator("#deploy").boundingBox(), deployBox);
+  assert.deepEqual(await token.boundingBox(), tokenBox);
+  assert.ok(await add.evaluate(el => document.activeElement === el));
+  await page.mouse.move(880, 320);
+  await round4(page, "relic-kit-over");
+  await page.keyboard.press("ControlOrMeta+z");
+  assert.deepEqual(await metrics.allTextContents(), originalMetrics);
+  assert.equal(await balance.innerText(), "Budget balanced");
   const minus = kit.getByRole("button", { name: "Remove one sensor" });
   await minus.click();
+  assert.equal(await balance.innerText(), "Spend 2 pts to deploy");
   assert.equal(await kit.getByRole("spinbutton", { name: "Sensor count" }).inputValue(), String(sensorCount - 1));
   assert.equal(await minus.evaluate(el => el === document.activeElement), true);
   const buy = page.locator('[data-palette="sensor"]');
@@ -841,7 +871,7 @@ test("instrument combobox keyboard, mouse, live native options and edge placemen
   await page.click("#setupOptions > summary"); await page.click('[data-open-dialog="scenarioDialog"]');
   const button = page.locator("#opponent-combobox");
   assert.equal(await button.getAttribute("role"), "combobox");
-  assert.equal(await button.getAttribute("aria-label"), "Opponent");
+  assert.equal(await button.getAttribute("aria-label"), "Play against");
   await button.focus(); await page.keyboard.press("Alt+ArrowDown");
   assert.equal(await button.getAttribute("aria-expanded"), "true");
   const anchor = await button.boundingBox(), menu = await page.locator(".instrument-listbox:not([hidden])").boundingBox();

@@ -21,9 +21,9 @@
     },
     "tutorial-fit-deploy": {
       "file": "tutorial-fit-deploy.mp3",
-      "text": "Welcome to Ember Watch, Admiral. I am Adjutant, your AI staff officer. Click the highlighted headset or press V to talk with me live anytime, type in my panel, or click the highlighted question mark top-right for controls and shortcuts. First task: Drill Wing's Extractor needs a capture rig. Drag the highlighted Capture module onto Extractor, or click Extractor and then click Capture. Check the arrival vector, then click Deploy fleet.",
-      "durationSec": 23.562417,
-      "sha256": "3dbf81ee1a508cb9a7ebd13bd5c7b1d371b9f156f957eded4780ae22c4604e7e"
+      "text": "Welcome to Ember Watch, Admiral. I am Adjutant, your AI staff officer. Drag the highlighted Capture module onto Extractor, or click Extractor and then click Capture. Check the arrival vector, then click Deploy fleet.",
+      "durationSec": 12.016327,
+      "sha256": "7ab1e63760039cb75fe363d36101ab62f5fe6b5eb3444b224c98714d91cb22e3"
     },
     "tutorial-chart-transit": {
       "file": "tutorial-chart-transit.mp3",
@@ -63,9 +63,9 @@
     },
     "drill-nav-burn": {
       "file": "drill-nav-burn.mp3",
-      "text": "Welcome, Admiral. I am Adjutant. Click the highlighted headset or press V anytime to talk with me live, ask questions, or have me draft orders for you. First, let's move Pathfinder without leaving Tender behind. Hold Control, or Command on a Mac, and drag from Pathfinder to plot a burn. Try ten percent thrust. That keeps speed and drive emissions low. Drag the amber end handle, or click the delta V chip, to set about twenty seconds. Keep the dashed track inside the arena so the detachment can catch up.",
-      "durationSec": 33.3845,
-      "sha256": "85427b1dbcca122b713c7d56ff48e1a891fcbfb70fa8a15184c6bb451c9a528c"
+      "text": "Welcome, Admiral. I am Adjutant. First, let's move Pathfinder without leaving Tender behind. Hold Control, or Command on a Mac, and drag from Pathfinder to plot a burn. Try ten percent thrust. That keeps speed and drive emissions low. Drag the amber end handle, or click the delta V chip, to set about twenty seconds. Keep the dashed track inside the arena so the detachment can catch up.",
+      "durationSec": 26.15449,
+      "sha256": "f0f4e379042f4f29aca2e52a0c1d42aa26b64ba2c22714cb5d643bbd36a6631d"
     },
     "drill-nav-separate": {
       "file": "drill-nav-separate.mp3",
@@ -177,9 +177,9 @@
     },
     "drill-captains-ai-draft": {
       "file": "drill-captains-ai-draft.mp3",
-      "text": "Now that you have practiced plotting burns, sensors, and reflexes by hand, you do not have to configure every ship manually in a real battle. I can draft courses, sensor sweeps, weapons rules, and captain programs for your whole fleet from plain English. Here is your situation. Hostile ships are probing from the east. Your goal is to hold them off with your two-ship wing: Vanguard covering the eastern approach, Skirmisher guarding the north flank, both ranging east with weapons free, and pulling back if hull damage reaches twenty percent. Click the highlighted headset or press V to tell me your plan live, type it into my dock, or click Draft screen orders to try an example request. I will stage drafts for both ships on the map so you can inspect them. I only draft; you decide whether to adjust or seal them.",
-      "durationSec": 39.235917,
-      "sha256": "9dcce8b107a9a2517473832a907f067704f2020d56cc2b2a255d26b53ce48028"
+      "text": "Now that you have practiced plotting burns, sensors, and reflexes by hand, you do not have to configure every ship manually in a real battle. I can draft courses, sensor sweeps, weapons rules, and captain programs for your whole fleet from plain English. Here is your situation. Hostile ships are probing from the east. Your goal is to hold them off with your two-ship wing: Vanguard covering the eastern approach, Skirmisher guarding the north flank, both ranging east with weapons free, and pulling back if hull damage reaches twenty percent. Type it into my dock, or click Draft screen orders to try an example request. I will stage drafts for both ships on the map so you can inspect them. I only draft; you decide whether to adjust or seal them.",
+      "durationSec": 36.055918,
+      "sha256": "7090b70e59f9b260001406756d113d1391ed61a818de4177ea442b8fec06393f"
     },
     "drill-captains-ai-brief": {
       "file": "drill-captains-ai-brief.mp3",

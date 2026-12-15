@@ -30,6 +30,7 @@ const MENU_CONTROLS = [
   "intro:dialog=scenarioDialog",
   "intro:dialog=loadGameDialog",
   "intro:#introTutorial",
+  "intro:href=/replays.html",
   "intro:dialog=displayDialog",
   "setupOptions:#menuMain",
   "setupOptions:dialog=scenarioDialog",
@@ -326,6 +327,9 @@ test("Relic Run navigation matrix covers every source phase and live menu contro
   await openMenu();
   await checkDialog("setupOptions:dialog=displayDialog", "#displayDialog");
   await checkDialog("intro:dialog=loadGameDialog", "#loadGameDialog");
+  await loadLink("intro:href=/replays.html", "/replays.html", "#archiveDialog[open]");
+  await page.goBack();
+  await checkPhase("pre-game");
   await openMenu();
   await loadLink("setupOptions:href=/replays.html", "/replays.html", "#archiveDialog[open]");
   await text("#archiveStatus", "No completed replays available.");

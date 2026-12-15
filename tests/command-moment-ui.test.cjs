@@ -45,7 +45,7 @@ test("command moment presents commitment, objectives and private map affordances
       measurements.push(await page.evaluate(name => {
         const rect = e => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; };
         return { name, viewport: { width: innerWidth, height: innerHeight },
-          instruments: [...document.querySelectorAll(".planner,#commitStrip,#objectiveScore")].filter(e => e.getClientRects().length).map(e => ({ id: e.id || "planner", ...rect(e) })),
+          instruments: [...document.querySelectorAll(".planner,#commitStrip,#turnReview,#objectiveScore,#shipSites,#layerSites")].filter(e => e.getClientRects().length).map(e => ({ id: e.id || "planner", ...rect(e) })),
           slots: [...document.querySelectorAll("#shipCommandStrip > button")].map(e => ({ id: e.id, ...rect(e) })),
           toolbar: rect(document.querySelector("#shipCommandStrip")), overflow: document.documentElement.scrollWidth - innerWidth,
           phase: { label: document.querySelector("#commitState").textContent,
@@ -57,6 +57,74 @@ test("command moment presents commitment, objectives and private map affordances
     assert.equal(await page.textContent("#commitState"), "DEPLOYMENT");
     assert.equal(await page.locator("#commitStrip").isVisible(), false);
     await deploy(c); await selectShip(c);
+    await t.test("both public-site lists inspect L0 without changing orders, and cancelling a route restores the selected view", async () => {
+      const snapshot = () => page.evaluate(() => {
+        const { state } = window.__systemUI;
+        return { camera: state.camera, layer: state.layer, picked: state.picked, selected: [...state.selected],
+          groups: state.groups, continued: state.continued, held: state.held };
+      });
+      const initial = await snapshot();
+      assert.equal(initial.layer, 2);
+      assert.match(await page.innerText("#shipDisposition"), /Coast.*Awaiting orders/s);
+      const button = page.locator("#shipSites");
+      const ship = await c.mapPoint(initial.selected[0]);
+      const sitesBox = await button.boundingBox(), strip = await page.locator("#shipCommandStrip").boundingBox();
+      assert.ok(sitesBox.height >= 28 && Math.abs(sitesBox.y + sitesBox.height - strip.y) <= 10);
+      assert.ok(ship.x < sitesBox.x || ship.x > sitesBox.x + sitesBox.width ||
+        ship.y < sitesBox.y || ship.y > sitesBox.y + sitesBox.height);
+      const sites = await page.evaluate(() => window.__systemUI.state.view.publicRelicSites.map(site => site.bodyId));
+      await shot("public-sites");
+      await button.click();
+      assert.equal(await page.getByRole("menuitem").count(), sites.length);
+      await shot("public-list");
+      await page.keyboard.press("Enter");
+      assert.equal((await snapshot()).layer, 0);
+      await shot("public-body");
+      await page.keyboard.press("p");
+      await page.locator("#courseOptions label").first().waitFor({ timeout: 5000 });
+      assert.deepEqual((await snapshot()).groups, initial.groups);
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(() => window.__systemUI.state.layer === 2, null, { timeout: 3000 });
+      assert.deepEqual(await snapshot(), initial);
+      assert.ok(await button.evaluate(el => el === document.activeElement));
+      await page.locator("#layerSites").press("Enter");
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("Enter");
+      assert.equal((await snapshot()).picked, sites[1]);
+      await page.keyboard.press("Escape");
+      assert.deepEqual(await snapshot(), initial);
+      await page.click("#shipOrders");
+      await page.click('[data-context-action="public-sites"]');
+      await page.keyboard.press("Escape");
+      assert.deepEqual(await snapshot(), initial);
+      await page.evaluate(() => {
+        const ui = window.__systemUI, ship = ui.state.view.own.find(s => ui.state.selected.has(s.id));
+        window.__drives = ship.modules.drive; ship.modules.drive = 0; ui.render();
+      });
+      await button.press("Enter");
+      await page.keyboard.press("Enter");
+      const blocked = page.locator('[data-context-action="plot-route"]');
+      assert.equal(await blocked.getAttribute("aria-disabled"), "true");
+      assert.match(await blocked.getAttribute("aria-description"), /no drive/);
+      await page.keyboard.press("Enter");
+      assert.equal(await page.isVisible("#siteCourse"), false);
+      await page.keyboard.press("Escape");
+      assert.deepEqual(await snapshot(), initial);
+      await page.evaluate(() => {
+        const ui = window.__systemUI;
+        ui.state.view.own.find(s => ui.state.selected.has(s.id)).modules.drive = window.__drives;
+        window.__visibility = ui.state.view.rules.objectiveVisibility;
+        ui.state.view.rules.objectiveVisibility = "hidden";
+        ui.render();
+      });
+      assert.equal(await page.locator(".public-sites:visible").count(), 0);
+      await page.click("#shipOrders");
+      assert.equal(await page.locator('[data-context-action="public-sites"]').count(), 0);
+      await page.keyboard.press("Escape");
+      await page.evaluate(() => {
+        const ui = window.__systemUI; ui.state.view.rules.objectiveVisibility = window.__visibility; ui.render();
+      });
+    });
     await t.test("fixed command slots preserve positions and focusable unavailable reasons", async () => {
       const geometry = () => page.locator("#shipCommandStrip > button").evaluateAll(es => es.map(e => {
         const r = e.getBoundingClientRect(), parent = e.parentElement.getBoundingClientRect();
@@ -133,7 +201,7 @@ test("command moment presents commitment, objectives and private map affordances
       await page.locator("#instrument-tip").getByText(/Plot flight sequence/).waitFor();
       assert.ok(await page.evaluate(() => {
         const tip = document.querySelector("#instrument-tip").getBoundingClientRect(), action = document.querySelector("#roll").getBoundingClientRect();
-        const clear = [...document.querySelectorAll("#objectiveScore,#scale")].every(e => {
+        const clear = [...document.querySelectorAll("#objectiveScore,#scale,#turnReview")].every(e => {
           const r = e.getBoundingClientRect();
           return tip.right <= r.left || tip.left >= r.right || tip.bottom + 8 <= r.top || tip.top >= r.bottom + 8;
         });
@@ -141,6 +209,20 @@ test("command moment presents commitment, objectives and private map affordances
       }), "changed-ship tooltip must anchor above Seal and clear both score and scale");
       await phaseFits();
       await shot("commit-changes-hover");
+      const review = page.locator("#turnReview");
+      assert.match(await review.innerText(), /Burn · 60 s/);
+      assert.match(await review.innerText(), /13 need a decision/);
+      assert.match(await review.innerText(), /15 min/);
+      const staged = await page.evaluate(() => window.__systemUI.state.groups);
+      await review.getByRole("button", { name: "Continue remaining" }).click();
+      assert.match(await review.innerText(), /14 ready/);
+      assert.match(await review.innerText(), /13 continue standing orders/);
+      assert.equal(await page.evaluate(() => window.__systemUI.state.view.submitted), false);
+      await shot("commit-continued");
+      await review.getByRole("button", { name: "Undo continue" }).press("Enter");
+      await c.ready();
+      assert.deepEqual(await page.evaluate(() => window.__systemUI.state.groups), staged);
+      assert.match(await review.innerText(), /13 awaiting/);
       assert.ok(await page.evaluate(() => window.__systemUI.state.layerDrawing.paths.some(p => p.state === "draft" && p.dash.length)));
       const count = await page.evaluate(() => {
         const ui = window.__systemUI, groups = ui.state.groups;
@@ -162,6 +244,8 @@ test("command moment presents commitment, objectives and private map affordances
       await page.focus("#roll");
       const tip = await page.textContent("#instrument-tip");
       assert.match(tip, /still computing/); assert.match(tip, /Intercept would miss/);
+      assert.match(await page.innerText("#turnReview"), /Pathfinder Lead.*Intercept would miss/s);
+      await shot("commit-blocked");
       let sent = 0;
       const count = request => { if (/\/orders$/.test(request.url())) sent++; };
       page.on("request", count);
@@ -191,6 +275,7 @@ test("command moment presents commitment, objectives and private map affordances
       assert.ok(await page.evaluate(() => window.__systemUI.state.markers.some(m => m.kind === "sealed-lock")));
       assert.equal(await visibleMissions.count(), preSeal);
       assert.equal(await page.locator("#shipOrders").getAttribute("aria-disabled"), "true");
+      assert.match(await page.innerText("#turnReview"), /14 sealed/);
       await page.mouse.move(1000, 500); await shot("sealed-paths"); await shot("waiting");
       await page.reload();
       await page.waitForFunction(() => window.__systemUI.state.view?.submitted && window.__systemUI.state.standingPaths.length && !window.__systemUI.state.busy);
@@ -206,6 +291,21 @@ test("command moment presents commitment, objectives and private map affordances
       await page.evaluate(() => {
         const ui = window.__systemUI; window.__commandBoundary = structuredClone(ui.state.view);
         ui.state.refreshing = true;
+        ui.state.view.saved = false; ui.render();
+      });
+      assert.match(await page.innerText("#turnReview"), /Save pending/);
+      await page.evaluate(() => {
+        const ui = window.__systemUI;
+        ui.state.view.transitionFailure = { cause: "SAVE_FAILED", message: "Save failed", operatorPaused: true };
+        ui.render();
+      });
+      assert.equal(await page.isVisible("#turnReview"), false);
+      assert.match(await page.innerText("#saveRecovery"), /Last durable turn restored.*operator/);
+      assert.equal(await page.getAttribute("#roll", "aria-disabled"), "true");
+      await shot("commit-save-failed");
+      await page.evaluate(() => {
+        const ui = window.__systemUI;
+        ui.state.view.saved = true; delete ui.state.view.transitionFailure;
         ui.state.view.submitted = false; ui.state.view.resolving = false; ui.state.view.rollout = null; ui.state.view.turn = 3; ui.render();
       });
       assert.equal(await page.textContent("#commitState"), "PLANNING · T3");

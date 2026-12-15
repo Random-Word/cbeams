@@ -58,6 +58,91 @@ async function fixture(browser, { group = false, layer = 2, sensor = false } = {
 const ready = page => page.waitForFunction(() => !window.__systemUI.state.previewing && !window.__systemUI.state.busy);
 const drafts = page => page.evaluate(() => window.__systemUI.state.groups);
 
+test("Coordinate checks physical arrival windows without retiming or staging the selected fleet", { skip: !chromium }, async () => {
+  const browser = await launch({ chromium });
+  try {
+    const { page, errors, submissions, bodyId, observation } = await fixture(browser);
+    const original = await drafts(page);
+    await page.evaluate(() => {
+      const ui = window.__systemUI;
+      ui.state.selected = new Set(ui.state.view.own.map(s => s.id)); ui.render();
+    });
+    await openMapContext(page, bodyId, "body");
+    await page.locator('[data-context-action="plot-route"]').click();
+    await page.click("#courseCoordinate");
+    const wait = () => page.waitForFunction(() => !document.querySelector("#courseScrub").disabled);
+    await wait();
+    assert.match(await page.textContent("#courseGap"), /over/);
+    assert.match(await page.textContent("#coursePlace"), /goal reached: 6/);
+    const hulls = page.locator("#courseShips > div");
+    const arrivals = await hulls.locator(".course-result").allTextContents();
+    assert.notDeepEqual(arrivals, await hulls.locator("output").allTextContents());
+    for (const [i, ship] of observation.own.entries()) {
+      assert.match(await hulls.nth(i).textContent(), new RegExp(ship.acceleration.toFixed(3)));
+      await hulls.nth(i).locator("select").selectOption(String(Math.floor(i / 2)));
+    }
+    await page.click("#courseGroups");
+    assert.equal(await page.locator("#courseLanes button").count(), 3);
+    assert.match(await page.textContent("#courseGap"), /within limit/);
+    await page.fill("#courseLimit", "0");
+    assert.match(await page.textContent("#courseGap"), /over/);
+    await page.fill("#courseLimit", "60");
+    await page.click("#courseNow");
+    assert.match(await page.textContent("#coursePlace"), /L2: 6/);
+    await page.locator("#courseScrub").press("ArrowRight");
+    assert.notEqual(await page.inputValue("#courseScrub"), "0");
+    await page.click("#courseLast");
+    await fs.mkdir("ux-runs", { recursive: true });
+    await page.screenshot({ path: "ux-runs/coordinate.png" });
+    await page.click("#courseLocal");
+    await page.locator("#courseLanes button").last().press("Enter");
+    assert.match(await page.textContent("#coursePlace"), /Group 3 · goal reached: 2/);
+    await page.screenshot({ path: "ux-runs/coordinate-local.png" });
+    assert.equal(await page.locator("#siteCourse").evaluate(el => el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight), false);
+    await page.getByRole("radio").nth(1).check();
+    await wait();
+    assert.notDeepEqual(await hulls.locator(".course-result").allTextContents(), arrivals);
+    assert.equal(await page.locator("#courseOptions .course-result:not(:empty)").count(), 2);
+    await page.getByRole("radio").first().check();
+    await wait();
+    assert.deepEqual(await hulls.locator(".course-result").allTextContents(), arrivals);
+    await page.keyboard.press("Escape");
+    assert.deepEqual(await drafts(page), original);
+    assert.deepEqual(submissions, []);
+    assert.deepEqual(errors, []);
+  } finally { await browser.close(); }
+});
+
+test("Coordinate keeps unforecast ships out of gap claims and retries without changing orders", { skip: !chromium }, async () => {
+  const browser = await launch({ chromium });
+  try {
+    const { page, errors, submissions, bodyId } = await fixture(browser, { group: true });
+    const original = await drafts(page);
+    await openMapContext(page, bodyId, "body");
+    await page.locator('[data-context-action="plot-route"]').click();
+    let requests = 0;
+    await page.route("**/preview", async route => {
+      if (++requests === 1) return route.fulfill({ status: 503, json: { error: "Preview offline" } });
+      if (requests === 2) return route.fulfill({ json: { paths: [], end: 10800 } });
+      return route.fallback();
+    });
+    await page.click("#courseCoordinate");
+    await page.waitForSelector("#courseRetry");
+    assert.match(await page.textContent("#courseClock"), /Preview offline/);
+    await page.click("#courseRetry");
+    await page.waitForFunction(() => !document.querySelector("#courseScrub").disabled);
+    assert.match(await page.textContent("#courseGap"), /unknown/);
+    assert.equal(await page.getAttribute("#courseLast", "aria-disabled"), "true");
+    await page.getByRole("radio").nth(1).check();
+    await page.waitForFunction(() => !document.querySelector("#courseScrub").disabled);
+    assert.equal(await page.getAttribute("#courseLast", "aria-disabled"), "false");
+    await page.click("#courseCancel");
+    assert.deepEqual(await drafts(page), original);
+    assert.deepEqual(submissions, []);
+    assert.deepEqual(errors, []);
+  } finally { await browser.close(); }
+});
+
 test("Plot route here previews alternatives before staging editable public gateway legs", { skip: !chromium }, async () => {
   const browser = await launch({ chromium });
   try {
