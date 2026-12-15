@@ -30,6 +30,19 @@
     return finite(x) && finite(y) ? { x, y, vx: contact.vx, vy: contact.vy, sigma: finite(sigma) ? sigma : null } : null;
   }
 
+  function freshTrack(contact, now) {
+    const observed = Targeting.evidenceEpoch(contact);
+    const delivered = contact.deliveredAt ?? contact.receivedAt ?? observed;
+    return contact.kind === "track" && validLayer(contact) && !contact.stale && !contact.suspect &&
+      !contact.sweptClear && !contact.mergedInto && !contact.supersededBy && contact.retiredAt == null &&
+      finite(observed) && observed <= now && !Targeting.expired(contact, now) &&
+      finite(delivered) && delivered <= now && !!project(contact, now);
+  }
+
+  const editableHull = ship => ship && ship.alive !== false && ship.editable !== false && pose(ship) &&
+    validLayer(ship) && Array.isArray(ship.inventory) && finite(ship.mass) && ship.mass > 0 &&
+    ship.inventory.some(m => m?.hp > 0);
+
   function slot(group, index) {
     const span = (index - (group.shipIds.length - 1) / 2) * group.spacingKm;
     const speed = Math.hypot(group.vx, group.vy), radius = Math.hypot(group.x, group.y);
@@ -65,13 +78,8 @@
     if (contacts.length !== 1 || !owners.has(owner))
       return contacts.length > 1 ? "This contact ID is ambiguous; select its picture owner." :
         "The contact is not in the selected own contact picture.";
-    const now = observation.time, observed = Targeting.evidenceEpoch(contact);
-    const delivered = contact.deliveredAt ?? contact.receivedAt ?? observed;
-    if (contact.kind !== "track" || !validLayer(contact) || !project(contact, now) ||
-      contact.stale || contact.suspect || contact.sweptClear || contact.mergedInto || contact.supersededBy || contact.retiredAt != null ||
-      !finite(observed) || observed > now || Targeting.expired(contact, now) ||
-      !finite(delivered) || delivered > now)
-      return "Select a fresh, non-suspect delivered ranged track.";
+    const now = observation.time;
+    if (!freshTrack(contact, now)) return "Select a fresh, non-suspect delivered ranged track.";
     if (!Array.isArray(intent.groups) || !intent.groups.length || intent.groups.length > own.size)
       return "Select at least one own flight group.";
     const after = ticks(intent.after), hulls = [], used = new Set();
@@ -84,9 +92,7 @@
         return `Every staggered encounter must be 0.05–${limit} seconds from now.`;
       for (const [index, shipId] of group.shipIds.entries()) {
         const ship = own.get(shipId);
-        if (!ship || !id(shipId) || used.has(shipId) || ship.alive === false || ship.editable === false ||
-          !pose(ship) || !validLayer(ship) || !Array.isArray(ship.inventory) ||
-          !finite(ship.mass) || ship.mass <= 0 || !ship.inventory.some(m => m?.hp > 0))
+        if (!id(shipId) || used.has(shipId) || !editableHull(ship))
           return "Every hull must be a distinct editable own hull with live hardware and a known pose.";
         if (layer(ship) !== layer(contact)) return "Every selected hull must be in the contact's layer.";
         const relative = slot(group, index);
@@ -342,5 +348,5 @@
     return { options };
   }
 
-  return { solve, project, slot };
+  return { solve, project, slot, freshTrack, editableHull };
 });

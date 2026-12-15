@@ -66,6 +66,7 @@ function clockBriefing(clock, decisionCadence = "fixed-planning") {
 }
 const Play = require("./play-state.js");
 const Commands = require("./play-commands.js");
+const Encounter = require("./encounter-planner.js");
 const { evidenceEpoch } = require("./contact-targeting.js");
 const Game = require("./game-model.js");
 const { toolError } = require("./officer-context.cjs");
@@ -141,6 +142,32 @@ const {
 } = require("./system-acp-strike.cjs");
 const patternActors = draft => draft?.input.command?.patternStrike ? draft.strikeShipIds :
   draft?.input.command?.patternDetach ? draft.sortieShipIds : undefined;
+const encounterLocked = (ship, time, draft) => Commands.captainFlightLocked(ship, time) ||
+  draft?.input.command?.groups?.some(g => g.shipIds.includes(ship.id) && g.flight?.captainFlightLock !== undefined);
+const encounterConflict = (id, draft) => draft?.input.command?.reconfigure?.some(op =>
+  [op.shipId, op.targetId, op.childId].includes(id)) || patternActors(draft)?.includes(id) || draft?.strikeSupportShipId === id;
+
+function encounterCue(tools, observation, snapshotId, pendingDraft) {
+  if (!tools.preview_encounter || !tools.preview_draft || !tools.stage_encounter || !observation.contacts?.length) return;
+  const draft = pendingDraft?.snapshotId === snapshotId ? pendingDraft : null;
+  const fits = id => typeof id === "string" && id.length > 0 && id.length <= 256;
+  const owners = new Set(observation.own.map(ship => ship.contactPictureOwnerId ?? ship.id));
+  const hulls = observation.own.filter(ship => ship.alive && fits(ship.id) && Encounter.editableHull(ship) &&
+    !encounterLocked(ship, observation.time, draft) && !encounterConflict(ship.id, draft));
+  if (!hulls.length) return;
+  // Give one address in observation order, not a ranked target or a proposed flight.
+  for (const track of observation.contacts) {
+    const ownerId = track.ownerId ?? track.receiverId;
+    if (!fits(track.id) || !fits(ownerId) || !owners.has(ownerId) || !Encounter.freshTrack(track, observation.time)) continue;
+    const ship = hulls.find(s => (s.layer ?? 0) === (track.layer ?? 0));
+    if (!ship || observation.contacts.some(c => c !== track && c.id === track.id && (c.ownerId ?? c.receiverId) === ownerId)) continue;
+    const encounter = { exampleIds: { contactId: track.id, ownerId, shipIds: [ship.id] }, ...(draft && { draftId: draft.id }),
+      use: "Optional: preview_encounter compares flights to timed slots relative to a constant-velocity track. " +
+        "preview_draft forecasts your draft. Neither stages orders. stage_encounter stages only the chosen flights; validate and seal separately." };
+    if (utf8({ encounter }) <= 512) return encounter;
+  }
+}
+
 const patternMetadata = (draft, input, patternInstances, acknowledged = []) => {
   const command = draft?.input.command, next = input.command;
   const { patternProposal, sortieShipIds, strikeCheckpoint, strikeSupportShipId, strikeShipIds, strikeSensorWarnings } = draft || {};
@@ -3294,13 +3321,11 @@ function playerRuntime(dir, { provider, maxToolCalls = COMMANDER_TOOL_CALLS, req
             const selected = intent.groups.flatMap(group => group.shipIds);
             const base = draft?.input ?? { phase: "orders", turn: observation.turn,
               command: { duration: observation.commandLimits?.defaultDuration || 600, groups: [] } };
-            const locks = selected.filter(id => Commands.captainFlightLocked(own.get(id), observation.time) ||
-              base.command.groups.some(g => g.shipIds.includes(id) && g.flight?.captainFlightLock !== undefined));
+            const locks = selected.filter(id => encounterLocked(own.get(id), observation.time, draft));
             if (locks.length) throw encounterIssue("ENCOUNTER_CAPTAIN_LOCK", "intent.groups",
               "An encounter would replace a flight protected by a captain lock.",
               "Exclude the named hulls, wait for their locks to end, or explicitly replace their flights through ordinary orders.", locks);
-            const otherPlan = selected.filter(id => base.command.reconfigure?.some(op =>
-              [op.shipId, op.targetId, op.childId].includes(id)) || patternActors(draft)?.includes(id) || draft?.strikeSupportShipId === id);
+            const otherPlan = selected.filter(id => encounterConflict(id, draft));
             if (otherPlan.length) throw encounterIssue("ENCOUNTER_DRAFT_CONFLICT", "intent.groups",
               "The current draft reconfigures or assigns a selected hull to a staged pattern.",
               "Exclude those hulls or amend the existing draft explicitly before previewing again.", otherPlan);
@@ -3312,7 +3337,7 @@ function playerRuntime(dir, { provider, maxToolCalls = COMMANDER_TOOL_CALLS, req
               return api("preview", { turn: base.turn, horizon, command }, true, forecastSignal);
             };
             encounterReview = undefined;
-            const { options } = await require("./encounter-planner.js").solve({ observation, intent, forecast, signal });
+            const { options } = await Encounter.solve({ observation, intent, forecast, signal });
             await api("", undefined, true, signal);
             if (!samePlanningRevision(origin)) throw staleEncounter();
             const choices = new Map();
@@ -3781,6 +3806,8 @@ function playerRuntime(dir, { provider, maxToolCalls = COMMANDER_TOOL_CALLS, req
             { ...context, initialDecision: firstOrdersDecision() })));
       if (briefing?.decisionBrief) {
         const { mustSee, exceptions } = briefing.decisionBrief;
+        const encounter = encounterCue(publishedTools, promptView.source, briefing.snapshotId, state.draft);
+        if (encounter) briefing.decisionBrief.encounter = encounter;
         if (strikePlanning) {
           const cue = missileStrikeCue(publishedTools, promptView, briefing.snapshotId, state.draft);
           if (cue) {
