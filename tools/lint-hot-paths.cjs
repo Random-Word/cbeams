@@ -29,6 +29,7 @@ const NON_HOT_JS_FILES = new Set([
   "play-state.js",
   "replays.js",
   "sensor-lab.js",
+  "system-encounter.js",
   "system-site-courses.js",
   "system.js",
   "tactical-ui.js",
@@ -252,6 +253,7 @@ const MODULE_LAYERS = new Map([
   ["game-defect.cjs", 4],
   ["order-tool-registry.cjs", 4],
   ["play-commands.js", 4],
+  ["encounter-planner.js", 5],
   ["skirmish-captain-gate.cjs", 4],
   // Layer 5 — Read-only play-state / observation views & strike plans
   ["captain-comms.js", 5],
@@ -345,6 +347,7 @@ const MODULE_LAYERS = new Map([
   ["game.js", 9],
   ["pattern-workshop.js", 9],
   ["sensor-lab.js", 9],
+  ["system-encounter.js", 9],
   ["system-site-courses.js", 9],
   ["system.js", 9],
   ["tutorial-ui.js", 9],

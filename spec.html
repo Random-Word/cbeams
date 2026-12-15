@@ -1555,6 +1555,33 @@ Failure never advances a subsequent goal leg.</p>
 lost for the planned legs beside the vector annotation. They assume no burnout occurs and say so.
 Matches pinned to version 14 or earlier reject them with <code>EMERGENCY_POWER_UNAVAILABLE</code>.</p>
 <h3 id="formation-approach">Coordinated approach</h3>
+<p id="encounter-planner"><strong>Coordinate encounter</strong> works backwards from a moving track.
+Select ships in its layer, right-click a fresh ranged track and press <kbd>C</kbd>.
+Assign ships to groups for this plan only. Drag the numbered rings to place the groups
+and the small handles to set velocity relative to the track. With the map focused,
+use arrows for position or Shift+arrows for velocity. Positive X points right and
+positive Y points up. Match velocity sets both relative components to zero.</p>
+<p>Enter a common time from now. A negative offset brings a group in earlier.
+Spacing spreads its ships across the arrival direction. Each hull flies its own
+course at its own rated acceleration. Lock time excludes later alternatives.
+<strong>Find flights</strong> checks timed burns and coasts with the ordinary flight
+forecast. Compare peak drive activity above idle per hull and the shortest final
+coast. A drive cap of zero requires coasting. Leave it blank for no cap.
+Scrub to compare the powered intervals with the selected ship’s cold and active
+source levels. Other systems can still emit during a coast. These values do not
+predict what another ship detects.</p>
+<p>The dashed ring shows one sigma around a constant-velocity estimate. The square
+marks the forecast arrival, not a future observation. A fit checks the requested
+position and velocity against that estimate. A miss means this search found no
+verified flight for the option. Try more time, a different slot or a looser limit.
+<strong>Stage flights</strong> replaces only the selected flights in your draft.
+<strong>Stage &amp; brief captains</strong> also opens the briefing controls.
+Neither action seals orders or changes captain authority. These flights do not
+track later measurements. Reopen the same selection and track to review the last
+staged design in this tab and find new flights.</p>
+<p>Commanders can use <code>preview_encounter</code> with the same groups and limits,
+then <code>stage_encounter</code> for a verified option at the same snapshot and
+draft revision. Validate and seal the resulting draft as usual.</p>
 <p>Band-select own hulls and right-click a point, gateway or public body.
 <strong>Meet / Form here</strong> appends a synchronized <strong>Form up</strong> leg
 to Flight. Append Transit, Orbit, Burn or Coast in the same route; select a subset to
@@ -4258,6 +4285,7 @@ labelled. Preview horizon and requested turn duration remain independent.</p>
 <tr><td>Drag empty space / Shift-drag empty space</td><td>Pan / select hulls in a box.</td></tr>
 <tr><td>Ctrl/Cmd-drag on the map or from an unselected powered own hull / drag the amber burn endpoint</td><td>Stage direction and thrust for the selected powered hulls or visible forecast route (selecting that unselected hull first) / change burn duration.</td></tr>
 <tr><td>Right-click Layer-0 body (or Shift+F10) with deeper-layer own hulls selected → Plot route here (<kbd>P</kbd>)</td><td>Compare gateway transit estimates. Choose Coordinate to forecast arrival windows before staging editable flights.</td></tr>
+<tr><td>Right-click a ranged track with same-layer ships selected → Coordinate encounter (<kbd>C</kbd>)</td><td><a href="#encounter-planner">Arrange arrival positions and velocities</a> and compare drive activity, timing and coast.</td></tr>
 <tr><td><kbd>Z</kbd> or Strategic overview toolbar button (live planning)</td><td>Open the fleet and objectives overview; click a site, group or hull to focus without issuing orders.</td></tr>
 <tr><td><kbd>F</kbd> / <kbd>Shift</kbd> + Fit selection</td><td>Frame selected local hulls / also include nearby delivered local non-stale ranged contacts within 20,000 km.</td></tr>
 <tr><td>Right-click gateway / double-click gateway</td><td>Open transit orders / view the other endpoint without editing.</td></tr>

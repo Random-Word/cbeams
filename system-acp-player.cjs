@@ -77,15 +77,16 @@ const ToolContract = require("./commander-tool-contract.cjs");
 const Squadrons = require("./squadron-engine.js").create(require("./captain-doctrine.cjs"));
 const gameplayToolNames = Object.freeze(["situation", "inspect", "map", "get_rules", "open_program_editor", "validate_draft", "seal_draft",
   "continue_orders", "ballistic_aim", "coordinate_salvo", "preview_draft", "inspect_preview", "recovery_status", "read_draft", "orders",
-  "configure_squadron", "list_squadron_playbooks", "concede", "report_game_defect"]);
+  "preview_encounter", "stage_encounter", "configure_squadron", "list_squadron_playbooks", "concede", "report_game_defect"]);
 const deploymentToolNames = Object.freeze([...gameplayToolNames.filter(name =>
   !["continue_orders", "ballistic_aim", "coordinate_salvo", "preview_draft", "inspect_preview", "orders", "open_program_editor",
-    "configure_squadron", "list_squadron_playbooks"].includes(name)), "assemble", "deployment_strategy"]);
+    "preview_encounter", "stage_encounter", "configure_squadron", "list_squadron_playbooks"].includes(name)), "assemble", "deployment_strategy"]);
 const gameplayToolNamesFor = phase => phase === "deployment" ? deploymentToolNames : gameplayToolNames;
 // Decision work (draft edits, forecasts, validation, commits) is operator liveness evidence in
 // planning; situation/inspect/map/rules/recovery reads are observation polls and never count.
 const decisionWorkTools = new Set(["assemble", "edit_actions", "edit_program", "validate_draft", "seal_draft", "continue_orders",
-  "ballistic_aim", "coordinate_salvo", "preview_draft", "inspect_preview", "preview_pattern", "stage_pattern", "orders", "configure_squadron", "concede", "deployment_strategy"]);
+  "ballistic_aim", "coordinate_salvo", "preview_draft", "inspect_preview", "preview_pattern", "stage_pattern",
+  "preview_encounter", "stage_encounter", "orders", "configure_squadron", "concede", "deployment_strategy"]);
 const decisionWork = (name, args) => decisionWorkTools.has(name) && !(name === "deployment_strategy" && args?.stage === "status");
 const deploymentStrategyContract = Object.freeze({
   protocol: "deployment-strategy-v2",
@@ -771,7 +772,7 @@ function playerRuntime(dir, { provider, maxToolCalls = COMMANDER_TOOL_CALLS, req
       if (!gameplay && latest.debriefDeadline && now() >= parseDeadline(latest.debriefDeadline))
         throw correctable("PLAYER_BUDGET", "Experiment debrief budget expired; reflection remains pending.");
     };
-    const api = async (action = "", body, gameplay = true) => measure("api", async () => {
+    const api = async (action = "", body, gameplay = true, signal = operation.signal) => measure("api", async () => {
       await check(gameplay);
       const latest = await readJSON(file("control.json")), deadline = gameplay ? latest.playDeadline : latest.debriefDeadline;
       const timeout = deadline ? Math.max(1, Math.min(30000, parseDeadline(deadline) - now())) : 30000;
@@ -790,7 +791,7 @@ function playerRuntime(dir, { provider, maxToolCalls = COMMANDER_TOOL_CALLS, req
                 ["validate", "deploy"].includes(action) && body?.plan?.ships?.some(s => s?.deployFormed)) ?
               { "X-Cbeams-Pattern-Capability": player.patternReadCapability } : {}) },
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-          signal: operation.signal,
+          signal,
         } });
       let data = received;
       if (!response.ok && readOnly && /^PATTERN_/.test(data.code || ""))
@@ -1013,6 +1014,11 @@ function playerRuntime(dir, { provider, maxToolCalls = COMMANDER_TOOL_CALLS, req
       ({ snapshotId, draftRevision: ordersDraftRevision(snapshotId) });
     const sameOrdersRevision = origin => !!origin && origin.snapshotId === Play.snapshot(Play.commander(current)) &&
       origin.draftRevision === ordersDraftRevision(origin.snapshotId) && !committed && !current.submitted && !current.resolving;
+    const samePlanningRevision = origin => current.phase === "planning" &&
+      current.boundaryRevision === origin.boundaryRevision && sameOrdersRevision(origin);
+    const staleEncounter = () => Object.assign(correctable("INVALID_COMMAND", "The reviewed encounter is no longer current."),
+      { issues: [{ code: "ENCOUNTER_STALE", path: "snapshotId" }],
+        recovery: "Read situation and the current draft, then run preview_encounter again. Nothing changed." });
     let completionHandlers, reviewRejectedStrike;
     const rememberOrdersRepair = (body, decisionNotes, origin = ordersRevision(), resume, identity = [body, decisionNotes]) => {
       const { snapshotId, draftRevision } = origin;
@@ -2131,6 +2137,7 @@ function playerRuntime(dir, { provider, maxToolCalls = COMMANDER_TOOL_CALLS, req
           }, call: async (args, captainPrograms, batch) => {
             await api();
             rejectTerminal();
+            if (batch?.encounterOrigin && !samePlanningRevision(batch.encounterOrigin)) throw staleEncounter();
             tools.draft_edit.validate(args);
             if (current.phase === "deployment") requireDeploymentStrategy();
             if (args.snapshotId !== snapshotId() || current.submitted || current.resolving)
@@ -2226,6 +2233,10 @@ function playerRuntime(dir, { provider, maxToolCalls = COMMANDER_TOOL_CALLS, req
             if (designations?.resolutions.length) next = { ...next, command: designations.command };
             const acknowledged = (batch?.steps || [args]).flatMap(step => [...step.continue || [], ...Commands.holdIds(step)]);
             const patternEdit = patternMetadata(old ?? live, next, current.patternInstances, acknowledged);
+            if (batch?.encounterOrigin && patternEdit.unstagedPattern)
+              throw Object.assign(correctable("INVALID_COMMAND", "The encounter edit would unstage the current pattern."),
+                { issues: [{ code: "ENCOUNTER_DRAFT_CONFLICT", path: "optionId" }],
+                  recovery: "Keep the pattern and choose different encounter hulls, or remove it explicitly before re-previewing." });
             next = patternEdit.input;
             const touched = [...new Set([...editedIds, ...(captainPrograms || []).map(([id]) => id),
               ...programReport?.applied || [], ...acknowledged])];
@@ -2233,7 +2244,7 @@ function playerRuntime(dir, { provider, maxToolCalls = COMMANDER_TOOL_CALLS, req
               snapshotId: snapshotId(), input: next, valid: false, hash: hash(next),
               ...patternEdit.metadata,
               ...(old?.latestValidation ? { latestValidation: old.latestValidation } : {}),
-              lastEdit: { tool: captainPrograms ? "edit_program" : batch ? "orders" : "assemble",
+              lastEdit: { tool: captainPrograms ? "edit_program" : batch?.encounterOrigin ? "stage_encounter" : batch ? "orders" : "assemble",
                 fields: captainPrograms ? ["captain"] : [...new Set([...(programReport?.applied.length ? ["captain"] : []),
                   ...(batch?.steps || [args]).flatMap(step => [
                     ...Object.keys(step.patch || {}), ...Object.keys(step).filter(k => !["snapshotId", "draftId", "shipId", "shipIds", "patch"].includes(k)),
@@ -3253,6 +3264,94 @@ function playerRuntime(dir, { provider, maxToolCalls = COMMANDER_TOOL_CALLS, req
         let openedEditor;
         function editor() { return openedEditor ||= OrderTools.planning({ ...options, commitFields: undefined, advanced: true }).edit_program; }
       }
+      if (!closing) {
+        const { preview_encounter: previewEncounter, stage_encounter: stageEncounter } = OrderTools.planningEncounters();
+        let encounterReview, solvingEncounter = false;
+        const encounterIssue = (code, path, message, recovery, shipIds) =>
+          Object.assign(correctable("INVALID_COMMAND", message),
+            { issues: [{ code, path, message, recovery, ...(shipIds?.length ? { shipIds } : {}) }], recovery });
+        const encounterSteps = flights => [...flights].map(([shipId, flight]) => ({ shipId, patch: { flight } }));
+        const note = value => typeof value === "string" ? value.slice(0, 192) : undefined;
+        const summary = ({ columns, options, ...result }) => ({ ...result, options: options.map(({ rows, ...option }) => ({
+          ...option, limitingHullIds: rows.filter(row => row.at(-1)).slice(0, 2).map(row => row[0]),
+        })) });
+        tools.preview_encounter = { ...previewEncounter, mutating: false, resultBytes: 16384, summary, call: async args => {
+          if (solvingEncounter) throw encounterIssue("ENCOUNTER_BUSY", "intent",
+            "An encounter preview is already running.", "Wait for that preview or retry with fewer hulls.");
+          solvingEncounter = true;
+          const signal = AbortSignal.any([operation.signal, AbortSignal.timeout(60000)]);
+          try {
+            const observation = await api("", undefined, true, signal);
+            rejectTerminal();
+            const origin = { ...ordersRevision(), boundaryRevision: observation.boundaryRevision };
+            if (args.snapshotId !== origin.snapshotId || !samePlanningRevision(origin)) throw staleEncounter();
+            const draft = origin.draftRevision ? state.draft : null;
+            if (args.draftId !== draft?.id) throw encounterIssue("DRAFT_MISMATCH", "draftId",
+              "Use the current planning draft, or omit draftId only if there is no draft.",
+              draft ? `Re-preview with draftId ${draft.id}.` : "Re-preview without draftId.");
+            const own = new Map(observation.own.filter(s => s.alive).map(s => [s.id, s]));
+            const { intent } = previewEncounter.decodeValidated(args, { ownHullIds: new Set(own.keys()) });
+            const selected = intent.groups.flatMap(group => group.shipIds);
+            const base = draft?.input ?? { phase: "orders", turn: observation.turn,
+              command: { duration: observation.commandLimits?.defaultDuration || 600, groups: [] } };
+            const locks = selected.filter(id => Commands.captainFlightLocked(own.get(id), observation.time) ||
+              base.command.groups.some(g => g.shipIds.includes(id) && g.flight?.captainFlightLock !== undefined));
+            if (locks.length) throw encounterIssue("ENCOUNTER_CAPTAIN_LOCK", "intent.groups",
+              "An encounter would replace a flight protected by a captain lock.",
+              "Exclude the named hulls, wait for their locks to end, or explicitly replace their flights through ordinary orders.", locks);
+            const otherPlan = selected.filter(id => base.command.reconfigure?.some(op =>
+              [op.shipId, op.targetId, op.childId].includes(id)) || patternActors(draft)?.includes(id) || draft?.strikeSupportShipId === id);
+            if (otherPlan.length) throw encounterIssue("ENCOUNTER_DRAFT_CONFLICT", "intent.groups",
+              "The current draft reconfigures or assigns a selected hull to a staged pattern.",
+              "Exclude those hulls or amend the existing draft explicitly before previewing again.", otherPlan);
+            const context = inlineContext();
+            const forecast = async (flights, horizon, forecastSignal = signal) => {
+              forecastSignal.throwIfAborted();
+              if (!samePlanningRevision(origin)) throw staleEncounter();
+              const { command } = composeActions(base, { steps: encounterSteps(flights), programs: [] }, context, observation.time);
+              return api("preview", { turn: base.turn, horizon, command }, true, forecastSignal);
+            };
+            encounterReview = undefined;
+            const { options } = await require("./encounter-planner.js").solve({ observation, intent, forecast, signal });
+            await api("", undefined, true, signal);
+            if (!samePlanningRevision(origin)) throw staleEncounter();
+            const choices = new Map();
+            const comparison = options.map(option => {
+              const rows = option.rows.map(row => [row.shipId, row.at, row.x, row.y, row.vx, row.vy,
+                row.positionError, row.velocityError, row.peak, row.coast, row.powered, row.deltaV, row.trackSigma,
+                row.segments.filter(s => s.brightness > 0).map(s => [s.from, s.through, s.brightness]), note(row.issue)]);
+              const optionId = option.ok ? crypto.randomUUID() : null;
+              if (optionId) choices.set(optionId, encounterSteps(option.flights));
+              return { name: option.name, after: option.after, feasible: option.ok, peak: option.peak, coast: option.coast,
+                rows, ...(option.issue && { issue: note(option.issue) }),
+                ...(optionId && { next: checkedCall(tools, "stage_encounter", { snapshotId: args.snapshotId, optionId }) }) };
+            });
+            encounterReview = { origin, draftId: draft?.id, choices };
+            return { snapshotId: args.snapshotId, draftId: draft?.id ?? null, revision: draft?.revision ?? null,
+              staged: false, basis: "Own-flight forecast against a constant-velocity delivered track, not a prediction of the contact or its detection. at is absolute match time; positions and velocities are relative.",
+              columns: ["shipId", "at", "x", "y", "vx", "vy", "positionError", "velocityError",
+                "peakAboveIdle", "finalCoastSeconds", "poweredSeconds", "deltaV", "trackSigmaKm",
+                "driveBurns[from,through,brightnessAboveIdle]", "issue"],
+              options: comparison, recovery: choices.size ?
+                "Choose one option's next to stage its exact flights. Any draft edit requires a new preview; validate and seal separately." :
+                "Check the limiting hull or input issue. Try a later time, closer relative slot, smaller velocity change, or relaxed coast or peak constraint as applicable; a search miss does not prove impossibility." };
+          } catch (error) {
+            if (signal.aborted && !operation.signal.aborted) throw encounterIssue("ENCOUNTER_TIMEOUT", "intent",
+              "The encounter preview exceeded its work window.", "Retry with fewer hulls or a shorter horizon. Nothing changed.");
+            throw error;
+          } finally { solvingEncounter = false; }
+        } };
+        tools.stage_encounter = { ...stageEncounter, mutating: true, call: async ({ snapshotId: at, optionId }) => {
+          const review = encounterReview, steps = review?.choices.get(optionId);
+          if (!steps || at !== review.origin.snapshotId || !samePlanningRevision(review.origin)) throw staleEncounter();
+          const { draftId, hash, revision, flightOnly } = await tools.draft_edit.call({
+            snapshotId: at, ...(review.draftId && { draftId: review.draftId }),
+          }, null, { steps, programs: [], encounterOrigin: review.origin });
+          if (encounterReview === review) encounterReview = undefined;
+          return { snapshotId: at, draftId, hash, revision, staged: true, sealed: false, validationRequired: true, flightOnly,
+            next: checkedCall(tools, "validate_draft", { snapshotId: at, draftId }) };
+        } };
+      }
       const patternNames = [];
       if (!closing) {
         Object.assign(tools, patternLibrary);
@@ -3630,7 +3729,7 @@ function playerRuntime(dir, { provider, maxToolCalls = COMMANDER_TOOL_CALLS, req
         };
         tool.call = !closing && (current.phase === "deployment" &&
           ["deployment_strategy", "validate_draft"].includes(name) ||
-          ["assemble", "edit_actions", "edit_program", "preview_pattern", "stage_pattern", "configure_squadron", "seal_draft", "continue_orders", "orders", "concede", "report_game_defect"].includes(name) ||
+          ["assemble", "edit_actions", "edit_program", "preview_pattern", "stage_pattern", "stage_encounter", "configure_squadron", "seal_draft", "continue_orders", "orders", "concede", "report_game_defect"].includes(name) ||
           tool.mutatingWhen) ? (args = {}) => {
             if (tool.mutatingWhen && !tool.mutatingWhen(args)) return invoke(args);
             const task = deploymentQueue.then(() => invoke(args));

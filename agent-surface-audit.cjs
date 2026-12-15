@@ -464,6 +464,8 @@ async function quietPlanning(pack, c, f) {
     await call("get_rules", { topic: "officers" });
     await call("preview_pattern", {}, "errors", "failure");
     await call("stage_pattern", {}, "errors", "failure");
+    await call("preview_encounter", {}, "errors", "failure");
+    await call("stage_encounter", {}, "errors", "failure");
     await call("coordinate_salvo", { snapshotId: state.snapshotId }, "errors", "failure");
     await call("list_squadron_playbooks", {});
     const invalid = await call("orders", { snapshotId: state.snapshotId, stage: true, changes: [{ hulls: [o.own[0].id],

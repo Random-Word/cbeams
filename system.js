@@ -12666,6 +12666,7 @@
   function drawMap(temporal) {
     const o = state.view; if (!o) return;
     if ($("siteCourse").open) siteCourses.isCurrent();
+    if ($("encounter").open) encounters.isCurrent();
     AdjutantUI?.scheduleReposition();
     const follow = state.follow && mapShips().find(s => s.id === state.follow && local(s));
     if (follow) centerCamera(follow, undefined, false);
@@ -13584,13 +13585,49 @@
   const contactHit = (e, accept = () => true) => hit(e, m => m.kind === "contact" && !m.otherLayer && accept(m));
   const targetMenu = UI.contextMenu({ returnFocus: canvas, onVisibilityChange: updateTutorial });
   let courseFraming;
+  function previewFlights(flights, horizon, signal) {
+    const groups = hullDrafts([...flights.keys()], (draft, id) => ({ ...draft, flight: flights.get(id) }));
+    return requestPreview({ turn: state.view.turn, command: command({ ...state, groups }), horizon }, signal);
+  }
+  function stageFlights(flights, dismiss) {
+    const ids = [...flights.keys()];
+    for (const [id, flight] of flights) validateFlightEdit(flight, [findOwnShip(id)]);
+    dismiss();
+    targetSnapshot(ids);
+    state.prototypes = state.prototypes.filter(p => !flights.has(p.shipId));
+    state.exitMarkers = state.exitMarkers.map(m => ({ ...m, shipIds: m.shipIds.filter(id => !flights.has(id)) })).filter(m => m.shipIds.length);
+    state.parameter = null;
+    updateHullDrafts(ids, (draft, id) => ({ ...draft, flight: flights.get(id) }));
+  }
+  const encounters = window.CbeamsEncounterEditor({
+    forecast: previewFlights, squadrons: effectiveSquadrons, contactAgeText, humanContactName,
+    currentKey: () => viewCaps().canEdit && !state.busy ? `${selectionDrawerKey()}:${state.layer}:${state.previewVersion}` : null,
+    subjects(target) {
+      const ships = selectedOwnShips(), reasons = selectionAvailability(ships);
+      const drafts = new Map(state.groups.flatMap(g => g.shipIds.map(id => [id, g])));
+      for (const s of ships) {
+        if (s.layer !== (target.layer ?? 0)) reasons.push(`${s.name}: move to the contact layer first.`);
+        if (s.docking || state.reconfigure.some(op => [op.shipId, op.targetId, op.childId].includes(s.id)))
+          reasons.push(`${s.name}: finish regrouping first.`);
+        if (Commands.captainFlightLocked(s, state.view.time) || drafts.get(s.id)?.flight?.captainFlightLock)
+          reasons.push(`${s.name}: flight lock in effect.`);
+      }
+      return { ships, reasons, drafts, observation: state.view };
+    },
+    stage(flights, dismiss, brief) {
+      stageFlights(flights, dismiss);
+      loadSelection();
+      forecastDraft();
+      render();
+      if (brief) openSocket("captain", $("shipCaptain"), false);
+      draw();
+      confirmOrderStaged(`Encounter · ${flights.size} flights`, { element: $("undoTarget") });
+    },
+  });
   const siteCourses = window.CbeamsSiteCourses({
     gatewayName, qualifiedSite, durationText, draw,
     squadrons: effectiveSquadrons,
-    forecast(flights, signal) {
-      const groups = hullDrafts([...flights.keys()], (draft, id) => ({ ...draft, flight: flights.get(id) }));
-      return requestPreview({ turn: state.view.turn, command: command({ ...state, groups }), horizon: 10800 }, signal);
-    },
+    forecast: (flights, signal) => previewFlights(flights, 10800, signal),
     currentKey: () => viewCaps().canEdit && !state.busy && state.layer === 0 ?
       `${selectionDrawerKey()}:${state.previewVersion}` : null,
     subjects() {
@@ -13623,15 +13660,9 @@
     },
     stage(flights, body, dismiss) {
       const ids = [...flights.keys()];
-      for (const [id, flight] of flights) validateFlightEdit(flight, [findOwnShip(id)]);
-      dismiss();
-      targetSnapshot(ids);
+      stageFlights(flights, dismiss);
       state.targetUndo.at(-1).course = { routeTarget: state.routeTarget, horizon: requestedHorizon(), follow: state.follow };
       state.routeTarget = body.id; state.follow = null;
-      state.prototypes = state.prototypes.filter(p => !flights.has(p.shipId));
-      state.exitMarkers = state.exitMarkers.map(m => ({ ...m, shipIds: m.shipIds.filter(id => !flights.has(id)) })).filter(m => m.shipIds.length);
-      state.parameter = null;
-      updateHullDrafts(ids, (draft, id) => ({ ...draft, flight: flights.get(id) }));
       if (!state.forecastChosen && requestedHorizon() < 21600) $("forecastHorizon").value = "21600";
       loadSelection();
       if (flights.has(state.plot?.shipId)) state.plot.index = state.plot.legs.findIndex(l => l.mode === "orbit");
@@ -15011,6 +15042,7 @@
         actions: [action("least-time", "Least time", "escape", "L"),
           action("match", "Match velocity", "rendezvous", "M"), action("flyby", "Flyby", "intercept", "F")] }) }];
       if (target.kind === "cargo") actions.unshift(action("capture", "Recover cargo", "capture"));
+      else actions.push(encounters.action(target));
       if (selectedShips.some(s => s.modules?.warhead)) actions.push(action("strike", "Strike · warhead", "strike", "K"));
       if (target.kind === "track" && !target.stale && !target.suspect && state.view.strikePresets)
         actions.unshift({ id: "coordinated-strike", label: "Plan coordinated strike", glyph: "strike",

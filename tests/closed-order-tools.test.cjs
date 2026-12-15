@@ -21,6 +21,15 @@ const issue = (tool, args, path, suppliedScope) => {
   return { error: caught, field: caught.issues.find(e => e.path === path) };
 };
 
+test("one encounter request can coordinate a dozen hulls across independent groups", () => {
+  const ownHullIds = new Set(Array.from({ length: 12 }, (_, i) => `a-${i + 1}`));
+  const groups = [...ownHullIds].map((id, i) => ({
+    shipIds: [id], x: i * 15, y: 10, vx: 0, vy: 0, offsetSeconds: i, spacingKm: 5,
+  }));
+  const request = { snapshotId: "s1", intent: { contactId: "track", after: 600, groups, minCoast: 90 } };
+  assert.deepEqual(Registry.planningEncounters().preview_encounter.decode(request, { ownHullIds }), request);
+});
+
 test("commander inspect schema and dispatcher accept the recorded r6 inspection forms", () => {
   const schema = Typed.wire(Play.commanderInspectSchema("planning"));
   const inspect = args => Play.inspect(view, Typed.validate(args, schema, { tool: "inspect" })).data;

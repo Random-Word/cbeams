@@ -34,7 +34,7 @@ test("no-model audit captures native phase contracts, real outcomes, complete pr
   const summary = await generate({ out });
   const read = async file => JSON.parse(await fs.readFile(path.join(out, file), "utf8"));
   const tools = await read("tools.json"), calls = await read("calls.json"), index = await fs.readFile(path.join(out, "INDEX.md"), "utf8");
-  assert.ok(summary.itemCount >= 60 && summary.itemCount <= 160, `Gradable item count: ${summary.itemCount}`);
+  assert.ok(summary.itemCount >= 60 && summary.itemCount <= 164, `Gradable item count: ${summary.itemCount}`);
   assert.equal(new Set(summary.items.map(i => i.id)).size, summary.itemCount);
   assert.equal(summary.provenance.noModel, true);
   assert.doesNotMatch(index, /\[undefined\]/);
@@ -48,7 +48,7 @@ test("no-model audit captures native phase contracts, real outcomes, complete pr
       assert.ok((await fs.readFile(path.join(out, prompt.path), "utf8")).includes(startup));
   }
   for (const phase of tools.phases) {
-    const budgets = phase.phase.startsWith("planning") ? [65500, 71000] : phase.phase.startsWith("deployment") ? [11900, 12400] :
+    const budgets = phase.phase.startsWith("planning") ? [67500, 73000] : phase.phase.startsWith("deployment") ? [11900, 12400] :
       phase.phase.startsWith("debrief") ? [5800, 7300] : phase.phase === "captain-default" ? [8100, 8250] :
       phase.phase === "captain-compilation" ? [5150, 5150] : [15900, 17900];
     assertToolBudget(phase.sdkTools, budgets, phase.phase);
@@ -62,7 +62,7 @@ test("no-model audit captures native phase contracts, real outcomes, complete pr
       if (!debrief && !deployment) expected.push("preview_pattern", "stage_pattern");
       assert.deepEqual(phase.mcpTools.map(t => t.name).sort(), expected.sort());
     }
-    const editorBudgets = { planning: [135500, 156500], "captain-decision": [46000, 52500],
+    const editorBudgets = { planning: [135500, 157000], "captain-decision": [46000, 52500],
       "captain-compilation": [35100, 39700], "captain-compilation-in-turn": [46000, 52500] };
     assert.deepEqual(new Set(tools.editors.map(e => e.phase)), new Set(Object.keys(editorBudgets)));
     for (const editor of tools.editors) {

@@ -1,0 +1,133 @@
+"use strict";
+const test = require("node:test"), assert = require("node:assert/strict");
+const S = require("../system-model.js");
+const { launch, findMapObject, openMapContext, systemFixtureAssets } = require("./helpers/browser.cjs");
+const { deliverContact } = require("./helpers/delivered-contact.cjs");
+let chromium;
+try { ({ chromium } = require(process.env.PLAYWRIGHT || "playwright")); }
+catch (error) { if (error.code !== "MODULE_NOT_FOUND") throw error; }
+
+test("Coordinate previews a moving track, compares mixed hulls and stages one reversible flight edit", { skip: !chromium }, async t => {
+  const w = S.create(1573, 125);
+  for (const side of ["a", "b"]) S.deploy(w, side, S.initialPlan(side, w.entryBearings[side], w.arrival));
+  for (const [i, s] of w.ships.entries()) if (s.side === "a")
+    Object.assign(s, { x: 135000 + i * 100, y: 3200 + i * 35, vx: 3, vy: -2, layer: 2 });
+  deliverContact(w, { id: "local-estimate", ownerId: "a-1", layer: 2, kind: "track", epoch: 0,
+    x: 137000, y: 3700, vx: 3, vy: -2, positionSigma: 60, velocitySigma: .03, observations: 3 });
+  const browser = await launch({ chromium });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } }), errors = [];
+  page.setDefaultTimeout(10000);
+  page.on("pageerror", e => errors.push(e.message));
+  const assets = await systemFixtureAssets("fixture");
+  const observation = { ...S.observe(w, "a"), matchId: "fixture", boundaryRevision: 2, submitted: false };
+  await page.route("http://meet.test/**", async route => {
+    if (await require("./ux/font-route.cjs")(route)) return;
+    const url = new URL(route.request().url());
+    if (!url.pathname.startsWith("/api/")) return assets(route);
+    const body = route.request().postDataJSON();
+    try {
+      const json = url.pathname.endsWith("/preview") ? S.preview(w, "a", body.command, { horizon: body.horizon }) : observation;
+      return route.fulfill({ json });
+    } catch (error) {
+      return route.fulfill({ status: 400, json: { error: error.message, issues: error.issues } });
+    }
+  });
+  await page.addInitScript(() => localStorage.setItem("cbeams-system-player",
+    JSON.stringify({ matchId: "fixture", side: "a", token: "fixture", url: location.origin })));
+  await page.goto("http://meet.test/system.html");
+  const ready = () => page.waitForFunction(() => window.__systemUI?.state.view?.phase === "planning" &&
+    !window.__systemUI.state.busy && !window.__systemUI.state.previewing);
+  const drafts = () => page.evaluate(() => window.__systemUI.state.groups);
+  const open = async () => {
+    await findMapObject(page, "local-estimate");
+    await openMapContext(page, "local-estimate", "contact");
+    await page.click('[data-context-action="coordinate-encounter"]');
+    await page.waitForSelector("#encounter[open]");
+  };
+  await ready();
+  await findMapObject(page, "a-1");
+  await page.click("#continueRemaining");
+  await ready();
+  await page.evaluate(() => {
+    const ui = window.__systemUI;
+    ui.state.selected = new Set(["a-1", "a-2", "a-3"]); ui.render();
+  });
+  const before = await drafts();
+  await open();
+  assert.equal(await page.locator("#encShips select").count(), 3);
+  await page.fill("#encAfter", "300");
+  await page.fill("#encCoast", "25");
+  await page.selectOption("#encShips select[data-member='2']", "1");
+  await page.fill("#encOffset", "5");
+  await page.locator("#encMap").press("Shift+ArrowUp");
+  assert.equal(await page.inputValue('[data-slot="vy"]'), "1");
+  await page.click("#encMatch");
+  await page.click("#encShips button[data-hull='0']");
+  await page.fill('[data-slot="x"]', "400");
+  await page.click("#encFit");
+  const rect = await page.locator("#encMap").boundingBox();
+  const x = rect.x + rect.width * (580 + 384) / 1160, y = rect.y + rect.height / 2;
+  await page.mouse.move(x, y); await page.mouse.down();
+  await page.mouse.move(x + 45, y - 55); await page.mouse.up();
+  assert.ok(+await page.inputValue('[data-slot="x"]') > 425);
+  await page.mouse.move(x + 81, y - 55); await page.mouse.down();
+  await page.mouse.move(x + 105, y - 72); await page.mouse.up();
+  assert.ok(+await page.inputValue('[data-slot="vx"]') > 0);
+  await page.click("#encFit");
+  const solve = async () => {
+    await page.click("#encSolve");
+    await page.waitForSelector("#encOptions button");
+  };
+  await solve();
+  assert.equal(await page.getAttribute("#encStage", "aria-disabled"), "false", await page.textContent("#encStatus"));
+  assert.equal(await page.locator("#encLanes button").count(), 3);
+  await page.click("#encOverview");
+  await page.fill("#encTime", "70");
+  await page.mouse.move(12, 12);
+  await page.screenshot({ path: ".test-work/encounter-paths.png" });
+  await page.click("#encFit");
+  await page.click("#encArrival");
+  await page.mouse.move(12, 12);
+  await page.screenshot({ path: ".test-work/encounter-slots.png" });
+  assert.ok(await page.locator("#encounter").evaluate(el =>
+    el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight));
+  const originalX = await page.inputValue('[data-slot="x"]');
+  await page.focus("#encMap");
+  await page.keyboard.press("ArrowLeft");
+  assert.equal(await page.locator("#encOptions button").count(), 0);
+  await page.fill('[data-slot="x"]', originalX);
+  assert.deepEqual(await drafts(), before);
+  await page.fill("#encPeak", "0");
+  await page.check("#encLock");
+  assert.equal(await page.locator("#encOptions button").count(), 0);
+  await solve();
+  assert.equal(await page.getAttribute("#encStage", "aria-disabled"), "true");
+  assert.doesNotMatch(await page.textContent("#encOptions"), /Later/);
+  await page.screenshot({ path: ".test-work/encounter-miss.png" });
+  await page.fill("#encPeak", "");
+  await page.uncheck("#encLock");
+  await solve();
+  await page.locator("#encOptions button").filter({ hasText: "Later" }).click();
+  await page.click("#encBrief");
+  await ready();
+  assert.equal(await page.evaluate(() => window.__systemUI.state.openSocket?.task), "captain");
+  const staged = await drafts();
+  assert.equal(staged.length, 3);
+  assert.ok(staged.every(g => g.flight.mode === "sequence" && !g.flight.captainFlightLock));
+  assert.deepEqual(staged.map(g => Math.round(g.flight.legs.reduce((n, l) => n + (l.duration ?? 0), 0))), [450, 455, 455]);
+  S.validateCommands(w, "a", { groups: staged, duration: 600, continue: observation.own.slice(3).map(s => s.id) });
+  await page.click("#undoTarget");
+  await ready();
+  assert.deepEqual(await drafts(), before);
+  await open();
+  assert.equal(await page.inputValue("#encAfter"), "450");
+  assert.equal(await page.inputValue("#encOffset"), "0");
+  assert.equal(await page.inputValue("select[data-member='2']"), "1");
+  await solve();
+  await page.evaluate(() => { const ui = window.__systemUI; ui.state.view.boundaryRevision++; ui.draw(); });
+  assert.equal(await page.getAttribute("#encStage", "aria-disabled"), "true");
+  await page.keyboard.press("Escape");
+  assert.deepEqual(await drafts(), before);
+  assert.deepEqual(errors, []);
+});
