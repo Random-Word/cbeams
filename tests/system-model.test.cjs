@@ -1133,6 +1133,26 @@ test("a moving moon occludes tactical sensor returns as well as strategic ones",
   assert.equal(S.observe(w, "a").contacts.length, 0);
   assert.equal(S.observe(w, "b").contacts.length, 0);
 });
+test("a distant hull beyond the scenario editor bounds survives tactical entry and restore", async t => {
+  const w = world({}, 2), [near, distant, other] = w.ships;
+  for (const [ship, x, y] of [[near, 400000, 0], [other, 400500, 0], [distant, 1024407, -10400082]])
+    Object.assign(ship, { layer: 0, x, y, vx: 0, vy: 0 });
+  S.remember(w);
+  const Combat = require("../combat-model.js");
+  const config = B.makeConfig(w, S);
+  assert.throws(() => Combat.createInteractiveRun(config), /Invalid body y/);
+  config.bodies.find(b => b.id === distant.id).y = Infinity;
+  assert.throws(() => Combat.createInteractiveRun(config, { systemCoordinates: true }), /Invalid body y/);
+  await B.enter(w, S, [[near.id, other.id]]);
+  t.after(() => B.discard(w));
+  const restored = await restoreBoundary(w);
+  t.after(() => B.discard(restored));
+  const remote = restored.tacticalFrame.bodies.find(b => b.id === distant.id);
+  assert.equal(remote.x, distant.x);
+  assert.equal(remote.y, distant.y);
+  await S.advance(restored, 60);
+  assert.equal(restored.time, 60);
+});
 test("a detected feasible encounter automatically interrupts a strategic rollout", async () => {
   const w = world();
   Object.assign(w.ships[0], { x: 4000000, y: 0, vx: 0, vy: 0 });

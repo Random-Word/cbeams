@@ -812,7 +812,7 @@
     }
     function createInteractiveRun(config, runtime = {}) {
       if (!config.fairMode) throw new Error("Interactive battles require canonical fleet profiles.");
-      validateConfig(config);
+      validateConfig(config, runtime);
       const { dt, moduleHistories } = config;
       const spectralRules = OrdinaryRules.law.spectralLaw;
       // The generator retains its initial registers while paused. Give it only the
