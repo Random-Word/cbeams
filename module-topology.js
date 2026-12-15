@@ -25,6 +25,7 @@ function geometry(ship) {
   ship.hullMass = P.structureMass(ship.inventory);
   ship.signature = P.signature(ship.inventory);
   ship.radius = P.radius(ship.inventory);
+  P.layoutModules(ship.inventory, ship.radius);
 }
 function derive(ship) {
   geometry(ship);
@@ -34,10 +35,17 @@ function derive(ship) {
   ship.alive = ship.inventory.some(m => m.hp > 0);
   for (const key of ["gatewayGuidance", "interceptPlan", "translationFailure"]) delete ship[key];
 }
+function copyTask(group, moduleIds) {
+  return { ...group, moduleIds,
+    ...(group.schedule && { schedule: { ...group.schedule } }),
+    ...(group.concealBands && { concealBands: group.concealBands.slice() }),
+    ...(group.projectBands && { projectBands: group.projectBands.slice() }) };
+}
 function tasks(ship) {
   return Object.fromEntries(["sensor", "deceiver"].map(type => [type,
-    Combat.taskGroups({ modules: ship.inventory, orders: ship.systems }, type).map(g => ({ ...clone(g),
-      schedule: g.schedule || { period: 2, duty: type === "sensor" ? .85 : 1, phase: 0 },
+    Combat.taskGroups({ modules: ship.inventory, orders: ship.systems }, type).map(g => ({
+      ...copyTask(g, g.moduleIds),
+      ...(!g.schedule && { schedule: { period: 2, duty: type === "sensor" ? .85 : 1, phase: 0 } }),
       ...(type === "sensor" ? { policy: g.policy || "coverage", focusWidth: Math.min(g.width, g.focusWidth || .7) } : {}) }))]));
 }
 function standingSystems(ship) {
@@ -176,8 +184,8 @@ function split(w, ship, ids, childId, name, { at = w.time, onCueClear, hooks, al
   epoch(w, at);
   saveResources(ship);
   const settings = tasks(ship), selected = new Set(ids);
-  const { side, x, y, vx, vy, layer, layerSegment, alive } = ship;
-  const child = { side, x, y, vx, vy, layer, ...(layerSegment === undefined ? {} : { layerSegment }),
+  const { side, x, y, vx, vy, heading, layer, layerSegment, alive } = ship;
+  const child = { side, x, y, vx, vy, heading, layer, ...(layerSegment === undefined ? {} : { layerSegment }),
     alive, id: childId, name: name || `${ship.name} / detached`,
     inventory: ship.inventory.filter(m => selected.has(m.id)), flight: { mode: "coast", startedAt: at },
     ...standingSystems(ship), captureReceipts: (ship.captureReceipts || []).filter(r => selected.has(r.moduleId)) };
@@ -186,7 +194,7 @@ function split(w, ship, ids, childId, name, { at = w.time, onCueClear, hooks, al
   ship.inventory = ship.inventory.filter(m => !selected.has(m.id));
   ship.captureReceipts = (ship.captureReceipts || []).filter(r => !selected.has(r.moduleId) || r.originId === ship.id);
   const childSettings = Object.fromEntries(Object.entries(settings).map(([type, groups]) => [type,
-    groups.map(g => ({ ...clone(g), moduleIds: g.moduleIds.filter(id => selected.has(id)) })).filter(g => g.moduleIds.length)]));
+    groups.map(g => copyTask(g, g.moduleIds.filter(id => selected.has(id)))).filter(g => g.moduleIds.length)]));
   const bindings = remapBindings(childSettings, child.inventory, { sensor: [], deceiver: [] }, []);
   const repair = repairMovedMissions(w, child, child.inventory, childSettings, bindings, at, onCueClear);
   for (const [type, mission] of Object.entries(child.systems)) {
@@ -221,7 +229,7 @@ function transfer(w, source, target, ids, { at = w.time, onCueClear, hooks, allo
   const dissipated = sum > 0 ? .5 * a * b / sum * ((source.vx - target.vx) ** 2 + (source.vy - target.vy) ** 2) : 0;
   const settings = tasks(target), incoming = tasks(source);
   const movingSettings = Object.fromEntries(Object.entries(incoming).map(([type, groups]) => [type,
-    groups.map(g => ({ ...clone(g), moduleIds: g.moduleIds.filter(id => selected.has(id)) })).filter(g => g.moduleIds.length)]));
+    groups.map(g => copyTask(g, g.moduleIds.filter(id => selected.has(id)))).filter(g => g.moduleIds.length)]));
   const bindings = remapBindings(movingSettings, moving, settings, target.inventory);
   repairMovedMissions(w, target, moving, movingSettings, bindings, at, onCueClear);
   for (const type of ["sensor", "deceiver"]) settings[type].push(...movingSettings[type]);

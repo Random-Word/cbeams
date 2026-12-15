@@ -6,6 +6,7 @@ const S = require("./closed-tool-schema.cjs");
 const { record, list, enumeration, choice } = S;
 const { forRegistry } = require("./tool-recovery.cjs");
 const PatternSchema = require("./pattern-schema.js");
+const SquadronSchema = require("./squadron-schema.js");
 
 const id = { type: "string", minLength: 1, maxLength: 256 };
 const flag = { type: "boolean" };
@@ -15,24 +16,28 @@ const coreNames = Object.freeze({ commander: "edit_actions", captain: "stage_act
 const patch = Commands.editPatch.properties;
 const canonicalProgram = Commands.captain.properties, programFields = Commands.setCaptainOrders.properties;
 const { permits, permittedTemplate, capability } = Commands;
-const { presets: presetNames, quickPresets, validateOperationalResponse } = require("./captain-orders.js");
+const { presets: presetNames, validateOperationalResponse } = require("./captain-orders.js");
 const text = { type: "string", minLength: 1, maxLength: 2000 };
 const immutableProgramFields = new Set(["entrySources", "compiled", "authoritySource"]);
 const units = "Units: km, local km/s, radians, simulated seconds; power is a rated fraction.";
-const trajectory = "Timed legs use duration; goal legs in a sequence require timeout. IDs come from your own observations.";
+const trajectory = "Timed legs use duration; goal legs in a sequence require timeout. Put the same active capture first, then escape, to depart after pickup without restarting capture. IDs come from your own observations.";
+const doctrineLogging = "JS: use s.log(message,key?) or patch.log (string or {message,key?}) for own-side decision notes, not orders. Two entries per run; 300s for identical text, 30s per key and 5s overall unless orders change (identical text still waits); six per hull per turn. Preview emits none.";
 const descriptions = Object.freeze({
-  edit_actions: `Stage typed hull actions or fleet edits, without sealing. Group identical orders by hulls. ${trajectory} ${units}`,
+  edit_actions: `Stage hull or fleet edits without sealing. captain authors briefings/presets/responses/doctrines/watches; ftl-transit chains gateways; escape without heading picks an outward departure. ${trajectory} ${units}`,
   stage_actions: `Stage own-hull edits. Use reset alone to discard edits. ${trajectory} ${units}`,
   assemble: `Stage the complete fleet fit or a public preset after deployment_strategy. Validate and record fleet_fit before sealing. ${units}`,
   open_program_editor: "Open advanced program authoring for this decision. Does not stage or submit an order.",
-  edit_program: `Stage advanced captain programs for named own hulls. No change installs until the draft seals. ${units}`,
-  revise_watch: `Stage an advanced own-watch amendment within existing authority. Submit separately. ${units}`,
+  edit_program: `Stage captain programs. Prepared responses act first (withdraw-on-fire opens range; escape-on-pickup departs on cargo). Check officers rehearsal for conflicts. Nothing installs until seal. ${doctrineLogging} ${units}`,
+  revise_watch: `Stage an own-watch amendment within existing authority. Give compatible MD-1 options different axes so one review can select them together. Submit separately. ${doctrineLogging} ${units}`,
   list_patterns: "List up to eight own library heads. Non-launchable kits include why. Follow next for more.",
   inspect_pattern: "Read a facet of an exact own library revision. Non-launchable kits include why. Follow next for more.",
   save_pattern: "Save a typed workshop bundle to the selected pattern. Use expectedRevision:0 to create in an unbound workshop. Non-launchable kits include why.",
-  preview_pattern: "Review a pattern without staging. In v21, missile-strike takes own powered warhead hull IDs, a delivered track and a gate window. Omit draftId only when no draft exists. Overrides set gate axis, arrival offset, timed fallback legs or terminalSensor:'active-at-arrival' on a hull with a live onboard sensor. Read decisionReview for the schedule, per-hull surface checks and held evidence at sampled terminal entry; sensorDueAt is neither entry nor arming. Future returns and physical fusing are not forecast. Review awaitingOrders and continuedShipIds; continueUnassigned:true keeps otherwise unaddressed hulls' standing orders. Follow the exact stage or retry calls. terminalRefresh.preview (strike-support) reviews a combined fixed retask; its next stages both, and stageAsIs stages only the original. Other cue offers use terminalRefresh.stage or onboardRefresh.preview.",
-  stage_pattern: "Stage a reviewed pattern, slot role, recall, release or strike abort. A quick strike reviewed without a draft creates the first draft; otherwise stage on the unchanged draft. The strike's decisionCheckpoint carries its preview. Follow next to validate without sealing, then seal explicitly if unchanged.",
+  preview_pattern: "Review only. Strike: use powered warhead hulls, a delivered track and a gate window. Omit draftId only without a draft. Entry evidence cannot predict returns or fusing. sensorDueAt differs from entry and arming. Check awaitingOrders. For support, next stages both edits; stageAsIs keeps the original.",
+  stage_pattern: "Stage reviewed patterns, roles, recalls, releases or aborts. Quick strikes can start a draft. Re-preview after participant edits. Validate then seal.",
   stage_link_order: "Stage a granted template from ship/pattern. Cue requires an own delivered ranged contact ID. Submit separately.",
+  configure_squadron: "Stage an own squadron edit. Omit id to create; shipIds infers roles, members sets them. Blocks own routine reactions. The default escalation:captain sends plan exceptions to the leader for MD-1 review or Luna fault recovery. Blocks patch by ID or unique type. New custom blocks require params.source. Validate and seal normally.",
+  list_squadron_playbooks: "List playbooks, blocks and triggers. Filter by one playbook or block for exact defaults or parameters.",
+  submit_decision: "Submit one squadron decision. Omit fields to retain the current configuration.",
 });
 const heldFields = Commands.edit.properties.hold.items.anyOf.find(s => s.properties).properties;
 const omit = (source, names) => Object.fromEntries(Object.entries(source).filter(([key]) => !names.includes(key)));
@@ -65,14 +70,14 @@ function targetVariant(schema, targetRequired = false) {
     description: `Choose one of ${targetKeys.join(", ")}.${mustChoose ? "" : " Omit to retain the standing target."}` };
 }
 
-function makeNormalizer(authority, surface = false, rulesVersion = 20) {
+function makeNormalizer(authority, surface = false) {
   const memo = new WeakMap();
   const allowed = (action, kind) => !authority || permits(authority, action, kind);
   const flightAllowed = mode => allowed("flight", mode);
   const systemAllowed = kind => kind === "surfaceAvoidance" ? surface : allowed("system", kind);
   const surfaceSetting = authority && !authority.surfaceAvoidance ? { const: true, description: "Re-enable collision avoidance." } :
     Commands.systems.properties.surfaceAvoidance;
-  const missionAllowed = kind => (kind !== "deceiver" || rulesVersion >= 21) && permits(authority, "mission", kind);
+  const missionAllowed = kind => permits(authority, "mission", kind);
   const resetKinds = capability.moduleResetKinds.filter(kind => permits(authority, "resetKind", kind));
   const responseAllowed = (name, operand) => capability.responses[name]?.operationalOperands?.includes(operand) ||
     Commands.permittedResponse(authority, name, operand);
@@ -105,7 +110,8 @@ function makeNormalizer(authority, surface = false, rulesVersion = 20) {
     if (node === null || typeof node !== "object") return node;
     if (memo.has(node)) return memo.get(node);
     let result;
-    if (node === Commands.flight || node === Commands.leg) result = taggedRecords("mode", flightVariants(node).map(visit));
+    if (node === Commands.flight || node === Commands.delegatedFlight || node === Commands.leg)
+      result = taggedRecords("mode", flightVariants(node).map(visit));
     else if (node === Commands.moduleMissions) result = list(visit(missionRows), 1, 256);
     else if (node === Commands.actionTemplate) result = taggedRecords("verb", templates.map(row => visit(row.schema)));
     else if (Array.isArray(node)) result = node.map(visit);
@@ -114,11 +120,11 @@ function makeNormalizer(authority, surface = false, rulesVersion = 20) {
       if (node.properties) {
         properties = Object.fromEntries(Object.entries(node.properties).filter(([name, value]) => {
           if (immutableProgramFields.has(name)) return false;
+          if (name === "captainFlightLock" && authority) return false;
           if (name === "impactBodyId" && (!surface || authority)) return false;
           if (name === "surfaceAvoidance" && !surface) return false;
-          if (name === "allocation" && rulesVersion < 21) return false;
           if (node === Commands.preparedResponse && !responseAllowed(name)) return false;
-          if (name === "flight" && value === Commands.flight) return flightVariants(value).length > 0;
+          if (name === "flight" && (value === Commands.flight || value === Commands.delegatedFlight)) return flightVariants(value).length > 0;
           if (value === Commands.actionTemplate) return templates.length > 0;
           if (name === "systems" && value === Commands.systems) return Object.keys(value.properties).some(systemAllowed);
           if (name === "moduleMissions" && value === Commands.moduleMissions) return allowMissions;
@@ -138,9 +144,6 @@ function makeNormalizer(authority, surface = false, rulesVersion = 20) {
       if (has(node, "const")) result.enum = [node.const];
       else if (node.enum) result.enum = node.enum;
       if (node.items) result.items = visit(node.items);
-      if (rulesVersion < 21 && node.maxItems === 7 && node.items?.enum?.every(kind =>
-          ["drive", "sensor", "laser", "shield", "deceiver", "capture", "warhead"].includes(kind)))
-        result.maxItems = 3;
       if (properties) Object.assign(result, record(properties, (node.required || []).filter(key => has(properties, key))));
       else if (node.type === "object" && !node.oneOf && !node.anyOf) Object.assign(result, record({}));
       else if (node.required) result.required = node.required;
@@ -218,9 +221,10 @@ function makeNormalizer(authority, surface = false, rulesVersion = 20) {
 function missionSettings(row, path, inventories, authority) {
   for (const inventory of inventories || []) {
     const matches = kind => (row.kind === "reset" || kind === row.kind) && permits(authority, "mission", kind);
-    if (!matches(inventory.get(row.moduleId)))
+    const result = Commands.resolveOwnModule(inventory, row.moduleId, { accepts: matches });
+    if (!result.module)
       commandError(`${path}.moduleId`, "Choose an owned, authorized module ID of the specified kind.",
-        { code: "INVALID_OWN_MODULE", alternatives: [...inventory].filter(([, kind]) => matches(kind)).map(([id]) => id).slice(0, 16) });
+        { code: "INVALID_OWN_MODULE", alternatives: result.alternatives().slice(0, 16) });
   }
   return row.kind === "reset" ? null : row.settings;
 }
@@ -313,17 +317,50 @@ function canonicalPresets(presets) {
   return { preset: selection.length === 1 ? selection[0] : selection,
     params: selection.length === 1 ? presets[selection[0]] : presets };
 }
+function authoredProgramFields(n) {
+  const fields = omit(programFields, ["snapshotId", "draftId", "ships", "preset", "params", "options", "wakeWhen", "points"]);
+  return { ...n.visit(record(fields, [])).properties,
+    presets: { ...list(choice([enumeration(...presetNames), ...presetVariants(n)]), 1, 4),
+      description: `Choose up to four distinct presets. ${S.captainPresetsExample} Add params to an object entry for tuning.` } };
+}
+function authoredProgram(program, path, inventories) {
+  const parameters = Object.create(null);
+  const { presets = [], ...authoring } = canonicalize(program, path, inventories);
+  for (const [i, preset] of presets.entries())
+    addPreset(parameters, typeof preset === "string" ? { name: preset } : preset, `${path}.presets[${i}]`);
+  return { ...authoring, ...canonicalPresets(parameters) };
+}
+function inlineCaptain(n) {
+  const fields = omit(authoredProgramFields(n), ["orders"]);
+  const full = { ...record(fields, []), "x-object-discovery":
+    `Inline captain policy: briefing, presets, reflex responses, JS doctrines, MD-1 watch and authority. Pair JS with watch.options on distinct axes, such as doctrine and target, for one atomic decision. ${S.captainPresetsExample} A briefing alone leaves standing policy unchanged.` };
+  // Exact proposals may include ID-keyed maps that the authored schema represents as rows.
+  const proposal = { type: "string", description: "Copy the exact proposedProgram JSON text from inspect officers." };
+  return action("captain", [record({ program: full }), record({ proposedProgram: proposal })], (out, { program, proposedProgram }, path) => {
+    if (proposedProgram !== undefined) {
+      let parsed;
+      try { parsed = JSON.parse(proposedProgram); }
+      catch { commandError(`${path}.proposedProgram`, "Copy the exact proposedProgram JSON text from inspect officers."); }
+      Commands.validate(parsed, Commands.captain, `${path}.proposedProgram`);
+      const { compiled, ...policy } = parsed;
+      if (compiled && compiled.policyHash !== require("./captain-schema.js").policyHash(policy)) parsed = policy;
+      set(out, "captain", { proposedProgram: parsed }, path, "inline captain program");
+      return;
+    }
+    if (!Object.keys(program).length) commandError(`${path}.program`, "Supply a briefing, preset, response, doctrine, watch or hold mode.");
+    set(out, "captain", { program, path }, path, "inline captain program");
+  });
+}
 function commanderActions(n) {
   const recipes = Commands.preset.oneOf.map(schema => {
       const { kind, ...fields } = schema.properties;
-      const name = kind.const === "evasive" ? "evasive-preset" : kind.const;
-      return action(name, n.visit(record(fields, schema.required.filter(k => k !== "kind"))),
+      return action(kind.const, n.visit(record(fields, schema.required.filter(k => k !== "kind"))),
         (out, value, path) => resolveFlight(out, "flightPreset", { kind: kind.const, ...value }, path));
   });
   return [
     ...physicalActions(n), ...recipes,
-    ...["damageResponse", "jamming", "sensorCue", "pruneCaptain", "resolveShadows"].map((key, index) =>
-      action(["damage-response", "jamming", "sensor-cue", "prune-captain", "resolve-shadows"][index],
+    ...["sensorCue", "pruneCaptain", "resolveShadows"].map((key, index) =>
+      action(["sensor-cue", "prune-captain", "resolve-shadows"][index],
         record({ setting: n.visit(patch[key]) }), (out, { setting }, path) => set(out.patch, key, setting, path))),
     action("continue", record({ replaceStaged: flag }, []), (out, value, path) =>
       set(out, "ack", { continue: true, ...value }, path, "hold or continue")),
@@ -336,10 +373,7 @@ function commanderActions(n) {
         commandError(path, "Choose reviewAfterSeconds or untilTurn for this reserve.");
       set(out, "ack", { hold: purpose, replaceStaged }, path, "hold or continue");
     }),
-    action("brief", record({ briefing: n.visit(programFields.briefing) }), (out, value, path) =>
-      set(out.program, "briefing", value.briefing, path)),
-    action("preset", record({ name: enumeration(...quickPresets) }),
-      (out, value, path) => addPreset(out.presets, value, path)),
+    inlineCaptain(n),
   ];
 }
 
@@ -368,7 +402,7 @@ function toPatch(out, inventories, authority) {
     result.moduleMissions = Object.fromEntries([...out.missions].map(([id, { mission, path }]) => [id, missionSettings(mission, path, inventories, authority)]));
   return result;
 }
-const newHullEdit = () => ({ patch: {}, program: {}, presets: {}, missions: new Map() });
+const newHullEdit = () => ({ patch: {}, program: {}, missions: new Map() });
 
 function actionExample(value, issues) {
   const first = issues[0], location = first.parts.slice(0, -1);
@@ -398,7 +432,7 @@ function actionExample(value, issues) {
     if (issue.allowedFields?.includes(canonical)) return input;
   }
   if (canonical !== "timeout" ||
-      !["capture", "translate", "orbit", "rendezvous", "strike", "intercept", "waypoint", "station", "crash-translate"].includes(old.action)) return;
+      !["capture", "translate", "orbit", "rendezvous", "strike", "intercept", "waypoint", "station", "crash-translate", "breach-intercept"].includes(old.action)) return;
   const { action: mode, ...fields } = old;
   parent[parts.at(-1)] = { action: "sequence", legs: [{ mode, ...fields }] };
   return input;
@@ -423,6 +457,63 @@ const patternChoice = options => ({ type: "object", ...choice(options) });
 const patternCursor = natural(0);
 const patternSerial = natural(1);
 const keep = args => args;
+const squadronFields = SquadronSchema.MUTATION_SCHEMA.oneOf[0].properties;
+const { type: _blockType, params: _blockParams, ...squadronBlockFields } = squadronFields.blocks.items.oneOf[0].properties;
+const builtInSquadronBlock = record({ ...squadronBlockFields, type: enumeration(...Object.keys(SquadronSchema.BLOCK_CATALOG)
+  .filter(type => type !== "custom" && type !== "ew-screen")),
+  params: { type: "object", additionalProperties: choice([{ type: "boolean" }, { type: "number" }, id, { type: "null" }]) },
+}, ["type"]);
+const squadronBlock = { type: "object", oneOf: [builtInSquadronBlock,
+  SquadronSchema.blockPatchSchema.oneOf.find(row => row.properties.type.const === "ew-screen"),
+  SquadronSchema.blockPatchSchema.oneOf.find(row => row.properties.type.const === "custom")] };
+const customSquadronAPI = {
+  example: "(sq) => ({ orders: { [sq.leader.id]: { sensor: { active: Boolean(sq.target) } } } })",
+  source: "One synchronous function. No clock, randomness, I/O or reflection. Fuel: 4,000/run and 40,000 per squadron per simulated second; call depth 64. Use for/of and ordinary array methods. On error no block writes apply.",
+  sq: {
+    metadata: "id, name, time, phase, phaseElapsed; params is the config object, state is this block's saved JSON.",
+    members: "leader, eligible members, allMembers (alive); each: id, role, isLeader, layer, x, y, vx, vy, speed, linkStatus, flightLocked, damageFraction, shieldFraction, carrying, has and live modules by kind, systems (sensor, deceiver, laser, shield), flightMode, and sensorHealth (excluded, measuredNoise, contributing, conflicting, unpaired).",
+    evidence: "objective (resolved public body, own hull, point or delivered contact); target and contacts from the leader's delivered picture only: id, address, kind, layer, x/y/vx/vy, bearing, bearingSigma, range, positionSigma, velocitySigma, age, suspect. Unknown geometry is null. bodies and current-layer gateways are public. salvo summarizes the last launch.",
+    helpers: "bearing(a,b) in radians; distance(a,b) in km; offset(anchor,bearingRad,distanceKm) gives x/y/vx/vy/layer; role(name) filters allMembers; keep() preserves a field; log(message,key?) adds a private note.",
+  },
+  result: {
+    orders: "By eligible ship ID. Fields: flight, sensor, deceiver, laser, shield. Each may be {keep:true}. Sensor excludeFromFusion quarantines that hull's passive rays without turning off local sensing or active ranging. Flight: waypoint, intercept, coast, escape, translate, capture. Deceiver: automatic conceal can protect a same-layer ally; displace uses a signed offset cap in radians; project emits passive phantom bands from self. Priority, overrides and delivery still apply.",
+    salvo: "{targetId,shipIds?,vanguardLeadSeconds?,armRangeKm?,arriveAfterSeconds?,coastSeconds?}. Use a delivered ranged contact, eligible powered warhead hulls, and at most one clock.",
+    setPhase: "Defined phase ID, effective after this review.",
+    state: "Optional replacement JSON object; max four levels, 16 total keys, 2048 UTF-8 bytes. Omit to keep prior state.",
+    log: "Optional string or {message,key?}. Shared with sq.log: two per run, 160 characters/message and 48/key, deduplicated and capped.",
+    noOp: "Return null or undefined for no orders.",
+  },
+};
+function squadronDecision(phases) {
+  return tool("submit_decision", record({ setPhase: enumeration(...phases), setObjective: squadronFields.objective,
+    patchBlocks: list(squadronBlock, 1, 24), enabled: flag }, []), keep);
+}
+function planningSquadrons() {
+  const { BLOCK_CATALOG, PLAYBOOKS } = SquadronSchema;
+  const { members, leaderId, name, playbook, objective, phases, activePhase, reviewSeconds, enabled, reassign } = squadronFields;
+  const blocks = Object.keys(BLOCK_CATALOG), books = Object.keys(PLAYBOOKS);
+  const configure = tool("configure_squadron", record({ snapshotId: { ...id, maxLength: 2048 }, draftId: id,
+    op: enumeration("upsert", "remove", "set-phase"), id, phase: id, name, shipIds: ids(1, 64), members, leaderId,
+    playbook, objective, phases, activePhase, escalation: enumeration("deterministic", "captain", "hold"), reviewSeconds, enabled, reassign,
+    blocks: list(squadronBlock, 1, 24),
+  }, ["snapshotId", "op"]), keep);
+  const catalog = tool("list_squadron_playbooks", record({ playbook: enumeration(...books), block: enumeration(...blocks) }, []),
+    ({ playbook, block }) => {
+      if (playbook && block) commandError("input", "Use one catalog filter at a time.");
+      if (playbook) return { playbook, ...PLAYBOOKS[playbook] };
+      if (block) return { block: BLOCK_CATALOG[block], ...(block === "custom" ? { api: customSquadronAPI } : {}) };
+      return {
+        playbooks: Object.fromEntries(books.map(id => [id, PLAYBOOKS[id].blocks.map(row => row.type)])),
+        blocks: Object.fromEntries(blocks.map(type => {
+          const { layer, defaultRoles, params } = BLOCK_CATALOG[type];
+          return [type, [layer, defaultRoles, Object.keys(params)]];
+        })),
+        blockColumns: ["layer", "defaultRoles", "parameters"],
+        triggers: squadronBlockFields.when.properties.type.enum,
+      };
+    });
+  return { [configure.name]: configure, [catalog.name]: catalog };
+}
 function libraryPatterns({ writable = false } = {}) {
   const tools = {
     list_patterns: tool("list_patterns", record({ cursor: patternId, limit: natural(1, 8) }, []), keep),
@@ -462,7 +553,7 @@ function planningPatterns({ sorties = true, strikes = false } = {}) {
         formation: patternKey, inputs, variants }, [...Object.keys(draft), "patternId", "revision", "shipId"]),
       record({ ...draft, proposalId, forecastSlot: addressedSlot })] : []),
       ...(strikes ? [quickReview(Commands.missileStrikeRequest), quickReview(Commands.strikeSupport),
-        withDraft(Commands.strikeRequest), withDraft(Commands.strikeSolve)] : []),
+        withDraft(S.syntaxOnly(Commands.strikeRequest)), withDraft(Commands.strikeSolve)] : []),
     ]), ({ inputs, variants, ...args }) => {
       const bindings = rows => Object.fromEntries(rows.map(({ key, bodyId }) => [key, bodyId]));
       return { ...args, ...(inputs ? { inputs: bindings(inputs) } : {}), ...(variants ? {
@@ -493,7 +584,7 @@ function captainPattern() {
 function checkHull(id, scope, path, children) {
   if (!scope?.ownHullIds) return;
   const known = scope.ownHullIds;
-  if (!known.has(id) && !children?.has(id))
+  if (!Commands.resolveOwnHull(known, id, { stagedIds: children }).ship)
     commandError(path, "Choose a surviving, editable own hull or a staged separation child.",
       { code: "INVALID_OWN_SHIP", alternatives: [...known, ...(children || [])].slice(0, 16),
         recovery: "Choose an own hull from situation, or stage a separate action with its childId before editing that hull." });
@@ -516,8 +607,8 @@ function checkChildId({ childId, shipId }, scope, path, children, changes) {
 
 const inventoriesFor = (scope, ids) => scope?.modulesFor ? ids.map(id => scope.modulesFor(id) || new Map()) : [];
 
-function planning({ fixed = true, advanced = false, commitFields, duration, continueWindows, rulesVersion } = {}) {
-  const n = makeNormalizer(undefined, require("./surface-avoidance.js").enabled(rulesVersion), rulesVersion);
+function planning({ fixed = true, advanced = false, commitFields, duration, continueWindows } = {}) {
+  const n = makeNormalizer(undefined, true);
   const hull = indexActions(commanderActions(n)), fleet = indexActions(fleetActions(n, fixed));
   const header = { snapshotId: id, draftId: id };
   const changes = list(choice([
@@ -551,18 +642,24 @@ function planning({ fixed = true, advanced = false, commitFields, duration, cont
     }
     for (const [i, change] of (args.changes || []).entries()) for (const [j, id] of (change.hulls || []).entries())
       checkHull(id, scope, `input.changes[${i}].hulls[${j}]`, newChildren);
-    if (whole.reset && (args.changes.length !== 1 || args.changes[0].actions.length !== 1))
+    if (whole.reset && (args.changes.length !== 1 || args.changes[0].actions.length !== 1 || args.wakeRules !== undefined))
       commandError("input.changes", "Use reset alone; it replaces the draft.");
     const { changes: _, ...binding } = args;
     const steps = [], acknowledgements = [], replaced = [];
     if (whole.reset || whole.rollout || whole.reconfigure.length)
       steps.push(whole.reconfigure.length ? whole : omit(whole, ["reconfigure"]));
+    if (args.wakeRules !== undefined) steps.push({ wakeRules: args.wakeRules });
     const projected = whole.reconfigure.length && scope?.project ? scope.project(whole.reconfigure) : scope;
     for (const [shipId, out] of own) {
+      if (projected !== scope) checkHull(shipId, projected, "input.changes");
       const patch = toPatch(out, out.missions.size ? inventoriesFor(projected, [shipId]) : undefined);
-      if (out.program.briefing !== undefined) patch.briefing = out.program.briefing;
-      delete out.program.briefing;
-      Object.assign(out.program, canonicalPresets(out.presets));
+      if (out.captain?.proposedProgram) {
+        patch.captain = out.captain.proposedProgram;
+      } else if (out.captain) {
+        const { briefing, ...program } = authoredProgram(out.captain.program, `${out.captain.path}.program`, inventoriesFor(projected, [shipId]));
+        if (briefing !== undefined) patch.briefing = briefing;
+        Object.assign(out.program, program);
+      }
       if (out.ack?.continue && (Object.keys(patch).length || Object.keys(out.program).length))
         commandError("input.changes", "A hull with edits does not need an explicit continue.",
           { recovery: `Remove the continue action for ${shipId} and keep its edits. System-only edits retain standing flight and its clocks. Nothing changed.` });
@@ -589,7 +686,7 @@ function planning({ fixed = true, advanced = false, commitFields, duration, cont
   const edit = !commitFields && tool(coreNames.commander, record({ ...header, changes }, ["snapshotId", "changes"]), decodeChanges, actionExample);
   const sealFields = { duration, ...(continueWindows ? { continueWindows } : {}),
     hold: n.visit(Commands.command.properties.hold), continue: ids(0), continueRest: { const: true,
-      description: "Keep standing orders for every surviving hull not addressed by these changes, continue or hold." },
+      description: "Seal only (not stage:true): keep standing orders for all unaddressed hulls. For staged edits, pass continueRest:true to seal_draft." },
     replaceDraft: { const: true }, ...commitFields };
   const forbid = names => ({ properties: Object.fromEntries(names.map(name => [name, false])) });
   const commit = commitFields && tool("orders", {
@@ -597,13 +694,13 @@ function planning({ fixed = true, advanced = false, commitFields, duration, cont
       draftHash: { ...choice([id, { type: "null" }]), description: "With stage:true, require this exact base draft hash (null: no current draft)." },
       branch: { type: "string", minLength: 1, maxLength: 80, description: "With stage:true and draftId, store a named forecast alternative without changing the draft." },
       changes: { ...changes, minItems: 0, description: "Order groups. Omit or pass [] to seal without edits." },
-      repairId: id, ...sealFields }, []),
+      repairId: id, ...sealFields, ...(fixed ? { wakeRules: n.visit(Commands.command.properties.wakeRules) } : {}) }, []),
     anyOf: [
       { required: ["snapshotId", "stage"], properties: { ...forbid(["repairId", ...Object.keys(sealFields)]).properties,
         changes: { minItems: 1, type: "array" } } },
       { required: ["snapshotId"], ...forbid(["stage", "repairId", "draftId", "draftHash", "branch"]) },
-      { required: ["repairId"], ...forbid(["snapshotId", "changes", "stage", "draftId", "draftHash", "branch",
-        ...Object.keys(sealFields).filter(key => !has(commitFields, key))]) },
+      { required: ["repairId"], ...forbid(["snapshotId", "changes", "stage", "draftId", "draftHash", "branch", "wakeRules",
+        ...Object.keys(sealFields).filter(key => key !== "hold" && !has(commitFields, key))]) },
     ],
   }, decodeChanges, actionExample);
   if (commit) {
@@ -616,11 +713,10 @@ function planning({ fixed = true, advanced = false, commitFields, duration, cont
   }
   const open = tool(coreNames.open, record(header, ["snapshotId"]), args => args);
   const editor = () => {
-    const fields = { ...omit(programFields, ["snapshotId", "draftId", "ships", "preset", "params"]),
-      presets: list(choice(presetVariants(n)), 1, 4) };
+    const fields = authoredProgramFields(n);
     return tool(coreNames.program,
     { type: "object", ...choice([
-      record({ ...header, hulls: ids(), program: n.visit(record(fields, [])) }, ["snapshotId", "hulls", "program"]),
+      record({ ...header, hulls: ids(), program: record(fields, []) }, ["snapshotId", "hulls", "program"]),
       record({ ...header, hulls: ids(), replacement: n.visit(patch.captain) }, ["snapshotId", "hulls", "replacement"]),
     ]) },
     ({ hulls, program, replacement, ...binding }, scope) => {
@@ -630,9 +726,7 @@ function planning({ fixed = true, advanced = false, commitFields, duration, cont
         replacement: canonicalize(replacement, "input.replacement", inventories) };
       // Authored programs project module rows to their owning hull; replacements install verbatim.
       const ownerModules = inventories.length > 1 ? [new Map(inventories.flatMap(inventory => [...inventory]))] : inventories;
-      const { presets = [], ...authoring } = canonicalize(program, "input.program", ownerModules), parameters = Object.create(null);
-      for (const [i, preset] of presets.entries()) addPreset(parameters, preset, `input.program.presets[${i}]`);
-      return { ...binding, ships: hulls, ...authoring, ...canonicalPresets(parameters) };
+      return { ...binding, ships: hulls, ...authoredProgram(program, "input.program", ownerModules) };
     });
   };
   return { ...(commit ? { orders: commit } : { [edit.name]: edit }),
@@ -652,10 +746,15 @@ function deployment({ patterns = false, orbitalPlacement = false } = {}) {
     action("reset", record({}), () => ({ reset: true })),
   ];
   const by = indexActions(entries);
-  const options = entries.flatMap(action => action.schemas.map(s =>
-    record({ snapshotId: id, draftId: id, ...s.properties }, ["snapshotId", ...s.required])));
-  const schema = { ...record({ snapshotId: id, draftId: id, action: enumeration(...entries.map(e => e.name)),
-    plan, replace: options[0].properties.replace, doctrineId: options[1].properties.doctrineId }, ["snapshotId", "action"]), anyOf: options };
+  const fields = { snapshotId: id, draftId: id, action: enumeration(...entries.map(e => e.name)),
+    plan, replace: entries[0].schemas[0].properties.replace, doctrineId: entries[1].schemas[0].properties.doctrineId };
+  // The parent checks values once. Branches select required/forbidden operands
+  // without inlining the entire deployment plan for a second time.
+  const options = entries.flatMap(entry => entry.schemas.map(s => ({
+    properties: { action: s.properties.action, ...Object.fromEntries(["plan", "replace", "doctrineId"]
+      .filter(k => !has(s.properties, k)).map(k => [k, false])) }, required: s.required,
+  })));
+  const schema = { ...record(fields, ["snapshotId", "action"]), anyOf: options };
   const assembly = tool(coreNames.deployment, schema, ({ action, snapshotId, draftId, ...value }) =>
     ({ snapshotId, ...(draftId === undefined ? {} : { draftId }), ...by.apply.get(action)(null, value) }));
   return { [assembly.name]: assembly };
@@ -663,8 +762,7 @@ function deployment({ patterns = false, orbitalPlacement = false } = {}) {
 
 function captain({ authority = {}, planning = false, compile = false, advanced = false, packet } = {}) {
   const systems = Object.keys(Commands.systems.properties).filter(kind => permits(authority, "system", kind));
-  const rulesVersion = packet?.rules?.version ?? packet?.public?.rules?.version;
-  const n = makeNormalizer(authority, require("./surface-avoidance.js").enabled(rulesVersion), rulesVersion);
+  const n = makeNormalizer(authority, true);
   const entries = planning ? [] : physicalActions(n, { systems, moduleMissions: n.allowMissions, resetKinds: n.resetKinds });
   if (!planning && permits(authority, "communicate")) entries.push(
     action("message", record({ to: id, text }), (out, value) => out.messages.push(value)));
@@ -718,4 +816,4 @@ function captain({ authority = {}, planning = false, compile = false, advanced =
   return out;
 }
 
-module.exports = { planning, deployment, captain, coreNames, libraryPatterns, planningPatterns, captainPattern };
+module.exports = { planning, deployment, captain, coreNames, libraryPatterns, planningPatterns, planningSquadrons, squadronDecision, captainPattern };

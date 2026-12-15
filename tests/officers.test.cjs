@@ -8,7 +8,7 @@ const Orders = require("../captain-orders.js");
 const { shipStage, shipRevise } = require("./helpers/order-tool-input.cjs");
 const prepare = ({ states }) => states.next().value;
 function world() {
-  const w = S.create(1573, 12, { rulesVersion: 19, decisionCadence: "fixed-planning" });
+  const w = S.create(1573, 12, { rulesVersion: 21, decisionCadence: "fixed-planning" });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.ships = plan.ships.slice(0, 2); plan.speed = 0;
@@ -113,19 +113,21 @@ test("new watch decisions and wake state cold-replay without providers and retai
   own.captain.program.watch.decisionSeconds = 30;
   own.flightProgress = { status: "failed" };
   let choices = 0, conversations = 0;
-  const strategy = O.officers({ decision: { id: "fixture", version: "1", prepare, async choose() {
-    choices++; return { action: { choice: "quiet" } };
+  const strategy = O.officers({ decision: { id: "fixture", version: "1", prepare, async choose({ questions }) {
+    assert.ok(questions.action.options.quiet);
+    choices++; return { action: { choice: "continue" } };
   } }, conversation: { id: "fixture-captain", version: "1", async run({ tools }) {
     conversations++; await tools.submit_decision.call({ reason: "Retain the commander's standing course." });
   } } });
   const live = S.clone(initial), r = runtime(strategy);
   for (let i = 0; i < 28; i++) { live.time = i * 15; await C.review(live, S, r); }
-  assert.equal(conversations, 1); assert.equal(choices, 13);
+  assert.equal(conversations, 1); assert.equal(choices, 7);
+  assert.equal(live.ships[0].captain.md1Ledger.suppressed.routine, 6);
   assert.equal(live.ships[0].captain.decisions.length, 12);
   const replay = S.clone(initial), offline = runtime(undefined, true, r.entries);
   for (let i = 0; i < 28; i++) { replay.time = i * 15; await C.review(replay, S, offline); }
   assert.equal(C.hash(replay), C.hash(live));
-  assert.equal(conversations, 1); assert.equal(choices, 13);
+  assert.equal(conversations, 1); assert.equal(choices, 7);
   const status = Play.inspect(Play.commander(S.observe(live, "a")), { kind: "officers", id: own.id }).data;
   assert.equal(status.installed, "watch");
   assert.ok(status.recent.length <= 3);
@@ -312,16 +314,17 @@ test("unscoped shared captain strategies never infer a cross-match baseline from
 test("fleet reports arrive at moving receivers, retain observation age and do not reach other layers or sides", () => {
   const w = world(), [a, b, enemy] = w.ships, c = S.RULES.lightSpeed;
   Object.assign(a, { x: 0, y: 0, layer: 1 });
-  Object.assign(b, { x: 2 * c, y: 0, layer: 1 });
+  const start = 2.5 * c, vx = 200;
+  Object.assign(b, { x: start, y: 0, vx, layer: 1 });
   const data = { id: "original", sourceId: a.id, layer: 1, kind: "track", x: 30, y: 40,
     vx: 1, vy: 0, epoch: -5, receivedAt: 0 };
   F.transmit(w, S, a, "contact", data);
   const report = S.clone(w.fleetRadio.pending.find(p => p.receiverId === b.id));
-  w.time = 2; b.x = 2.5 * c; F.advance(w, S);
+  w.time = 2; b.x = start + vx * w.time; F.advance(w, S);
   assert.equal(F.snapshot(b).contacts.length, 0);
-  w.time = 3; b.x = 2.75 * c; F.advance(w, S);
+  w.time = 3; b.x = start + vx * w.time; F.advance(w, S);
   const received = F.snapshot(b).contacts[0];
-  assert.equal(received.epoch, -5); assert.equal(received.receivedAt, 0); assert.equal(received.deliveredAt, 3);
+  assert.equal(received.epoch, -5); assert.equal(received.receivedAt, 0); assert.equal(received.deliveredAt, 2.5);
   assert.equal(received.provenance.originId, a.id);
   w.time = 4; assert.equal(F.receive(w, b, report), false, "duplicate reports cannot refresh age or corroborate themselves");
   assert.deepEqual(F.snapshot(b).contacts, [received]);
@@ -385,7 +388,8 @@ test("captain MCP tools retain original fleet orders and reject undelegated auth
   await shipRevise(c.tools, { reviewSeconds: 15 }, c.readTools);
   await shipRevise(c.tools, { responses: [] }, c.readTools);
   const wakeWhen = [1, 2, 3, 4].map(i => ({ id: `text-${i}`, condition: { type: "text", text: "A delivered enemy approaches." } }));
-  await shipRevise(c.tools, { watch: { ...initial.watch, wakeWhen } }, c.readTools);
+  const watch = { ...initial.watch, wakeWhen, reserveDecisions: 2, reserveSignals: ["contact-within"] };
+  await shipRevise(c.tools, { watch }, c.readTools);
   assert.equal(O.programFit({ ...initial, watch: { ...initial.watch, wakeWhen } }).fits, true,
     "Batching four small questions no longer pays for four duplicate state/framing envelopes.");
   await shipStage(c.tools, { systems: { sensor: { active: false } } });
@@ -397,6 +401,7 @@ test("captain MCP tools retain original fleet orders and reject undelegated auth
   assert.deepEqual(p.fleetDirective.program, initial);
   assert.deepEqual(result.orders.captain.authority, initial.authority);
   assert.equal(result.orders.captain.orders, initial.orders);
+  assert.deepEqual(result.orders.captain.watch, watch);
   assert.deepEqual(result.orders.systems.sensor, { active: false, width: 1 });
   assert.throws(() => C.authorize({ kind: "propose", orders: { captain: {
     ...initial, authority: { ...initial.authority, flightModes: [...initial.authority.flightModes, "crash-translate"] } } } }, p),
@@ -690,5 +695,33 @@ test("completion reservation is provider-independent and cannot bypass validatio
     assert.throws(() => bridge.check(), { code: "CAPTAIN_TOOL_BUDGET" });
     assert.equal(JSON.parse((await call()).content[0].text).code, "CAPTAIN_TOOL_BUDGET");
     assert.equal(validated, 1);
+  } finally { await bridge.close(); }
+});
+test("an unlimited bridge still observes wall deadlines and explicit work reservations", async () => {
+  const tools = {
+    inspect: { description: "Read.", call: async () => ({ own: true }) },
+    finish: { description: "Finish.", completion: true, call: async () => ({ submitted: true }) },
+  };
+  const bridge = await serveTools(tools, undefined, null);
+  const call = async name => (await (await fetch(bridge.config.url, {
+    method: "POST", headers: { "Content-Type": "application/json", ...bridge.config.headers },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name } }),
+  })).json()).result;
+  try {
+    bridge.setDeadline(Date.now() + 10000);
+    assert.doesNotMatch(bridge.budgetText(), /Tool-call budget:/);
+    const warning = JSON.parse((await call("inspect")).content[1].text);
+    assert.match(warning.deadline, /Under 20 wall seconds/);
+    assert.deepEqual(warning.completionTools, ["finish"]);
+    assert.equal(warning.remainingToolCalls, undefined);
+    assert.equal(warning.remainingNonCompletionCalls, undefined);
+    let used = 0;
+    await bridge.update(tools, undefined, { diagnostics: () => ({ limits: { toolCalls: 2 }, used: { toolCalls: used } }),
+      async reserve() { used++; } });
+    assert.match(bridge.budgetText(), /Tool-call budget: 2 calls.*last is reserved/);
+    await call("inspect");
+    assert.equal(JSON.parse((await call("inspect")).content[0].text).code, "CAPTAIN_TOOL_BUDGET");
+    assert.equal((await call("finish")).isError, undefined);
+    assert.equal(used, 2);
   } finally { await bridge.close(); }
 });

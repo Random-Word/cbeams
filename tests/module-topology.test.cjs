@@ -23,7 +23,7 @@ test("canonical and aliased module orders agree across separation, transfer and 
   const Fleet = require("../fleet-intelligence.js");
   for (const topology of ["separate", "transfer", "merge"]) await t.test(topology, () => {
     const run = targetId => {
-      const w = world({ drive: 2, laser: 2 }, { rulesVersion: 19 }), parent = w.ships[0], childId = "a-child";
+      const w = world({ drive: 2, laser: 2 }, { rulesVersion: 21 }), parent = w.ships[0], childId = "a-child";
       const [keeper, moved] = parent.inventory.filter(m => m.type === "laser");
       const drive = parent.inventory.find(m => m.type === "drive");
       const separate = { kind: "separate", shipId: parent.id, childId, moduleIds: [drive.id, moved.id] };
@@ -33,7 +33,7 @@ test("canonical and aliased module orders agree across separation, transfer and 
         S.applyCommands(w, "a", { reconfigure: [separate] }, { assess: false });
         const child = w.ships.find(s => s.id === childId);
         S.dockTargets(w); w.time += 10; require("../local-fleet.js").step(w, 10, S.RULES);
-        if (topology === "transfer") reconfigure = [{ kind: "transfer", shipId: childId, targetId: parent.id, moduleIds: [moved.id] }];
+        if (topology === "transfer") reconfigure = [{ kind: "dock", shipId: childId, targetId: parent.id, moduleIds: [moved.id] }];
         else {
           S.applyCommands(w, "a", { reconfigure: [{ kind: "dock", shipId: childId, targetId: parent.id }] }, { assess: false });
           S.dockTargets(w); w.time += 10; S.dockingStep(w, 10);
@@ -185,15 +185,16 @@ test("retiring synchronization beneath a response projects a valid steady shield
 });
 test("seeded regrouping, expiry and restore sequences preserve bindings and standing intent", async t => {
   const C = require("../captain-model.js"), Combat = require("../combat-model.js"), Commands = require("../play-commands.js");
+  const Fleet = require("../fleet-intelligence.js");
   const { writeSave, restoreSave } = require("../boundary-store.cjs");
   const fs = require("node:fs/promises"), path = require("node:path");
   const dir = path.join(__dirname, `.ownership-seeds-${process.pid}-${crypto.randomUUID()}`);
   await fs.mkdir(dir, { mode: 0o700 });
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
-  const template = world({ drive: 3, sensor: 2, laser: 1, shield: 1, capture: 2 }, { rulesVersion: 19 });
+  const template = world({ drive: 3, sensor: 2, laser: 1, shield: 1, capture: 2 },
+    { rulesVersion: 21, objectiveVisibility: "public-v1" });
   const bodyId = template.relics[0].bodyId, body = template.bodies.find(b => b.id === bodyId);
   template.time = 1000;
-  (template.intel.a.bodyEvidence ||= {})[bodyId] = { bodyId, status: "surveyed", epoch: template.time };
   template.sites[bodyId] = { excavation: 0, lastWorkedAt: template.time };
   const parent = template.ships[0], laser = parent.inventory.find(m => m.type === "laser");
   const shield = parent.inventory.find(m => m.type === "shield");
@@ -349,12 +350,14 @@ test("seeded regrouping, expiry and restore sequences preserve bindings and stan
         case 7: {
           const [current, slot] = pick(owners().filter(([, m]) => m.type === "capture"));
           const flight = step % 2 ? { mode: "capture", bodyId, ...(seed % 2 ? { moduleId: slot.id } : {}) } : { mode: "coast" };
-          (w.intel.a.bodyEvidence ||= {})[bodyId] = { bodyId, status: "surveyed", epoch: w.time };
+          Fleet.settleBubbles(w);
+          const survey = Fleet.ensureSurvey(current);
+          (survey.bodyEvidence ||= {})[bodyId] = { bodyId, status: "surveyed", epoch: w.time };
           S.commitMissionFlight(current, S.planMissionFlight(current, { baseOwner: { kind: "commander", at: w.time } },
             { flight: { ...flight, startedAt: w.time } }), w);
           if (flight.mode === "capture") {
             assert.equal(current.captureTarget.status, "committed");
-            delete w.intel.a.bodyEvidence[bodyId];
+            delete survey.bodyEvidence[bodyId];
             if (step % 3 === 0) S.applySystemPatch(w, current, { moduleMissions: { [slot.id]: null } });
           }
           break;
@@ -513,8 +516,28 @@ test("whole-system fields retask existing sensor groups in validation, runtime a
   assert.ok(ship.systems.sensor.groups.every(g => g.schedule.duty === .5));
   assert.ok(sensors.every(m => Commands.moduleOwner(ship, m, "heading").kind === "commander"));
 });
+test("an individual sensor mission changes only its aperture and can return to hull settings", () => {
+  const Commands = require("../play-commands.js"), w = world({ drive: 2, sensor: 2 }), ship = w.ships[0];
+  const [first, second] = ship.inventory.filter(m => m.type === "sensor");
+  const original = Commands.moduleSettings(ship, second);
+  const order = mission => ({ groups: [{ shipIds: [ship.id], moduleMissions: { [first.id]: mission } }] });
+  const command = order({ heading: 1.5, width: .3, mode: "fixed", active: false });
+  const draft = Commands.moduleSettings(ship, first, command.groups[0]);
+  S.applyCommands(w, "a", command, { assess: false });
+  const retained = Commands.moduleSettings(ship, second);
+  for (const field of ["heading", "width", "mode", "active"]) {
+    assert.equal(Commands.moduleSettings(ship, first)[field], draft[field]);
+    assert.equal(retained[field], original[field]);
+    assert.equal(ship.systems.sensor[field], original[field]);
+  }
+  assert.throws(() => S.validateCommands(w, "a", order({ mode: "track", targetId: "undelivered" }), { assess: false }),
+    error => error.issues?.some(issue => issue.path.endsWith(`moduleMissions.${first.id}.targetId`)));
+  S.applyCommands(w, "a", order(null), { assess: false });
+  assert.equal(Commands.moduleSettings(ship, first).heading, original.heading);
+  assert.equal(Commands.moduleSettings(ship, first).width, original.width);
+});
 test("transferred v18 deception drops invalid receiver cues and retired spectral band lists", () => {
-  const Commands = require("../play-commands.js"), w = world({ drive: 2, sensor: 1, deceiver: 1 }, { rulesVersion: 18 });
+  const Commands = require("../play-commands.js"), w = world({ drive: 2, sensor: 1, deceiver: 1 }, { rulesVersion: 21 });
   const source = w.ships[0], module = source.inventory.find(m => m.type === "deceiver");
   const receiver = S.Topology.split(w, source, [source.inventory[0].id], "a-receiver");
   source.systems.deceiver = { ...source.systems.deceiver, mode: "track", effect: "conceal", targetId: "donor-private",

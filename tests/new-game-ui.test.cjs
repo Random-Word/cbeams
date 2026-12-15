@@ -41,19 +41,18 @@ test("new-game setup supports keyboard cancellation, inline recovery, persisted 
         unit: rect(row.querySelector("span")) };
     }));
     assert.deepEqual(rangeGeometry[0], rangeGeometry[1], "both sliders, numeric fields and unit columns align");
-    for (const selector of ["#opponentModel-combobox"]) {
-      const style = await page.locator(selector).evaluate(el => ({
-        rowOpacity: getComputedStyle(el.closest(".setup-row")).opacity,
-        cursor: getComputedStyle(el).cursor
-      }));
-      assert.deepEqual(style, { rowOpacity: "0.45", cursor: "not-allowed" }, "the entire unavailable row is dimmed");
-    }
+    const difficulty = page.getByRole("combobox", { name: "AI difficulty", exact: true });
+    const style = await difficulty.evaluate(el => ({
+      rowOpacity: getComputedStyle(el.closest(".setup-row")).opacity,
+      cursor: getComputedStyle(el).cursor
+    }));
+    assert.deepEqual(style, { rowOpacity: "0.45", cursor: "not-allowed" }, "the entire unavailable row is dimmed");
     assert.equal(await page.locator('#gameTimeLimitChoices input:checked').inputValue(), "");
     assert.equal(await page.locator("#pointsBudget").evaluate(el => el === document.activeElement), true);
     assert.equal(await page.isDisabled('#gameTimeLimitChoices input:checked'), false);
-    assert.equal(await page.getAttribute("#opponentModel-combobox", "aria-disabled"), "true");
+    assert.equal(await difficulty.getAttribute("aria-disabled"), "true");
     assert.equal(await page.isVisible("#gameTimeLimitChoices"), true);
-    assert.equal(await page.isVisible("#opponentModel-combobox"), true);
+    assert.equal(await difficulty.isVisible(), true);
     assert.equal(await page.locator("#scenarioDialog p:visible, #scenarioDialog small:visible").count(), 0);
     assert.equal(await page.locator("#scenarioDialog h3").count(), 0);
     assert.equal(await page.locator("#setupSummary").count(), 0);
@@ -208,22 +207,25 @@ test("new-game setup supports keyboard cancellation, inline recovery, persisted 
 });
 
 test("setup dropdowns synchronize programmatic native state and keep unavailable reasons keyboard-accessible", { skip: !chromium }, async () => {
-  const dir = await fs.mkdtemp(path.join(__dirname, ".new-game-select-")), server = createGameServer({ logDir: dir });
+  const dir = await fs.mkdtemp(path.join(__dirname, ".new-game-select-"));
+  const server = createGameServer({ logDir: dir, aiOpponent: { probe: async () => ({ available: true, reason: "" }) } });
   let browser;
   try {
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
     browser = await launch({ chromium });
     const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
+    await page.addInitScript(() => localStorage.setItem("cbeams-new-game",
+      JSON.stringify({ opponent: "external", opponentModel: "claude-sonnet-5.5" })));
     let creations = 0;
     page.on("request", request => { if (request.method() === "POST") creations++; });
     await page.goto(`http://127.0.0.1:${server.address().port}/system.html`);
     await page.locator('#intro [data-open-dialog="scenarioDialog"]').click();
     await page.locator("#scenarioDialog").waitFor({ state: "visible" });
     const combo = page.locator("#opponent-combobox");
-    await page.evaluate(() => { document.querySelector("#opponent").selectedIndex = 0; });
+    await page.waitForFunction(() => !document.querySelector('#opponent option[value="ai"]').disabled);
     assert.equal(await combo.textContent(), "Human (second tab)");
-    await page.evaluate(() => { document.querySelector("#opponent").value = "heuristic"; });
-    assert.equal(await combo.textContent(), "Built-in autopilot");
+    await page.evaluate(() => { document.querySelector("#opponent").value = "ai"; });
+    assert.equal(await combo.textContent(), "AI commander");
     await combo.click();
     assert.equal(await combo.getAttribute("aria-expanded"), "true");
     const immediate = await page.evaluate(() => {
@@ -240,12 +242,12 @@ test("setup dropdowns synchronize programmatic native state and keep unavailable
     assert.match(await page.textContent("#decisionCadence-combobox"), /Fixed planning/);
     await page.keyboard.press("Escape");
     await page.locator("#intro button").first().click();
-    assert.equal(await combo.textContent(), "Built-in autopilot", "cancel restores the saved native value and visible label");
+    assert.equal(await combo.textContent(), "Human (second tab)", "cancel restores the saved native value and visible label");
     await page.locator("#setupAdvanced > summary").click();
     assert.equal(await page.textContent("#decisionCadence-combobox"), "Standard");
     await page.locator("#setupAdvanced > summary").click();
     for (const [selector, reason, description] of [
-      ["#opponentModel-combobox", /Only for AI commander/, "opponentModelReason"]
+      ["#opponentDifficulty-combobox", /Only for AI commander/, "opponentDifficultyReason"]
     ]) {
       const control = page.locator(selector);
       await page.mouse.move(400, 500);
@@ -264,7 +266,7 @@ test("setup dropdowns synchronize programmatic native state and keep unavailable
       if (process.env.RULES_SETUP_SHOTS) {
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
         await page.screenshot({
-          path: path.join(process.env.RULES_SETUP_SHOTS, selector === "#gameTimeLimit" ? "setup-time-limit-tooltip.png" : "setup-model-tooltip.png")
+          path: path.join(process.env.RULES_SETUP_SHOTS, "setup-difficulty-tooltip.png")
         });
       }
       assert.match(await control.getAttribute("aria-describedby"), new RegExp(description));
@@ -276,11 +278,60 @@ test("setup dropdowns synchronize programmatic native state and keep unavailable
       assert.equal(await control.getAttribute("aria-describedby"), description, "hiding the tooltip preserves its accessible reason");
       await control.hover(); assert.match(await page.textContent("#instrument-tip"), reason);
     }
-    assert.equal(await page.locator("#opponentModel-combobox").getAttribute("aria-expanded"), "false");
+    const difficulty = page.getByRole("combobox", { name: "AI difficulty", exact: true });
+    assert.equal(await difficulty.getAttribute("aria-expanded"), "false");
+    assert.equal(await difficulty.getAttribute("aria-disabled"), "true");
+    await combo.focus();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    assert.equal(await page.inputValue("#opponent"), "ai");
+    assert.equal(await difficulty.getAttribute("aria-disabled"), "false");
+    assert.equal(await difficulty.textContent(), "Normal", "retired model preferences fall back to the default tier");
+    await difficulty.focus();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Home");
+    await page.keyboard.press("Enter");
+    assert.equal(await page.inputValue("#opponentDifficulty"), "easy");
+    assert.equal(await difficulty.textContent(), "Easy");
+    assert.match(await difficulty.getAttribute("data-tip"), /Terra 6\.1.*lower cost/);
     assert.equal(creations, 0, "synchronization and unavailable controls never create or mutate a match");
   } finally {
     if (browser) await browser.close();
     await new Promise(resolve => server.close(resolve));
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("the AI capability check migrates legacy preferences without overriding an edited opponent", { skip: !chromium, timeout: 30000 }, async () => {
+  const dir = await fs.mkdtemp(path.join(__dirname, ".new-game-opponent-"));
+  const server = createGameServer({ logDir: dir, aiOpponent: { probe: async () => ({ available: true, reason: "" }) } });
+  let browser;
+  try {
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    browser = await launch({ chromium });
+    for (const [saved, expected] of [["invite", "external"], ["heuristic", "ai"], [null, "external"]]) {
+      const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
+      let releaseCapability;
+      if (saved) await page.addInitScript(opponent => localStorage.setItem("cbeams-new-game", JSON.stringify({ opponent })), saved);
+      else {
+        const held = new Promise(resolve => { releaseCapability = resolve; });
+        await page.route("**/api/system", async route => { await held; await route.continue(); });
+      }
+      await page.goto(`http://127.0.0.1:${server.address().port}/system.html`);
+      await page.locator('#intro [data-open-dialog="scenarioDialog"]').click();
+      if (releaseCapability) {
+        await page.selectOption("#opponent", "external");
+        releaseCapability();
+      }
+      await page.waitForFunction(() => !document.querySelector('#opponent option[value="ai"]').disabled);
+      assert.equal(await page.inputValue("#opponent"), expected, saved ?? "Human selected while capability was pending");
+      assert.equal(await page.getAttribute("#newMatch", "aria-disabled"), "false");
+      await page.close();
+    }
+  } finally {
+    if (browser) await browser.close();
+    await server.shutdown();
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
@@ -316,7 +367,7 @@ test("new-game creation and restore failures stay visible inside setup", { skip:
     await page.locator('#intro [data-open-dialog="scenarioDialog"]').click();
     await page.click("#newMatch");
     await page.waitForFunction(() => window.__systemUI.state.view?.phase === "deployment");
-    assert.equal(await page.textContent("#commitPhase"), "DEPLOYMENT");
+    assert.equal(await page.textContent("#commitState"), "DEPLOYMENT");
     assert.doesNotMatch(await page.textContent("#status"), /ASSEMBLY|DEPLOYMENT/);
   } finally {
     if (browser) await browser.close();

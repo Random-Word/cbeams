@@ -3,10 +3,14 @@
     typeof module === "object" && module.exports ? require("./module-physics.js") : root.ModulePhysics,
     typeof module === "object" && module.exports ? require("./ordinary-parameters.js") : root.CbeamsOrdinaryParameters,
     typeof module === "object" && module.exports ? require("./json-snapshot.js") : null,
-    typeof module === "object" && module.exports ? require("./captain-schema.js") : root.CbeamsCaptainSchema);
+    typeof module === "object" && module.exports ? require("./captain-schema.js") : root.CbeamsCaptainSchema,
+    typeof module === "object" && module.exports ? require("./orbital-kinematics.js") : root.CbeamsOrbitalKinematics,
+    typeof module === "object" && module.exports ? require("./celestial-ephemeris.js") : root.CelestialEphemeris,
+    typeof module === "object" && module.exports ? require("./wake-rules.js") : root.CbeamsWakeRules,
+    typeof module === "object" && module.exports ? require("./squadron-schema.js") : root.CbeamsSquadronSchema);
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.CbeamsPlayCommandsCore = api;
-})(typeof globalThis === "object" ? globalThis : this, function (Catalogue, Physics, Parameters, JsonSnapshot, CaptainSchema) {
+})(typeof globalThis === "object" ? globalThis : this, function (Catalogue, Physics, Parameters, JsonSnapshot, CaptainSchema, Kinematics, Celestial, WakeRules, SquadronSchema) {
   "use strict";
   const clone = JsonSnapshot ? JsonSnapshot.cloneJSON : value => {
     if (value === null || value === undefined) return value;
@@ -25,6 +29,7 @@
   const integer = { type: "integer" }, nullable = s => ({ anyOf: [s, { type: "null" }] });
   const enumeration = values => ({ type: "string", enum: values });
   const ids = array(str), layer = { type: "integer", enum: [0, 1, 2] };
+  const routeLayer = { type: "integer", minimum: 0 };
   const point = object({ x: num, y: num, vx: num, vy: num, layer }, ["x", "y", "vx", "vy"]);
   const emergencyPower = { ...bool, description: "Rules 15+: drives may run at 1.5x rated force on this leg. Heat builds while above rated; long overdrive can burn out drives (destroyed hardware)." };
   function publicPlanningInputs(source) {
@@ -42,16 +47,6 @@
     object({ bodyId: str, range: { ...num, exclusiveMinimum: 0 },
       reference: { ...enumeration(["surface", "center"]), description: "Public ephemeris distance; surface is default." } }, ["bodyId", "range"])] };
   rangeGate.description = "Ordinary zero-thrust coast. until:{bodyId,range,reference?} uses public ephemerides; until:{contactId:'any-contact',range} waits for fresh own/relayed enemy range. Strike contactId:'gate' binds the contact gate's chosen local ID; nearest-contact waits/binds without a prior gate. Named contacts also allow maneuverDeltaV. Finite timeout stops later legs; preview whole-route clearance.";
-  const ballisticAim = object({ shipId: { ...str, minLength: 1, maxLength: 256 },
-    impactBodyId: { ...str, minLength: 1, maxLength: 100, description: "v21: name the public body for a destructive endpoint; never counts as arrival behind it." },
-    bodyId: { ...str, minLength: 1, maxLength: 256 }, point: object({ x: num, y: num }, ["x", "y"]),
-    arriveAt: num, coastSeconds: { ...num, exclusiveMinimum: 0, maximum: 3600 },
-    burnSeconds: { ...num, minimum: .05, maximum: 120 },
-    offsetKm: { ...num, minimum: 0, maximum: 100000 },
-    offsetBearingRad: num, toleranceKm: { ...num, minimum: .01, maximum: 100 },
-    minClearanceKm: { ...num, minimum: 0, maximum: 10000 },
-    maxPower: { ...num, minimum: 0, maximum: 1 } }, ["shipId"]);
-  ballisticAim.description = "Own hulls in layer 0 only. One gravity-aware rated boost, then zero-thrust coast. Choose public bodyId OR layer-0 point; arriveAt OR coastSeconds. burnSeconds default 20 s; body offsetKm default 1000 km above surface, perpendicular to approach unless offsetBearingRad. Bounded 3600 s search; reports arrival miss, closest approach and public-surface clearance. No orders issued.";
   const formationObjective = { oneOf: [
     object({ point, offset: slot }, ["point"]),
     object({ bodyId: str, offset: slot }, ["bodyId"]),
@@ -69,20 +64,21 @@
   const impactBodyId = { ...str, minLength: 1, maxLength: 100,
     description: "v21 commander only: allow physical impact with this public body on this leg only. Hull loss, no surface-triggered blast." };
   const flightFields = {
-    coast: { impactBodyId }, burn: { heading: num, power: num, duration: num, impactBodyId }, escape: { heading: num },
+    coast: { impactBodyId }, burn: { heading: num, power: num, duration: num, impactBodyId },
+    escape: { heading: { ...num, description: "Radians. Omit on a standalone layer-0 escape to choose a body-clear outward heading at the planning boundary." } },
     evasive: { duration: num },
     strike: { impactBodyId, contactId: { ...str, description: "Local contact; gate binds the preceding contact coast gate; nearest-contact binds once to the nearest fresh receiver-delivered enemy range. Missing evidence means zero-thrust wait." }, cargoId: str, horizon: num,
-      terminalThrust: { const: "if-needed", description: "v21 only. Coast on a timely, close predicted pass; correct only on a current receiver-delivered ranged estimate. Omit for ordinary powered homing." },
+      terminalThrust: { const: "if-needed", description: "Coast on a timely, close predicted pass; correct only on a current receiver-delivered ranged estimate. Omit for ordinary powered homing." },
       fuseRadius: { ...num, minimum: 1, maximum: 12, description: "Armed trigger radius km; omit for delivered-estimate closest approach. Effect radius stays 12 km." },
       fuseMaxSigma: { ...num, minimum: 1, maximum: 2000, description: "Optional km: withhold the predictive detonation while own propagated target sigma exceeds this; the warhead keeps homing. Not with fuseRadius. Omit for the ordinary fuse." },
       fuseMaxAge: { ...num, minimum: 1, maximum: 180, description: "Optional seconds: withhold predictive detonation when the original delivered measurement is older than this. State propagation/relays do not refresh age. Not with fuseRadius; does not disarm physical proximity/contact. Default off." },
       arm: { ...enumeration(["terminal", "immediate"]), description: "strike-armed-v1 only: terminal (default) latches at fresh own delivered target range; immediate arms 0.5s after this strike starts. Otherwise inert, including contact." },
       armRange: { ...num, minimum: 12, maximum: 2000, description: "Terminal arming range km, centre-to-centre; default 100. Evidence age ≤180s, ranged, delivered to this hull; never bearings or truth." } },
     orbit: { bodyId: str,
-      altitude: { ...num, description: 'Altitude in km (10–100000); supply it for hold:"station" or omit hold for a continuing circular orbit.' },
+      altitude: { ...num, description: "Altitude in km (10–100000)." },
       direction: { type: "integer", enum: [-1, 1] },
-      arrivalAngle: { ...num, description: 'Finite body-relative map radians (-1000 to 1000), counter-clockwise from +x: atan2(hullY-bodyY, hullX-bodyX). Supply it for hold:"station" or omit hold for a continuing circular orbit.' },
-      hold: { ...enumeration(["station"]), description: "Requires altitude and arrivalAngle. Track a fixed body-relative map-frame point at hover velocity; omit for circular orbit. direction chooses approach arc; omitted uses shortest arc." } },
+      arrivalAngle: { ...num, description: 'Body-relative map radians (-1000 to 1000), counter-clockwise from +x.' },
+      hold: { ...enumeration(["station"]), description: "Hover at altitude and arrivalAngle; omit both on a standalone station hold to match the current body-relative altitude and angle. Omit hold for circular orbit." } },
     rendezvous: { bodyId: str, shipId: str, altitude: num, direction: { type: "integer", enum: [-1, 1] }, arrivalAngle: num },
     capture: { bodyId: { ...str, description: "Public starting-site bodyId or independently qualified body. Static public knowledge satisfies survey qualification, not geometry or current occupancy." },
       cargoId: { ...str, description: "Receiver-local delivered mobile cargo ID; never a public starting-site ID." }, moduleId: str },
@@ -91,22 +87,28 @@
         description: "least-time finishes at weapon-range entry regardless of carried hardware; combat-flyby seeks laser cadence opportunities; rendezvous matches velocity. Use mode:strike for explicit warhead terminal homing." },
       horizon: num, opportunities: integer, approachBearing: num, relativeSpeed: num, range: num,
       positionTolerance: num, velocityTolerance: num },
-    waypoint: { point: { ...point, properties: { ...point.properties }, description: "Barycentric local position/velocity at actual leg activation. Target = position + velocity × elapsed leg seconds; not a body-relative orbit. Use orbit/capture bodyId for body-relative work." },
-      layer, positionTolerance: num, velocityTolerance: num },
+    waypoint: { point: { ...point, properties: { ...point.properties, layer: routeLayer }, description: "Barycentric local position/velocity at actual leg activation. Target = position + velocity × elapsed leg seconds; not a body-relative orbit. Use orbit/capture bodyId for body-relative work." },
+      layer: routeLayer, positionTolerance: num, velocityTolerance: num },
     station: { shipId: str, bodyId: str, contactId: str,
       offset: object({ x: num, y: num }, ["x", "y"]),
       maxAgeSeconds: { ...num, minimum: 0, maximum: 180 }, positionTolerance: num, velocityTolerance: num },
     formation: formationFields,
-    translate: { nodeId: str, toLayer: layer }, "crash-translate": { toLayer: layer },
+    "breach-intercept": { contactId: str, bodyId: str, point: object({ x: num, y: num, vx: num, vy: num, layer }, ["x", "y"]),
+      toLayer: { ...layer, description: "Adjacent destination layer; defaults to 0." }, leadSeconds: { ...num, minimum: 0, maximum: 180 },
+      terminalThrust: { const: "if-needed" }, fuseRadius: { ...num, minimum: 1, maximum: 12 },
+      fuseMaxSigma: { ...num, minimum: 1, maximum: 2000 }, fuseMaxAge: { ...num, minimum: 1, maximum: 180 },
+      arm: enumeration(["terminal", "immediate"]), armRange: { ...num, minimum: 12, maximum: 2000 },
+      closestApproachFuse: bool },
+    translate: { nodeId: str, toLayer: routeLayer }, "crash-translate": { toLayer: layer },
   };
   for (const mode of Object.keys(flightFields)) if (!["coast", "crash-translate"].includes(mode)) flightFields[mode].emergencyPower = emergencyPower;
   const requiredFields = {
-    coast: [], burn: ["heading", "power", "duration"], escape: ["heading"], evasive: [], orbit: ["bodyId"],
+    coast: [], burn: ["heading", "power", "duration"], escape: [], evasive: [], orbit: ["bodyId"],
     rendezvous: [], capture: [], intercept: [], strike: [], waypoint: ["point"],
-    translate: ["nodeId"], "crash-translate": ["toLayer"],
-    formation: ["id", "objective", "timeout"], station: ["offset"],
+    translate: ["nodeId"], "crash-translate": ["toLayer"], "breach-intercept": [],
+    formation: ["id", "objective", "timeout"], station: [],
   };
-  function flightVariant(mode, leg = false) {
+  function flightVariant(mode, leg = false, brakingStation = false) {
     const fallback = { type: "integer", minimum: 0, maximum: 15,
       description: "Optional zero-based later leg index to execute if this leg fails/times out. Explicit fallback only; preview its gravity/clearance. Without it later legs stop and the hull coasts." };
     if (mode === "coast" && leg) return { oneOf: [
@@ -114,33 +116,92 @@
       object({ mode: { const: mode }, duration: num, onFailure: fallback, impactBodyId }, ["mode"]),
     ] };
     const timed = ["coast", "burn", "escape", "evasive"].includes(mode);
+    const shorthand = leg ? {} : mode === "strike" ? {
+      coastSeconds: { ...num, minimum: .05, description: "Timed zero-thrust coast before terminal homing starts. No strike arming or fuse during staging." },
+    } : brakingStation ? {
+      brakeFirst: { const: true, description: "With a public bodyId, first cancel current body-relative velocity with a rated burn, then station. Preview clearance; the burn estimate ignores gravity." },
+    } : {};
     const schema = object({ mode: { const: mode, ...(mode === "strike" ? {
       description: "Terminal homing; live drive/warhead. Contact-free cold route: ballistic_aim for one boost, coast until:{contactId:'any-contact',range}, then strike contactId:'gate'. Or coast to public bodyId/range, then nearest-contact. Unknown/stale range waits cold. Validate full clearance; orbit/approach are powered guidance, not coast. Systems are separate; cold is not invisible.",
+    } : mode === "breach-intercept" ? {
+      description: "Approach the mapped projection of a destination-layer contact, point or public body. Coast through a loud 10-second breach, lose half the live drives (rounded up), then strike or intercept using destination-layer evidence.",
     } : mode === "station" ? {
       description: "Ordinary engine only. Approach and continuously hold a map-frame offset (km) from exactly one shipId, public bodyId or delivered ranged contactId. Friendly navigation/contact evidence is receiver-local, age-limited and extrapolated; unavailable evidence means no thrust. Unlike rendezvous this never docks. Use orbit hold:station for a surface-relative shell approach.",
-    } : {}) }, ...flightFields[mode], ...(leg ? { [timed ? "duration" : "timeout"]: num, onFailure: fallback } : {}) },
-      ["mode", ...requiredFields[mode], ...(leg && !timed ? ["timeout"] : [])]);
-    if (mode === "orbit") schema.dependencies = { hold: ["altitude", "arrivalAngle"] };
+    } : {}) }, ...flightFields[mode], ...shorthand, ...(leg ? { [timed ? "duration" : "timeout"]: num, onFailure: fallback } : {}) },
+      [...new Set(["mode", ...requiredFields[mode], ...(leg && !timed ? ["timeout"] : []),
+        ...(leg && mode === "escape" ? ["heading"] : []),
+        ...(mode === "station" ? brakingStation ? ["bodyId", "brakeFirst"] : ["offset"] : [])])]);
+    if (mode === "orbit" && leg) schema.dependencies = { hold: ["altitude", "arrivalAngle"] };
+    if (mode === "breach-intercept") {
+      const { contactId, point, bodyId, ...common } = schema.properties;
+      return { oneOf: Object.entries({ contactId, point, bodyId }).map(([field, value]) =>
+        object({ ...common, [field]: value }, [...schema.required, field])) };
+    }
     return schema;
   }
-  const leg = { oneOf: Object.keys(flightFields).filter(mode => mode !== "formation").map(mode => flightVariant(mode, true)) };
-  const flight = { description: "Use duration for timed burns; goal timeouts belong to sequence legs. Order editors accept a standalone goal timeout as shorthand for a one-leg sequence.", oneOf: [...Object.keys(flightFields).map(mode => flightVariant(mode)),
-    object({ mode: { const: "sequence" }, legs: array(leg, { minItems: 1, maxItems: 16 }) }, ["mode", "legs"])] };
+  const leg = { oneOf: Object.keys(flightFields).map(mode => flightVariant(mode, true)) };
+  const captainFlightLock = { const: "until-pass", description: "Commander only. Hold captain flight changes through this burn, strike or full sequence; systems remain delegated. Ends on completion, failure or replacement." };
+  const delegatedFlight = { description: "Use duration for timed burns; goal timeouts belong to sequence legs. Order editors accept a standalone goal timeout as shorthand for a one-leg sequence.", oneOf: [...Object.keys(flightFields).flatMap(mode => {
+    const schema = flightVariant(mode);
+    return schema.oneOf ?? [schema];
+  }), flightVariant("station", false, true),
+    { ...object({ mode: { const: "sequence" }, legs: array(leg, { minItems: 1, maxItems: 16 }) }, ["mode", "legs"]),
+      description: "To depart after live pickup, put the same active capture first (same target and compatible module), then escape. This keeps the capture clock; timeout is measured from the original start." }] };
+  const flight = { ...delegatedFlight, oneOf: delegatedFlight.oneOf.map(schema =>
+    ["burn", "strike", "sequence"].includes(schema.properties.mode.const) ?
+      { ...schema, properties: { ...schema.properties, captainFlightLock } } : schema) };
   const schedule = object({ period: num, duty: num, phase: num }, ["period", "duty", "phase"]);
-  const common = { heading: num, width: num, targetId: nullable(str), schedule: nullable(schedule) };
+  const arcWidth = { ...num, minimum: .05, maximum: Physics.MAX_ARC_INPUT };
+  const aimId = { ...str, minLength: 1, maxLength: 256 };
+  const aimTarget = { contactId: aimId, bodyId: aimId, point: object({ x: num, y: num }, ["x", "y"]) };
+  const aimClock = { arriveAt: num, coastSeconds: { ...num, exclusiveMinimum: 0, maximum: 3600 } };
+  const aimBurn = {
+    burnSeconds: { ...num, minimum: .05, maximum: 120 },
+    loftSide: enumeration(["auto", "left", "right", "direct"]),
+  };
+  const aimPower = { ...num, minimum: 0, maximum: 1 };
+  const { arm, armRange, fuseRadius, fuseMaxSigma, fuseMaxAge, terminalThrust } = flightFields.strike;
+  const aimTerminal = {
+    terminalStrike: { oneOf: [bool, object({ arm, armRange, fuseRadius, fuseMaxSigma, fuseMaxAge, terminalThrust,
+      closestApproachFuse: { ...bool, description: "Default true (predictive fuse unless fuseRadius is supplied). False uses proximity; radius defaults to 12 km." } })],
+    description: "Optional conditional terminal leg for a powered warhead hull. It needs its own delivered range to steer or arm by range." },
+    terminalLeadSeconds: { ...num, minimum: .5, maximum: 120 },
+  };
+  const ballisticAim = object({ shipId: aimId, ...aimTarget, ...aimClock, ...aimBurn, ...aimTerminal, impactBodyId,
+    offsetKm: { ...num, minimum: 0, maximum: 100000 },
+    offsetBearingRad: num, toleranceKm: { ...num, minimum: .01, maximum: 100 },
+    minClearanceKm: { ...num, minimum: 0, maximum: 10000 }, maxPower: aimPower }, ["shipId"]);
+  ballisticAim.description = "Plot a rated boost and coast to a delivered ranged contact, public body offset, or point. Own hulls in layer 0 only. Choose arriveAt or coastSeconds. Reports miss, clearance, conditional terminal evidence and a suggested feasible arrival when found. Evidence quality does not gate the solve. Optional terminalStrike needs a live warhead. No orders issued.";
+  const coordinateSalvo = object({ target: { oneOf: Object.entries(aimTarget).map(([field, schema]) =>
+    object({ [field]: schema }, [field])) }, ...aimClock, ...aimBurn, window: object({ earliestAt: num, latestAt: num }),
+  entries: array(object({ shipId: aimId, role: enumeration(["vanguard", "striker", "jammer", "sensor", "breach"]),
+    arrivalOffsetSeconds: { ...num, minimum: -3600, maximum: 3600 },
+    offsetSeconds: { ...num, minimum: -3600, maximum: 3600, description: "Arrival offset from the salvo epoch; alias for arrivalOffsetSeconds." },
+    toLayer: { const: 0 }, leadSeconds: { ...num, minimum: 0, maximum: 180 }, ...aimBurn, maxPower: aimPower, ...aimTerminal,
+    shieldHeading: enumeration(["target", "auto"]), jamTarget: bool,
+    sensorMode: enumeration(["passive", "active"]), sensorWidthRad: arcWidth }, ["shipId"]), { minItems: 1, maxItems: 16 }) },
+  ["target", "entries"]);
+  coordinateSalvo.description = "Coordinate up to 16 own hulls with arrival offsets and shield, jammer or sensor tasking. Omit arriveAt and coastSeconds to search for the first feasible salvo, optionally within window:{earliestAt?,latestAt?}. Each solved entry reports conditional terminal evidence, separately from route feasibility. A failed explicit plot reports limiting hulls and a suggested arrival when found. role:breach schedules a layer-1 hull's spool to layer 0 before its pass (optional leadSeconds). Support retains flight unless given ballistic settings. No orders issued.";
+  const common = { heading: num, width: arcWidth, targetId: nullable(str), schedule: nullable(schedule) };
   // Rules v18 module bands (spectral-law.js BANDS); quantum-endpoint is sensed but not deception-taskable.
   const moduleBands = ["drive", "sensor", "laser", "shield", "deceiver", "capture", "warhead", "quantum-endpoint"];
   const taskBand = nullable(array(enumeration(moduleBands.slice(0, 7)), { maxItems: 7, uniqueItems: true }));
+  const pinExpiresAt = { ...nullable({ ...num, minimum: 0 }),
+    description: "Absolute simulated seconds. At expiry a pin falls back to auto without changing activity, fire enablement or flight. null clears expiry. Replacing or clearing a target clears its old expiry unless supplied again." };
   const settings = {
     navigation: object({ mode: enumeration(["coast", "guided", "burn", "evasive"]), heading: num, power: num, duration: num, targetId: nullable(str) }),
     sensor: object({ ...common, mode: enumeration(["auto", "fixed", "track", "off"]), active: bool,
-      policy: enumeration(["coverage", "precision", "pursuit"]), focusWidth: num }),
+      policy: enumeration(["coverage", "precision", "pursuit"]), focusWidth: arcWidth, pinExpiresAt }),
     shield: object({ ...common, mode: enumeration(["fixed", "track"]), enabled: bool,
       strategy: enumeration(["steady", "cycle", "sync-open", "sync-closed"]), syncSystem: enumeration(["laser", "sensor", "deceiver"]),
       syncGroupId: { ...nullable(str), description: "Required for sensor/deceiver task windows (implicit sensor-all/deceiver-all); not laser." } }),
-    deceiver: object({ ...common, mode: enumeration(["fixed", "track"]),
-      effect: enumeration(["none", "conceal", "displace", "jam"]), signalTargetId: str }),
+    deceiver: object({ ...common, mode: enumeration(["fixed", "track", "jam"]), enabled: bool,
+      effect: enumeration(["none", "conceal", "displace", "jam", "project"]), signalTargetId: { ...str,
+        description: "Self or a same-layer allied hull for conceal/displace. Jam and project emit from self (or this hull's own ID)." },
+      bearingOffset: { ...num, minimum: -.5, maximum: .5,
+        description: "Signed radians. Displace: optional cap, default positive at full capability. Project: magnitude at least .01, default +.15." } }),
     laser: object({ ...common, mode: enumeration(["auto", "fixed", "track"]),
+      pinExpiresAt,
       enabled: { ...bool, description: "Weapons free (true, default) or hold laser fire (false, suppresses firing emissions). Ship systems patches apply to all lasers; moduleMissions can task one laser. Retains target priority and flight." },
       priority: enumeration(["time-to-impact", "nearest", "threat-utility"]), shieldPriority: enumeration(["ignore", "prefer", "avoid"]),
       firePolicy: { ...enumeration(["standard", "eliminate"]),
@@ -156,20 +217,22 @@
       ["id", "name", "moduleIds", "mode", "heading", "width", ...(type === "sensor" ? ["active", "policy", "focusWidth"] : ["effect", "signalTargetId"])]);
     settings[type].properties.groups = array(task, { description: `Replaces ${type} assignments: include every installed ${type} module ID exactly once, including ablated hardware. Hull fields do not assign omitted modules. Omit groups to retask all current groups without changing membership.` });
   }
+  settings.sensor.properties.excludeFromFusion = { ...bool,
+    description: "Exclude this hull's passive bearings from shared cross-fixes. Local reception and active ranging continue. Defaults false." };
   // Assembly omits deception band tasking (planning-time, rules v18); the server still validates it.
   const deploymentSystems = object({ ...settings });
   const bandFields = {
-    concealBands: { ...taskBand, description: "Manual conceal only; null = ['deceiver']; combined cap with projectBands: 7 in v21, 3 in v18–20." },
-    projectBands: { ...taskBand, description: "Manual conceal only: add these bands to the hull spectrum." },
+    concealBands: { ...taskBand, description: "Manual conceal only; null = ['deceiver']; combined cap with projectBands: 7." },
+    projectBands: { ...taskBand, description: "Project: 1–7 phantom bands, default drive and laser. Manual conceal: add bands to the hull spectrum." },
     allocation: { ...enumeration(["manual", "cloak-vessel", "hide-identity"]),
-      description: "v21 conceal only, default manual. Automatic presets are self-only; clear both manual lists with null in the same patch." } };
+      description: "Conceal only, default manual. Automatic presets protect self or a same-layer ally; clear both manual lists with null in the same patch." } };
   const deceiverTask = settings.deceiver.properties.groups.items;
   settings.deceiver = object({ ...settings.deceiver.properties, ...bandFields,
     groups: { ...settings.deceiver.properties.groups,
       description: `${settings.deceiver.properties.groups.description} An empty list with effect:none clears the explicit groups.`,
       items: { ...deceiverTask, properties: { ...deceiverTask.properties, ...bandFields } } } });
   settings.deceiver.properties.mode = { ...settings.deceiver.properties.mode,
-    description: "fixed uses map heading; track follows delivered targetId or public/friendly navigation. width radians: narrow concentrates concealment toward the cue but leaves off-axis receivers uncovered; gain caps at pi/4. conceal protects signalTargetId (normally self), not the pointing target." };
+    description: "Fixed uses heading; track follows a delivered/public/friendly targetId. Conceal and displace affect signalTargetId, not the pointing target. Narrow beams strengthen displacement and passive phantom projection." };
   settings.laser = object({ ...settings.laser.properties, mode: { ...settings.laser.properties.mode,
     description: "auto selects eligible delivered enemy contacts; priority time-to-impact favors incoming threats, without a size filter. track uses targetId/targetIds. Range, evidence, cadence and clear sight still apply." } });
   settings.sensor = object({ ...settings.sensor.properties, targetId: { ...common.targetId,
@@ -177,35 +240,49 @@
   // stagger is a command-time instruction, never a stored hull setting: it expands into per-module cycle phases.
   const shieldPatch = object({ ...settings.shield.properties, stagger: { type: "boolean", const: true,
     description: "With strategy cycle and a schedule {period,duty,phase}: phase the hull's enabled live shield modules (ID order) at phase+i*period/N so their on-windows stagger instead of opening together. Expands into per-module schedule overrides; needs two or more enabled live shields. Reissue after shield losses to restagger the remaining modules." } });
-  const systems = object({ sensor: settings.sensor, shield: shieldPatch, deceiver: settings.deceiver, laser: settings.laser,
-    surfaceAvoidance: { ...bool, description: "v21 only; collision avoidance for this hull. Defaults on. Off allows fatal impacts, not weapon discharge through surfaces." } });
+  const taskingPatch = type => object({ ...settings[type].properties,
+    groups: nullable({ ...settings[type].properties.groups,
+      description: `${settings[type].properties.groups.description} Use null to clear assignments and inherit the hull settings.` }) });
+  const systems = object({ sensor: taskingPatch("sensor"), shield: shieldPatch, deceiver: taskingPatch("deceiver"), laser: settings.laser,
+    surfaceAvoidance: { ...bool, description: "Collision avoidance for this hull. Defaults on. Off allows fatal impacts, not weapon discharge through surfaces." } });
   const moduleTask = mode => {
     const schema = flightVariant(mode);
     for (const field of ["moduleId", "emergencyPower"]) delete schema.properties[field];
     return schema;
   };
   const moduleMissionSettings = { laser: settings.laser, shield: settings.shield, capture: moduleTask("capture"),
-    deceiver: object(Object.fromEntries(Object.entries(settings.deceiver.properties).filter(([field]) => field !== "groups"))) };
+    ...Object.fromEntries(["sensor", "deceiver"].map(type => [type,
+      object(Object.fromEntries(Object.entries(settings[type].properties).filter(([field]) =>
+        field !== "groups" && field !== "excludeFromFusion")))])) };
   const moduleMissionKinds = Object.keys(moduleMissionSettings);
   const moduleResetKinds = ["laser", "shield"];
   const moduleMission = nullable({ anyOf: Object.values(moduleMissionSettings) });
   const moduleMissions = { type: "object", additionalProperties: moduleMission,
-    description: "Per-module overrides keyed by owned hardware ID. null cancels a capture task, or clears a laser/shield override back to the hull default." };
+    description: "Per-module overrides keyed by owned hardware ID. null cancels a capture task or returns a sensor, shield, laser or deceiver to the hull default. Deceiver jam, project and none default to signalTargetId:'self' when set by a module override." };
   const resetModuleMissions = { ...array(enumeration(moduleResetKinds), { maxItems: 2 }),
     description: "Clear every per-module laser and/or shield override on the hull back to the hull default (after this group's systems patch); moduleMissions in the same group then apply on top." };
-  const damageResponse = nullable(object({ hpLoss: num, heading: num }, ["hpLoss", "heading"]));
   const watchEvents = ["orders", "damage", "cargo", "flight-failed", "flight-complete", "contacts", "messages",
     "capability-lost", "navigation-danger", "threat-proximity", "shield-low", "shield-draining", "coverage-loss", "sustained-cover", "incoming-beams", "depletion-under-fire"];
-  const responseEvents = [...watchEvents, "contact-band", "drive-heat", "fire-lane-blocked", "protected-threat", "bearing-threat", "payload-threat", "threat-bearing", "terminal-protection", "fire-quality", "isolated-shot", "friendly-distress"];
+  const responseEvents = [...watchEvents, "contact-band", "drive-heat", "fire-lane-blocked", "protected-threat", "bearing-threat", "payload-threat", "threat-bearing", "terminal-protection", "fire-quality", "isolated-shot", "friendly-distress", "cargo-acquired"];
   const escalationEvents = responseEvents.filter(event => !["incoming-beams", "contact-band", "drive-heat"].includes(event));
   const contactBand = object({ band: enumeration(moduleBands), minConfidence: { ...num, exclusiveMinimum: 0, maximum: 1 },
     maxAgeSeconds: { ...num, minimum: 0, maximum: 600 }, rangeKm: { ...num, exclusiveMinimum: 0 }, closing: bool },
   ["band", "minConfidence", "maxAgeSeconds"]);
-  contactBand.description = "Rules v18: delivered non-friendly contact with band confidence ≥ minConfidence and age ≤ maxAgeSeconds; rangeKm/closing need a ranged estimate.";
+  contactBand.description = "Delivered non-friendly contact with band confidence ≥ minConfidence and age ≤ maxAgeSeconds; rangeKm/closing need a ranged estimate.";
+  const watchReserveAlternatives = fields => [
+    object({ ...fields, reserveSignals: { ...fields.reserveSignals, minItems: 1 } }),
+    object({ ...fields, reserveDecisions: { const: 0 } }, ["reserveDecisions"]),
+  ];
   const watch = object({
     verbs: array(enumeration(["orbit", "intercept", "rendezvous", "evade", "tail", "point"])),
     points: array(object({ id: str, name: str, ...point.properties }, ["id", "name", "x", "y", "vx", "vy", "layer"]), { maxItems: 16 }),
-    decisionSeconds: num, escalations: array(object({ when: enumeration(escalationEvents), minHpLoss: num, description: str }, ["when", "description"]), { maxItems: 16 }),
+    decisionSeconds: { ...num, minimum: 15, maximum: 600 },
+    reserveDecisions: { type: "integer", minimum: 0, maximum: 10, default: CaptainSchema.DEFAULT_MD1_RESERVE,
+      description: "Per own turn, protect this many MD-1 calls from routine use." },
+    reserveSignals: array(enumeration(CaptainSchema.MD1_RESERVE_SIGNALS), { minItems: 0, maxItems: 16, uniqueItems: true,
+      default: CaptainSchema.DEFAULT_MD1_RESERVE_SIGNALS,
+      description: "Receiver-local reserve triggers. An empty list requires reserveDecisions: 0." }),
+    escalations: array(object({ when: enumeration(escalationEvents), minHpLoss: num, description: str }, ["when", "description"]), { maxItems: 16 }),
   });
   const range = (minimum, maximum) => ({ type: "number", minimum, maximum });
   const count = (minimum, maximum) => ({ type: "integer", minimum, maximum });
@@ -236,9 +313,9 @@
     surfaceAvoidance: { ...bool, description: "Explicit v21 grant to disable collision avoidance on this captain's own hull. Re-enabling requires no grant." },
     evasion: evasionBudget },
   ["flightModes", "systems"]);
-  const childOrders = object({ flight, systems, moduleMissions, resetModuleMissions });
+  const childOrders = object({ flight: delegatedFlight, systems, moduleMissions, resetModuleMissions });
   const separation = object({ moduleIds: ids, childId: str, name: str, orders: childOrders }, ["moduleIds", "childId"]);
-  const scopedOrders = object({ flight, systems, moduleMissions, resetModuleMissions,
+  const scopedOrders = object({ flight: delegatedFlight, systems, moduleMissions, resetModuleMissions,
     messages: array(object({ to: str, text: str }, ["to", "text"]), { maxItems: 4 }),
     separations: array(separation, { maxItems: 4 }) });
   const flightWrite = mode => ["flight", mode], systemWrite = kind => ["system", kind], moduleWrite = kind => ["module", kind];
@@ -274,7 +351,9 @@
       laneClearance: { event: "fire-lane-blocked", needs: [["delegatedFlight", "burn"]] },
       launch: { event: "protected-threat", needs: [["delegatedFlight", "strike"]] },
       ranging: { event: "bearing-threat", needs: [systemWrite("sensor")] },
-      steadyShield: { event: "threat-bearing", needs: [systemWrite("shield")] },
+      steadyShield: { event: "threat-bearing", needs: [systemWrite("shield")],
+        operands: { facingOnly: [moduleWrite("shield")] } },
+      pickupEscape: { event: "cargo-acquired", needs: [["delegatedFlight", "escape"]] },
       protectedTerminal: { event: "terminal-protection", needs: [["delegatedFlight", "burn"], ["moduleMissions"]],
         operationalSystems: kind => [systemWrite(kind), moduleWrite(kind)] },
       payloadDefense: { event: "payload-threat", operationalOperands: ["laser", "shield"], operands: { laser: [systemWrite("laser")],
@@ -316,10 +395,12 @@
   const actionVariant = a => templates.find(row => row.verb === a.verb && (!row.select || row.select(a)));
   const actionTemplate = { anyOf: templates.map(row => row.schema) };
   const captainOption = object({ id: { ...str, minLength: 1, maxLength: 64 },
+    axis: { ...str, pattern: CaptainSchema.watchAxisPattern,
+      description: "Optional MD-1 question key, e.g. doctrine, target, sensor, shield, ew, flight or posture. Up to six; use separate axes for compatible writes. The engine owns escalation." },
     label: { ...str, minLength: 1, maxLength: 100 }, chooseWhen: { ...str, minLength: 1, maxLength: 1000 },
     change: scopedOrders, action: actionTemplate, doctrine: { ...str,
       description: "Switch to this already-installed named JS doctrine; exclusive with action/change. Minimum dwell applies." } }, ["id", "label", "chooseWhen"]);
-  const shieldBasis = { ...enumeration(["aggregate", "weakest", "lowest", "facing"]), description: "aggregate (default) = summed bank; weakest = shield facing the latest received bearing, else the weakest module; lowest = most depleted live bank; facing = combined charge of enabled banks covering the latest received bearing (0 if none covers it). Charge only: whether a cycling bank is raised now is when:'coverage-loss'." };
+  const shieldBasis = { ...enumeration(["aggregate", "weakest", "lowest", "facing", "any-facing"]), description: "aggregate = summed bank; weakest = weakest facing bank, else weakest live bank; lowest = weakest live bank; facing = combined facing banks; any-facing = weakest enabled facing bank (zero if uncovered, aggregate without received bearing)." };
   const wakeCondition = { oneOf: [
     { ...object({ type: { const: "hp-loss" }, amount: { ...num, exclusiveMinimum: 0 },
       fraction: { ...num, exclusiveMinimum: 0, maximum: 1 } }, ["type"]),
@@ -339,7 +420,8 @@
     ["contact-within", "incoming-beams", "contact-band"].includes(schema.properties.type.const)) };
   watch.properties.options = array(captainOption, { maxItems: 16 });
   watch.properties.wakeWhen = array(captainWake, { maxItems: 16 });
-  const captainPreset = enumeration(["excavate-under-fire", "escort", "strike", "picket", "hold-and-defend", "withdraw", "sustained-cover", "evade-and-shield", "evade-on-fire", "evade-and-return", "depletion-under-fire", "shield-on-fire", "hold-site", "hold-station", "clear-fire-lane", "launch-on-threat", "range-the-shooter", "payload-defense", "protected-terminal", "steady-shield", "heat-guard", "fire-quality", "cold-hunter", "mutual-aid"]);
+  watch.anyOf = watchReserveAlternatives(watch.properties);
+  const captainPreset = enumeration(CaptainSchema.presets);
   const captainPresetSelection = { oneOf: [captainPreset, array(captainPreset, { minItems: 1, maxItems: 4, uniqueItems: true })],
     description: "Single preset or 1–4 disjoint deterministic presets. Array params are keyed by preset name. Conflicting writers reject; explicit responses replace matching IDs. mutual-aid: powered hull offers receiver-local distress rescue; the stranded hull awards one earliest feasible bidder. Ordinary rendezvous +10s dock retains modules/cargo and prior flight/clocks or safe recovery at combined mass. Params maxDetourKm:2000,maxAwaySeconds:180,minClearanceKm:2,maxPower:1,emergencyPower:false,abandonCapture:false; opt in to capture departure explicitly." };
   const returnSpec = { ...object({ quietSeconds: { ...num, minimum: 5, maximum: 600 }, shieldAtLeast: { ...num, exclusiveMinimum: 0, maximum: 1 },
@@ -358,7 +440,7 @@
     maxAgeSeconds: num, cooldown: num, maxCount: num };
   const qualityFields = { ...fireFields, probabilityFloor: num, belowSeconds: num, maxGapSeconds: num,
     actions: array(enumeration(["range", "face", "lateral", "next-target", "hold-fire", "ally-fix"]), { minItems: 1, maxItems: 6, uniqueItems: true }),
-    width: num, allowCueOverride: bool, allowScheduleOverride: bool, duration: num,
+    width: num, duration: num,
     lateral: object({ side: { type: "integer", enum: [-1, 1] }, power: num, seconds: num, maxDisplacementKm: num },
       ["side", "power", "seconds", "maxDisplacementKm"]),
     allyIds: array(str, { minItems: 1, maxItems: 64, uniqueItems: true }) };
@@ -371,7 +453,7 @@
   const captainParameters = object({ bodyId: str, friendlyId: str, contactId: str, point, rangeKm: num,
     trigger: enumeration(["incoming-beams", "damage", "shield-low", "contact-band"]), contactBand,
     budget: { ...evasionBudget, required: Object.keys(evasionBudget.properties) },
-    whileExtracting: enumeration(["hold", "depart"]), preserveWorkerId: { ...str, minLength: 1, maxLength: 100 },
+    whileExtracting: enumeration(["hold", "depart", "only", "never", "any"]), preserveWorkerId: { ...str, minLength: 1, maxLength: 100 },
     escapeBelow: { ...num, exclusiveMinimum: 0, maximum: 1 },
     depletion: depletionPolicy,
     withdrawal: { ...object({ shieldBelow: { ...num, exclusiveMinimum: 0, maximum: 1 },
@@ -380,12 +462,14 @@
         brake: str, to: str, altitude: num, seconds: { ...num, minimum: 1, maximum: 30 } }), { minItems: 1, maxItems: 4 }),
       return: { ...returnSpec, required: ["quietSeconds", "maxAwaySeconds"] } },
       ["shieldBelow", "shieldBasis", "alternatives", "return"]),
-      description: "hold-site opt-in withdrawal before shield exhaustion. Return requires explicit quietSeconds/maxAwaySeconds. First response; re-arms after reserve recovers. Only flight changes; unnamed module tasks remain. Excavation kept; unfinished coupling restarts. Capture hulls require allowFlightChange:true. No survival guarantee." },
-    horizon: num, evadeSeconds: num, hpLossFraction: num, shieldFraction: num, shieldBasis: enumeration(["aggregate", "weakest", "lowest", "facing"]), threatRangeKm: num,
-    reserveSeconds: num, clearSeconds: num, resume: bool, heatAbove: { ...num, minimum: .1, maximum: 10 }, fallback: enumeration(["none", "coast"]), return: { oneOf: [{ const: false }, returnSpec] }, power: num, duration: num, cooldown: num, allowFlightChange: bool,
+      description: "hold-site withdrawal before shield exhaustion (return requires quietSeconds/maxAwaySeconds; capture hulls need allowFlightChange:true)." },
+    horizon: num, heading: num, evadeSeconds: num, minHpLoss: num, hpLossFraction: num, shieldFraction: num,
+    shieldBasis: enumeration(["aggregate", "weakest", "lowest", "facing", "any-facing"]), threatRangeKm: num,
+    reserveSeconds: num, clearSeconds: num, resume: bool, heatAbove: { ...num, minimum: .1, maximum: 10 }, fallback: enumeration(["none", "coast"]), return: { oneOf: [bool, returnSpec] }, power: num, duration: num, cooldown: num, allowFlightChange: bool,
+    direction: enumeration(["lateral", "away"]),
     maxSeconds: num, protectedIds: array(str, { maxItems: 16 }), maxAgeSeconds: num, fuseRadius: num, fuseMaxSigma: { ...num, minimum: 1, maximum: 2000 }, fuseMaxAge: { ...num, minimum: 1, maximum: 180 },
     arm: enumeration(["terminal", "immediate"]), armRange: { ...num, minimum: 12, maximum: 2000 },
-    duty: num, width: num, active: bool, allowScheduleOverride: bool, allowCueOverride: bool,
+    duty: num, width: num, active: bool,
     groupIds: array(str, { minItems: 1, maxItems: 64, uniqueItems: true }),
     uncertaintySigma: { type: "number", minimum: 0, maximum: 6 }, weakPayloadFallback: bool, reacquire: bool, maxWidth: num, concealBands: taskBand,
     offset: object({ x: num, y: num }, ["x", "y"]),
@@ -393,12 +477,19 @@
     facing: enumeration(["incoming", "keep"]),
     band: enumeration([...moduleBands, "any"]), requireBands: array(enumeration(moduleBands), { minItems: 1, maxItems: 3, uniqueItems: true }),
     minConfidence: num, minClosingKmS: num, ttcaSeconds: num, missKm: num, laser: bool, shield: bool, evade: bool,
-    urgentThreatFallback: { ...bool, description: "payload-defense: append urgent threat after explicit laser lists (default false)." },
+    urgentThreatFallback: { ...bool, description: "payload-defense: append threats after existing laser lists instead of leading with threats (default false)." },
     ...qualityFields, ...hunterFields, ...aidFields,
-    maxCount: { ...nullable(num), description: "range-the-shooter defaults to null (cooldown re-arm without a lifetime cap); other presets require a finite count." },
+    maxCount: { ...nullable(num), description: "Finite cap (range-the-shooter defaults to null)." },
     shieldMode: { ...enumeration(["auto", "steady", "sync-open"]),
-      description: "Defensive presets: auto (default) sync-opens with own lasers when installed, otherwise steady. Explicit steady blocks own pulses. Recovery restores exact prior settings." } });
-  const perPresetParameters = object(Object.fromEntries(captainPreset.enum.map(name => [name, captainParameters])));
+      description: "auto (default) sync-opens with lasers else steady; steady blocks own pulses." } });
+  const presetParamOverrides = {
+    "withdraw-on-fire": { minHpLoss: { ...num, exclusiveMinimum: 0 }, shieldFraction: { ...num, exclusiveMinimum: 0, maximum: 1 },
+      shieldBasis: enumeration(["aggregate", "any-facing"]), evadeSeconds: range(10, 180),
+      whileExtracting: enumeration(["only", "never", "any"]), return: bool },
+    "evade-on-fire": { return: bool },
+  };
+  const perPresetParameters = object(Object.fromEntries(captainPreset.enum
+    .map(name => [name, Object.hasOwn(presetParamOverrides, name) ? presetParametersFor(name) : captainParameters])));
   const requestParameters = object({ ...captainParameters.properties, ...perPresetParameters.properties });
   const normalizedPresetParameters = object(Object.fromEntries(captainPreset.enum.map(name =>
     [name, object({ values: captainParameters, defaults: array(str, { maxItems: 32 }) }, ["values", "defaults"])])));
@@ -406,7 +497,7 @@
     laneClearance: { power: range(.01, 1), maxSeconds: range(1, 30) },
     launch: { rangeKm: range(1, 1000000), maxAgeSeconds: range(1, 180), horizon: range(1, 600),
       fuseRadius: range(1, 12), fuseMaxSigma: range(1, 2000), fuseMaxAge: range(1, 180), armRange: range(12, 2000) },
-    ranging: { duration: range(1, 30), duty: range(.01, 1), width: range(.01, Math.PI), maxWidth: range(.01, 2 * Math.PI) },
+    ranging: { duration: range(1, 30), duty: range(.01, 1), width: range(.01, Math.PI), maxWidth: range(.01, Physics.MAX_ARC_INPUT) },
     payloadDefense: { minConfidence: range(0, 1), rangeKm: range(1, 100000), maxAgeSeconds: range(1, 60),
       minClosingKmS: range(0, 1000), ttcaSeconds: range(1, 600), missKm: range(1, 10000), uncertaintySigma: range(0, 6),
       power: range(.01, 1), evadeSeconds: range(1, 30), duration: range(5, 120) },
@@ -423,10 +514,11 @@
   const preparedResponse = object({ id: str, when: enumeration(responseEvents), minHpLoss: num,
     mutualAid: object(aidFields, Object.keys(aidFields)),
     fireQuality: object(qualityFields, ["moduleIds", "probabilityFloor", "belowSeconds", "maxGapSeconds", "maxAgeSeconds",
-      "actions", "width", "allowCueOverride", "allowScheduleOverride", "duration", "cooldown", "maxCount"]),
+      "actions", "width", "duration", "cooldown", "maxCount"]),
     coldHunter: object(hunterFields, ["moduleIds", "isolationKm", "maxSigmaKm", "rangeKm", "minClosingKmS",
       "maxAgeSeconds", "allowSingleContact", "cooldown", "maxCount"]),
-    whileExtracting: enumeration(["hold", "depart"]),
+    whileExtracting: { ...enumeration(["hold", "depart", "only", "never", "any"]), description: "'only' limits an escape response to active site work; 'never' suppresses it there." },
+    pickupEscape: object({ heading: num, allowFlightChange: bool, maxCount: { const: 1 } }, ["allowFlightChange", "maxCount"]),
     depletion: { ...depletionPolicy, required: Object.keys(depletionPolicy.properties) },
     shieldFacing: { ...enumeration(["incoming", "keep"]), description: "Shield-only responses: incoming points all known-width live banks at fresh own received beams, preserving width and the response strategy. No flight/capture changes." },
     laneClearance: object({ power: num, maxSeconds: num, cooldown: num, maxCount: num, allowFlightChange: bool },
@@ -435,11 +527,11 @@
       fuseRadius: num, fuseMaxSigma: { ...num, minimum: 1, maximum: 2000 }, fuseMaxAge: { ...num, minimum: 1, maximum: 180 }, arm: enumeration(["terminal", "immediate"]), armRange: { ...num, minimum: 12, maximum: 2000 },
       cooldown: num, maxCount: num, allowFlightChange: bool },
       ["protectedIds", "rangeKm", "maxAgeSeconds", "horizon", "cooldown", "maxCount", "allowFlightChange"]),
-    ranging: object({ duration: num, duty: num, width: num, active: bool, allowScheduleOverride: bool, allowCueOverride: bool, cooldown: num, maxCount: nullable(num),
+    ranging: object({ duration: num, duty: num, width: num, active: bool, cooldown: num, maxCount: nullable(num),
       groupIds: array(str, { minItems: 1, maxItems: 64, uniqueItems: true }),
-      reacquire: bool, maxWidth: num },
-      ["duration", "duty", "width", "active", "allowScheduleOverride", "cooldown", "maxCount"]),
-    evasion: object({ ...evasionNumbers, allowFlightChange: bool,
+      reacquire: bool, maxWidth: num, reacquireOnly: bool },
+      ["duration", "duty", "width", "active", "cooldown", "maxCount"]),
+    evasion: object({ ...evasionNumbers, allowFlightChange: bool, direction: enumeration(["lateral", "away"]), return: bool,
       budget: { ...evasionBudget, required: Object.keys(evasionBudget.properties) } },
       ["power", "duration", "cooldown", "maxCount", "allowFlightChange"]),
     protectedTerminal: object({ width: num, concealBands: taskBand, maxAgeSeconds: num, power: num, evadeSeconds: num,
@@ -452,7 +544,7 @@
       uncertaintySigma: { type: "number", minimum: 0, maximum: 6 }, weakPayloadFallback: bool, return: returnSpec },
       ["band", "minConfidence", "rangeKm", "maxAgeSeconds", "minClosingKmS", "ttcaSeconds", "missKm", "laser", "shield", "evade",
         "power", "evadeSeconds", "duration", "cooldown", "maxCount", "allowFlightChange", "urgentThreatFallback"]),
-    steadyShield: object({ maxAgeSeconds: num, rangeKm: num, duration: num, cooldown: num, maxCount: num },
+    steadyShield: object({ maxAgeSeconds: num, rangeKm: num, duration: num, cooldown: num, maxCount: num, posture: enumeration(["steady", "laser-sync"]), facingOnly: bool },
       ["maxAgeSeconds", "rangeKm", "duration", "cooldown", "maxCount"]),
     contactBand: { ...contactBand, description: "Required for when:'contact-band'; fires once per episode." },
     strikePolicy: { ...object({ binding: enumeration(["trigger", "designated"]), rebind: enumeration(["episode", "new-contact"]),
@@ -468,7 +560,7 @@
       withdrawal: { oneOf: ["burn", "waypoint", "orbit"].map(mode => flightVariant(mode)) } },
       ["reserveFraction", "reserveSeconds", "clearSeconds", "resume", "withdrawal"]),
     escape: { ...object({ alternatives: array(object({ from: enumeration(["bearing:incoming", "nearestContact"]),
-      offset: num, heading: num, brake: str, to: str, seconds: num, altitude: num }), { minItems: 1, maxItems: 4 }),
+      offset: num, heading: num, brake: str, to: str, seconds: num, altitude: num }), { minItems: 1, maxItems: 6 }),
       sustainSeconds: num, return: returnSpec, authoredOnly: { ...bool, description: "Use only authored alternatives; do not generate additional threat-relative headings." } }, ["alternatives"]),
       description: "Escape candidates for shield-low|shield-draining|coverage-loss|damage|incoming-beams|sustained-cover|contact-band: one of from (bearing:incoming|nearestContact, optional offset radians), heading, brake (body:<id>), to (body:<id> orbit). Body clearance is mandatory (burn +120 s coast); clear candidates rank by delivered-threat separation/exit time. No fresh geometry: authored-order ties. None clear: systems only with diagnostic. Omit orders.flight." },
     revert: { ...object({ afterSeconds: { ...num, minimum: 1, maximum: 600 }, orders: object({ systems, moduleMissions, resetModuleMissions }),
@@ -489,21 +581,24 @@
   }
   Object.assign(preparedResponse.properties.fireQuality.properties.lateral.properties, lateralNumbers);
   preparedResponse.description = "Deterministic contingency: changes only the named fields when its trigger fires, otherwise preserves commander module schedules. Effects persist until another order changes them; re-arming does not restore schedules. Exact-bank example: {id:'reserve',when:'shield-low',shieldBelow:0.3,description:'Steady this bank',orders:{moduleMissions:{'OWN_SHIELD_ID':{strategy:'steady'}}}}. damage uses minHpLoss; shield-draining uses secondsToEmpty; coverage-loss uses coverageBelow (raised, facing, charged banks under recent fire) e.g. {id:'cover',when:'coverage-loss',coverageBelow:.25,description:'Hold banks up under fire',orders:{systems:{shield:{strategy:'steady'}}}}. get_rules topic:officers has an instant no-model call. With orders/preset/options/wakeWhen omitted, responses alone form a deterministic reflex-only program.";
-  const captainMode = enumeration(["auto", "hold"]);
+  const captainMode = { ...enumeration(["auto", "hold"]),
+    description: "Omit by default; 'hold' is commander only." };
   const doctrine = object({ id: { ...str, pattern: "^[a-z][a-z0-9_-]{0,47}$" },
+    description: { type: "string", minLength: 1, maxLength: 240 },
     source: { ...str, minLength: 1, maxLength: 8000 },
     fuel: { type: "integer", minimum: 50, maximum: 10000, default: 2000 } }, ["id", "source"]);
-  doctrine.description = `JS doctrine: source is "(s) => patch"; synchronous, stateless, deterministic. Loops/callbacks/functions consume fuel; timeout discards this invocation, retaining standing orders. No imports, globals/I/O, Date, random, async, new, regex or constructors. Normal JS arrays/Math/Object work. Frozen receiver-local signature (km,s,radians; unknown=null):
-s = {time, own:{id,layer,x,y,vx,vy,mass,acceleration,flight,flightProgress,captureTarget,extraction,cargoModules,incomingBeams,resources},
+  doctrine.description = `JS doctrine: describe what it writes and when in one plain-English sentence. Source is "(s) => patch"; synchronous, stateless, deterministic. Loops/callbacks/functions consume fuel; timeout discards this invocation, retaining standing orders. No imports, globals/I/O, Date, random, async, new, regex or constructors. Normal JS arrays/Math/Object work. Frozen receiver-local signature (km,s,radians; unknown=null):
+s = {time, own:{id,layer,x,y,vx,vy,mass,acceleration,flight,flightProgress,captureTarget,extraction,cargoModules,incomingBeams,resources,sensorHealth},
  inventory:[m], contacts:[c], friendly:[{id,layer,x,y,vx,vy,epoch}], bodies:[{id,name,layer,x,y,vx,vy,radius}], sites:[{bodyId}], authority,
- modules(type?):operational m[], merge(...patches|patch[]):patch, hold():{},
+ modules(type?):operational m[], merge(...patches|patch[]):patch, hold():{}, log(message,key?):void,
  fire(contactsOrIds[]):laser-priority patch (empty=>{}), evade(contactOrBearing,{seconds=5,power=1}?):away-burn patch,
  escort(friendly,{x=0,y=0}?):station-flight patch}
 m = {id,type,hp,operational,settings,resources:{shieldCharge?,shieldCooldownUntil?,driveHeat?,nextFire?,cargo?},
  aim(contactOrBearing,{width}?):fixed-heading patch, set(settings):patch}
 c = {id,kind,layer,age,ranged,range,bearing,pose:{x,y,vx,vy}|null,sigma,closing:km/s|null,tca:seconds|null,
  bands:{[kind]:{confidence,epoch}}, has(kind,minConfidence=.5):boolean}
-modules() excludes dead hardware. contacts are non-allied delivered hypotheses, not truth; bearing-only range/pose/closing/tca=null. Filter age and layer explicitly; use ranged before range comparisons. has means positive evidence, never absence. m.set/aim support shield/laser/sensor; system patches use existing schemas. Return {systems?,moduleMissions?,flight?,resetModuleMissions?}, null/{} to restore prior writes; merge fragments with s.merge. Flight changes require delegated authority and ordinary safety validation. No program switching in source; watch.options:{id,label,chooseWhen,doctrine:NAME} switches installed names after dwell.
+modules() excludes dead hardware. contacts are non-allied delivered hypotheses, not truth; bearing-only range/pose/closing/tca=null. Filter age and layer explicitly; use ranged before range comparisons. has means positive evidence, never absence. m.set/aim support shield/laser/sensor; system patches use existing schemas. Return {systems?,moduleMissions?,flight?,resetModuleMissions?,log?}, null/{} to restore prior writes; merge fragments with s.merge. Flight changes require delegated authority and ordinary safety validation. No program switching in source; watch.options:{id,label,chooseWhen,doctrine:NAME} switches installed names after dwell.
+Log a decision with s.log(message,key?) or patch.log as a string or {message,key?}. Logs are own-side notes, not orders; they also work with s.hold(). Text is trimmed (message max 160, explicit key max 48, default key is the message). Calls consume fuel by text length; at most two entries per invocation. Identical messages for a key wait 300s, changed messages wait 30s per key, and all notes are spaced 5s apart unless orders change (identical messages still wait). At most six per hull per turn; previews and dry runs emit none.
 Examples:
 (s) => s.merge(s.modules("shield").map((m,i) => {const c=s.contacts.filter(c=>c.layer===s.own.layer&&c.ranged&&c.age<=30&&c.has("laser")).sort((a,b)=>a.range-b.range)[i];return c?m.aim(c,{width:.2}):{};}))
 (s) => s.contacts.some(c=>c.layer===s.own.layer&&c.ranged&&c.age<=10&&c.range<500)?{systems:{sensor:{active:true}}}:s.hold()
@@ -511,13 +606,18 @@ Examples:
   const doctrineFields = { doctrines: array(doctrine, { minItems: 1, maxItems: 8 }),
     doctrine: { ...str, description: "Initial active doctrine ID; must occur in doctrines." },
     doctrineDwellSeconds: { ...num, minimum: 5, maximum: 600, default: 30 } };
+  const authoredWatch = object({ options: watch.properties.options, wakeWhen: watch.properties.wakeWhen,
+    points: watch.properties.points, decisionSeconds: watch.properties.decisionSeconds,
+    reserveDecisions: watch.properties.reserveDecisions, reserveSignals: watch.properties.reserveSignals });
+  authoredWatch.anyOf = watchReserveAlternatives(authoredWatch.properties);
   const captainOrderFields = { ships: array(str, { minItems: 1, maxItems: 256, uniqueItems: true }), mode: captainMode,
     briefing: { ...str, minLength: 1, maxLength: 1000,
       description: "Commander tactical context for these captains: intent, tactics, watch/SA, ROE and withdrawal. No compilation, model wake or extra authority. Alone it preserves the current program; alongside presets it supplies their intent." },
     ...doctrineFields,
     orders: { ...str, minLength: 1, maxLength: 4000 }, preset: captainPresetSelection, params: requestParameters,
+    watch: authoredWatch,
     options: array(captainOption, { maxItems: 16 }), wakeWhen: array(captainWake, { maxItems: 16 }),
-    responses: array(preparedResponse, { maxItems: 16, description: "Deterministic no-model responses; add to the preset's (same id replaces)." }),
+    responses: array(preparedResponse, { maxItems: 16, description: "Deterministic responses run without model calls; add to the preset's (same id replaces)." }),
     points: watch.properties.points,
     reviewSeconds: { ...num, minimum: 5, maximum: 600 }, authority };
   // orders may be omitted with mode:'hold', a deterministic preset (evade-and-shield) or responses alone
@@ -537,45 +637,148 @@ Examples:
     reactions: object({ cooldownSeconds: num, damageFraction: num, navigationSeconds: num,
       proximity: nullable(object({ range: num, horizon: num, maxAge: num },
         ["range", "horizon", "maxAge"])) }),
-  }, ["orders", "reviewSeconds", "responses", "authority", "fallback"]);
-  captain.description = "Exact compiled program; edits install only on seal. For instant contingency-only orders use set_captain_orders with responses and no orders/preset/options/wakeWhen (deterministic reflex-only, no model). mode:'hold' is an explicit opt-out: it suppresses models, not reflexes. get_rules topic:officers gives an exact-module example and effect lifetime.";
-  const patch = object({ flight, systems, moduleMissions, resetModuleMissions, damageResponse, captain,
+  }, ["orders", "reviewSeconds", "responses", "authority"]);
+  captain.description = "Exact program, installed only on seal. Reflexes run without model calls. MD-1 reviews material events and can wake Luna for judgment. With mode:'hold' the model tiers do not run.";
+  const patch = object({ flight, systems, moduleMissions, resetModuleMissions, captain,
     briefing: captainOrderFields.briefing });
-  // Adjacent-layer public gateway chains from a pose down to layer 0. Each
-  // step uses the best predecessor; chains are straight-line estimates only.
-  function gatewayRoutes(gateways = [], start, fromLayer = 0, target = null) {
-    const finite = Number.isFinite;
-    if (!start || ![start.x, start.y].every(finite)) return [];
-    let paths = [{ position: start, distance: 0, steps: [] }];
-    for (let layer = fromLayer; layer > 0; layer--) {
-      paths = gateways.filter(g => g.layer === layer && g.toLayer === layer - 1).flatMap(g => {
-        const exit = gateways.find(e => e.id === g.id && e.layer === g.toLayer);
-        if (!exit || ![g.x, g.y, exit.x, exit.y].every(finite) || !paths.length) return [];
-        const best = paths.map(p => ({ p, distance: Math.hypot(p.position.x - g.x, p.position.y - g.y) }))
-          .sort((a, b) => a.p.distance + a.distance - b.p.distance - b.distance ||
-            a.p.steps.map(s => s.nodeId).join("/").localeCompare(b.p.steps.map(s => s.nodeId).join("/")))[0];
-        return [{ position: exit, distance: best.p.distance + best.distance,
-          steps: [...best.p.steps, { nodeId: g.id, fromLayer: layer, toLayer: g.toLayer, distance: best.distance }] }];
-      });
+  const defaultGatewayHops = 8, maxSequenceLegs = 16;
+  const validRouteLayer = n => Number.isInteger(n) && n >= 0;
+  const localDistance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  function pairedGateways(gateways, scales) {
+    const layers = new Map();
+    for (const g of gateways) {
+      if (!validRouteLayer(g?.layer) || !validRouteLayer(g.toLayer) || Math.abs(g.layer - g.toLayer) !== 1) continue;
+      const { layer, id } = g, scale = scales?.[layer];
+      const entry = [g.x, g.y].every(Number.isFinite) ? g : { ...g, x: g.anchor?.x * scale, y: g.anchor?.y * scale };
+      if (![entry.x, entry.y].every(Number.isFinite)) continue;
+      if (!layers.has(layer)) layers.set(layer, new Map());
+      layers.get(layer).set(id, { entry, exit: null, labels: [] });
     }
-    const final = p => target && [target.x, target.y].every(finite) ?
-      Math.hypot(p.position.x - target.x, p.position.y - target.y) : 0;
-    return paths.map(p => ({ ...p, finalDistance: final(p), total: p.distance + final(p) }))
-      .sort((a, b) => a.total - b.total || a.steps.map(s => s.nodeId).join("/").localeCompare(b.steps.map(s => s.nodeId).join("/")));
+    for (const endpoints of layers.values()) for (const gate of endpoints.values()) {
+      const { entry } = gate, exit = layers.get(entry.toLayer)?.get(entry.id)?.entry;
+      if (exit?.toLayer === entry.layer) gate.exit = exit;
+      else endpoints.delete(entry.id);
+    }
+    return layers;
+  }
+  function gatewayRoutes(gateways = [], start, fromLayer = 0, target = null, options = {}) {
+    const finite = Number.isFinite;
+    const { maxHops = defaultGatewayHops, powered, layerScales, arrivalRadius = 0 } = options;
+    const toLayer = options.toLayer ?? target?.layer ?? 0;
+    if (!start || ![start.x, start.y].every(finite) || ![fromLayer, toLayer].every(validRouteLayer) ||
+        !Number.isSafeInteger(maxHops) || maxHops < 0) return [];
+    const { acceleration: a, maxSpeed: cap } = powered || {};
+    const rampDistance = powered ? cap ** 2 / (2 * a) : 0;
+    const driveTime = d => d <= rampDistance ? Math.sqrt(2 * d / a) : d / cap + cap / (2 * a);
+    const legCost = (from, distance, heading) => {
+      if (!powered) return distance;
+      const speed = Math.min(cap, Math.sqrt(2 * a * from.distance));
+      const turn = from.heading === null || heading === null ? 0 :
+        2 * speed * Math.abs(Math.sin((heading - from.heading) / 2)) / a;
+      return driveTime(from.distance + distance) - driveTime(from.distance) + turn;
+    };
+    const layers = pairedGateways(gateways, layerScales), arrivals = new Map();
+    const hasTarget = target && [target.x, target.y].every(finite);
+    const compare = (a, b) => a.cost - b.cost || a.distance - b.distance || a.steps.length - b.steps.length || a.key.localeCompare(b.key);
+    let frontier = [{ position: start, layer: fromLayer, cost: 0, distance: 0, steps: [], key: "",
+      deepest: fromLayer, heading: null }];
+    // At a given exit retain different approach headings, fold depths and
+    // nondominated hop counts: a cheap prefix can face the wrong way or be too long.
+    for (let hops = 0; frontier.length; hops++) {
+      const next = [];
+      for (const from of frontier) {
+        if (from.gate && from.gate.labels[from.deepest].get(from.heading)[hops] !== from) continue;
+        if (from.layer === toLayer) {
+          const finalDistance = hasTarget ? Math.max(0, localDistance(from.position, target) - arrivalRadius) : 0;
+          const heading = powered && finalDistance > 1e-8 ?
+            Math.atan2(target.y - from.position.y, target.x - from.position.x) : from.heading;
+          const cost = from.cost + legCost(from, finalDistance, heading);
+          const key = from.gate ? `${from.gate.entry.id}:${from.deepest}` : "";
+          const prior = arrivals.get(key), total = from.distance + finalDistance;
+          if (!prior || cost < prior.cost || cost === prior.cost && (total < prior.total ||
+              total === prior.total && compare(from, prior.from) < 0))
+            arrivals.set(key, { from, cost, finalDistance, total });
+        }
+        if (hops === maxHops) continue;
+        for (const gate of layers.get(from.layer)?.values() ?? []) {
+          const { entry, exit, labels } = gate;
+          if (from.steps.some(s => s.nodeId === entry.id)) continue;
+          const distance = localDistance(from.position, entry);
+          const heading = powered && distance > 1e-8 ?
+            Math.atan2(entry.y - from.position.y, entry.x - from.position.x) : from.heading;
+          const transitSeconds = legCost(from, distance, heading), cost = from.cost + transitSeconds;
+          if (!finite(cost)) continue;
+          const deepest = powered ? Math.max(from.deepest, exit.layer) : fromLayer;
+          const byHeading = labels[deepest] ??= new Map(), prior = byHeading.get(heading);
+          const cumulative = from.distance + distance;
+          if (prior?.some(p => p.cost < cost || p.cost === cost && p.distance < cumulative)) continue;
+          const step = { nodeId: entry.id, fromLayer: entry.layer, toLayer: exit.layer, distance,
+            ...(powered ? { transitSeconds } : {}) };
+          const path = { gate, position: exit, layer: exit.layer, distance: cumulative,
+            cost, deepest, heading, steps: [...from.steps, step], key: `${from.key}/${entry.id}` };
+          if (prior?.some(p => compare(p, path) <= 0)) continue;
+          if (prior) prior[hops + 1] = path;
+          else {
+            const paths = [];
+            paths[hops + 1] = path;
+            byHeading.set(heading, paths);
+          }
+          next.push(path);
+        }
+      }
+      frontier = next;
+    }
+    return [...arrivals.values()].sort((a, b) => a.cost - b.cost || a.total - b.total || a.from.key.localeCompare(b.from.key))
+      .map(({ from: { position, distance, steps }, finalDistance, total, cost }) =>
+        ({ position, distance, steps, finalDistance, total, ...(powered ? { seconds: cost } : {}) }));
   }
   function carriesCargo(ship) {
     return !!(ship?.carryingRelic || ship?.cargoCount > 0 || ship?.cargoModules?.length || ship?.inventory?.some(m => m.cargo));
   }
-  function captureApproach({ bodyId, approachTimeout = 21600, captureTimeout, moduleId, capture, gateways, transitTimeout = 7200 }, context = {}) {
+  function flightPresetReject(code, field, message, details, recovery) {
+    throw Object.assign(new Error(message), { code: "INVALID_COMMAND", issues: [{
+      code, category: "command-template", field, path: `patch.flightPreset.${field}`, message, recovery, ...details,
+    }] });
+  }
+  const positiveFlightTime = value => Number.isFinite(value) && value >= .05 && Math.abs(value * 20 - Math.round(value * 20)) <= 1e-6;
+  function gatewayLegs(context, ship, target, toLayer, gateways, timeout, followingLegs, followingTime, reject, routeField, powered) {
+    const fromLayer = ship.layer ?? 0, publicGates = context.gateways || [];
+    const scales = context.layerScales ?? context.rules?.layerScales;
+    const maxHops = (context.rules?.maxFlightLegs ?? maxSequenceLegs) - followingLegs;
+    let steps;
+    if (gateways !== undefined) {
+      if (!Array.isArray(gateways) || gateways.length > maxHops)
+        reject("gateways", `Use at most ${maxHops} public gateway IDs in flight order.`, { max: maxHops });
+      const layers = pairedGateways(publicGates, scales);
+      let layer = fromLayer;
+      steps = gateways.map((nodeId, i) => {
+        const endpoints = layers.get(layer), gate = endpoints?.get(nodeId);
+        if (!gate) reject(`gateways[${i}]`, `${nodeId} is not a public adjacent-layer gateway from layer ${layer}.`,
+          { alternatives: [...(endpoints?.keys() ?? [])] }, "Choose a public gateway for the current layer, in flight order.");
+        layer = gate.exit.layer;
+        return { nodeId, toLayer: layer };
+      });
+      if (layer !== toLayer) reject("gateways", `The chain ends in layer ${layer}, not layer ${toLayer}.`,
+        { actual: layer, required: toLayer }, "Continue the chain through adjacent public gateways to the destination layer.");
+    } else {
+      const timeBudget = (context.rules?.maxFlightHorizon ?? 86400) - followingTime;
+      const route = gatewayRoutes(publicGates, ship, fromLayer, target, {
+        toLayer, powered, layerScales: scales, maxHops: Math.min(maxHops, Math.floor(timeBudget / timeout)),
+      }).find(p => p.steps.length);
+      if (!route) reject(routeField, `No complete public gateway chain from layer ${fromLayer} to layer ${toLayer} fits the leg and time limits for ${ship.id}.`,
+        {}, "Choose a reachable layer, shorten timeouts, supply explicit gateways, or plot an ordinary same-layer flight.");
+      steps = route.steps;
+    }
+    return steps.map(({ nodeId, toLayer }) => ({ mode: "translate", nodeId, toLayer, timeout }));
+  }
+  function captureApproach({ bodyId, approachTimeout = 21600, captureTimeout, moduleId, capture, gateways,
+    viaGateways = false, transitTimeout = 7200 }, context = {}) {
     const body = context.bodies?.find(b => b.id === bodyId), rules = context.rules || {};
     const ship = context.shipId ? context.own?.find(s => s.id === context.shipId) : null, layer = ship?.layer ?? 0;
     // Omitted capture tasks capture on a hull with a live empty capture module and orbits otherwise; capture:false always orbits only.
     capture ??= !ship?.inventory || ship.inventory.some(m => m.type === "capture" && m.hp > 0 && !m.cargo);
-    const reject = (field, message, details = {}, recovery = "Use a public body from the current observation, inspect capture limits, then edit and preview the approach. This template does not search around intervening bodies.") => {
-      throw Object.assign(new Error(message), { code: "INVALID_COMMAND", issues: [{
-        code: "CAPTURE_APPROACH", category: "command-template", field, path: `patch.flightPreset.${field}`, message, recovery, ...details,
-      }] });
-    };
+    const reject = (field, message, details = {}, recovery = "Use a public body from the current observation, inspect capture limits, then edit and preview the approach. This template does not search around intervening bodies.") =>
+      flightPresetReject("CAPTURE_APPROACH", field, message, details, recovery);
     if (!body || !Number.isFinite(body.radius) || !Number.isFinite(body.mu))
       reject("bodyId", "Capture approach needs the current public body's radius and gravity.");
     const altitude = rules.orbitAltitude ?? 80, altitudeLimit = rules.captureAltitude ?? 160;
@@ -586,42 +789,19 @@ Examples:
         { category: "hard-limit", actual: altitude + 10, max: altitudeLimit });
     captureTimeout ??= (rules.excavationDwell ?? 3600) + (rules.captureDwell ?? 300) + 600;
     for (const [field, value] of Object.entries({ approachTimeout, captureTimeout, transitTimeout }))
-      if (!Number.isFinite(value) || value < .05 || Math.abs(value * 20 - Math.round(value * 20)) > 1e-6)
+      if (!positiveFlightTime(value))
         reject(field, "Transit, approach and capture timeouts must be positive multiples of 0.05 seconds.", { actual: value });
-    // Bodies exist only in layer 0: from a deeper layer the template plots the
-    // public adjacent gateway ascents first, as explicit editable legs.
     let transit = [];
-    if (gateways !== undefined && !ship)
-      reject("gateways", "Explicit gateways need a single own hull at this boundary.", {},
+    const approachTime = capture ? 2 * approachTimeout + captureTimeout : approachTimeout;
+    if (gateways !== undefined || viaGateways || layer !== 0) {
+      if (!ship) reject("gateways", "Gateway routing needs a single own hull at this boundary.", {},
         "Apply the flight preset with shipId (or per hull in shipIds) at the current snapshot.");
-    if (ship && layer > 0) {
       if (carriesCargo(ship))
         reject("bodyId", `${ship.id} carries cargo in layer ${layer}; cargo carriers cannot translate through gateways.`, { category: "hard-limit" },
           "Unload or extract the cargo first, or task an empty hull for this site.");
-      const public_ = context.gateways || [];
-      const routes = gatewayRoutes(public_, ship, layer, body);
-      if (gateways !== undefined) {
-        if (!Array.isArray(gateways) || gateways.length !== layer)
-          reject("gateways", `${ship.id} is in layer ${layer}; list exactly ${layer} gateway nodeId${layer > 1 ? "s" : ""}, one per descent to layer 0.`,
-            { actual: Array.isArray(gateways) ? gateways.length : null, required: layer, suggested: routes[0]?.steps.map(s => s.nodeId) ?? null },
-            routes.length ? `Omit gateways to use the shortest public chain ${routes[0].steps.map(s => s.nodeId).join(" → ")}, or list nodeIds in descent order.` :
-              "Inspect map gateways for adjacent public layer→layer-1 nodes.");
-        gateways.forEach((id, i) => {
-          if (!public_.some(g => g.id === id && g.layer === layer - i && g.toLayer === layer - i - 1))
-            reject(`gateways[${i}]`, `${id} is not a public gateway from layer ${layer - i} to layer ${layer - i - 1}.`,
-              { alternatives: public_.filter(g => g.layer === layer - i && g.toLayer === layer - i - 1).map(g => g.id) },
-              "Choose one of alternatives for this descent, in order from the hull's current layer.");
-        });
-        transit = gateways.map((nodeId, i) => ({ mode: "translate", nodeId, toLayer: layer - i - 1, timeout: transitTimeout }));
-      } else {
-        if (!routes.length)
-          reject("bodyId", `No complete public gateway chain from layer ${layer} to layer 0 is available to ${ship.id}.`, {},
-            "Inspect map gateways and plot explicit translate legs, or supply flightPreset.gateways.");
-        transit = routes[0].steps.map(s => ({ mode: "translate", nodeId: s.nodeId, toLayer: s.toLayer, timeout: transitTimeout }));
-      }
-    } else if (ship && gateways !== undefined && gateways.length)
-      reject("gateways", `${ship.id} is already in layer 0; gateway descents are not needed.`, {}, "Omit flightPreset.gateways.");
-    const total = transit.length * transitTimeout + (capture ? 2 * approachTimeout + captureTimeout : approachTimeout);
+      transit = gatewayLegs(context, ship, body, 0, gateways, transitTimeout, capture ? 3 : 1, approachTime, reject, "bodyId");
+    }
+    const total = transit.length * transitTimeout + approachTime;
     if (total > (rules.maxFlightHorizon ?? 86400))
       reject(transit.length ? "transitTimeout" : "approachTimeout", "The combined gateway transit, approach and capture timeouts exceed the flight horizon.",
         { actual: total, max: rules.maxFlightHorizon ?? 86400 });
@@ -630,6 +810,80 @@ Examples:
       { mode: "capture", bodyId, ...(moduleId ? { moduleId } : {}), timeout: captureTimeout },
       { ...orbit },
     ] : [])] };
+  }
+  function hasOperationalDrive(ship) {
+    return Array.isArray(ship?.inventory) ? ship.inventory.some(m => m.type === "drive" && m.hp > 0) :
+      (ship?.acceleration ?? ship?.modules?.drive ?? 0) > 0;
+  }
+  function ftlTransit({ bodyId, point, toLayer, gateways, transitTimeout = 7200, finalLeg }, context = {}) {
+    const ship = context.own?.find(s => s.id === context.shipId), rules = context.rules || {};
+    const reject = (field, message, details = {}, recovery = "Use an empty own hull with a live drive and paired public gateways; preview the sequence.") =>
+      flightPresetReject("FTL_TRANSIT", field, message, details, recovery);
+    if (!ship || !hasOperationalDrive(ship) || carriesCargo(ship))
+      reject("kind", "FTL transit requires an own hull with operational propulsion and no cargo.");
+    if (!positiveFlightTime(transitTimeout))
+      reject("transitTimeout", "Transit timeout must be a positive multiple of 0.05 seconds.", { actual: transitTimeout });
+    const body = context.bodies?.find(b => b.id === bodyId);
+    if (bodyId !== undefined && (!body || point))
+      reject("bodyId", "Choose a public body or a point, not both.");
+    toLayer ??= point?.layer ?? 0;
+    if (!validRouteLayer(toLayer) || (body && toLayer !== 0) || (point?.layer !== undefined && point.layer !== toLayer))
+      reject("toLayer", "Choose the destination layer of the point, or layer 0 for a public body.");
+    finalLeg ??= body ? "orbit" : point ? "waypoint" : undefined;
+    if (finalLeg !== undefined && finalLeg !== "coast" &&
+        !(finalLeg === "orbit" && body || finalLeg === "waypoint" && point))
+      reject("finalLeg", "An orbit needs a public body; a waypoint needs a point.");
+    const timeout = 21600;
+    const final = finalLeg === "orbit" ? { mode: "orbit", bodyId, altitude: rules.orbitAltitude ?? 80, timeout } :
+      finalLeg === "waypoint" ? { mode: "waypoint", point: { ...point, vx: point.vx ?? 0, vy: point.vy ?? 0, layer: toLayer }, layer: toLayer, timeout } :
+      finalLeg === "coast" ? { mode: "coast" } : null;
+    const acceleration = ship.acceleration ?? (ship.inventory && Physics.driveRatedForce(
+      ship.inventory.filter(m => m.type === "drive" && m.hp > 0).length) / Physics.mass(ship.inventory));
+    const maxSpeed = ship.maxSpeed ?? rules.maxSpeed ?? Parameters.maxSpeed;
+    const powered = Number.isFinite(acceleration) && acceleration > 0 && Number.isFinite(maxSpeed) && maxSpeed > 0 ?
+      { acceleration, maxSpeed } : null;
+    const legs = gatewayLegs(context, ship, body ?? point, toLayer, gateways, transitTimeout, Number(!!final),
+      final?.timeout ?? 0, reject, "toLayer", powered);
+    if (!legs.length) reject("gateways", "FTL transit needs at least one gateway.", {}, "Use an ordinary flight for direct same-layer travel.");
+    if (final) legs.push(final);
+    const total = legs.reduce((sum, leg) => sum + (leg.timeout ?? 0), 0);
+    if (total > (rules.maxFlightHorizon ?? 86400))
+      reject("transitTimeout", "The combined transit and final timeouts exceed the flight horizon.",
+        { actual: total, max: rules.maxFlightHorizon ?? 86400 });
+    return { mode: "sequence", legs };
+  }
+  function bodyClearEscapeHeading(ship, bodies = [], time = 0, preferredHeading) {
+    if (!ship || (ship.layer ?? 0) !== 0 || ![ship.x, ship.y, time].every(Number.isFinite)) return null;
+    const radial = Math.atan2(ship.y, ship.x), preferred = Number.isFinite(preferredHeading) ? preferredHeading : radial;
+    const delta = angle => Math.atan2(Math.sin(angle), Math.cos(angle));
+    let poses;
+    if (bodies.some(b => ![b.x, b.y].every(Number.isFinite))) {
+      try { poses = Celestial.createEphemeris(bodies).frame(time); }
+      catch (error) {
+        if (!["INVALID_CATALOG", "INVALID_EPOCH"].includes(error.code)) throw error;
+        return null;
+      }
+    }
+    const hullRadius = ship.radius ?? Physics.radius(ship.inventory ?? []);
+    const margin = 1e-6, outwardLimit = Math.PI / 2 - margin;
+    const candidates = [preferred, radial, radial - outwardLimit, radial + outwardLimit], blocked = [];
+    for (const [i, body] of bodies.entries()) {
+      if (!(body.radius > 0) || (body.layer ?? 0) !== 0) continue;
+      const { x, y } = poses?.[i] ?? body;
+      const dx = x - ship.x, dy = y - ship.y, range = Math.hypot(dx, dy), radius = body.radius + hullRadius;
+      if (range <= radius) return null;
+      const heading = Math.atan2(dy, dx), half = Math.asin(Math.min(radius + 1, range) / range);
+      blocked.push({ heading, half });
+      candidates.push(heading - half - margin, heading + half + margin);
+    }
+    let best = null, offset = Infinity;
+    for (const heading of candidates) {
+      const deviation = Math.abs(delta(heading - preferred));
+      if (deviation >= offset || Math.abs(delta(heading - radial)) >= Math.PI / 2 ||
+          blocked.some(b => Math.abs(delta(heading - b.heading)) <= b.half)) continue;
+      best = delta(heading); offset = deviation;
+    }
+    return best;
   }
   function captureConditions(ship, body, rules = {}) {
     if (!body || (ship.layer ?? 0) !== 0 || ![ship.x, ship.y, ship.vx, ship.vy,
@@ -651,19 +905,6 @@ Examples:
       altitudeLimit, speedLimit, conditions, geometryMet: conditions.every(c => c.met),
       speedBasis: "Minimum velocity residual against body station keeping or either local circular orbit." };
   }
-  function matchSiteVelocity({ bodyId, timeout = 1200 }, context = {}) {
-    const body = context.bodies?.find(b => b.id === bodyId);
-    const ship = context.own?.find(s => s.id === context.shipId);
-    if (!body || !ship || (ship.layer ?? 0) !== 0 ||
-      ![body.x, body.y, body.vx, body.vy, body.radius, ship.x, ship.y].every(Number.isFinite))
-      throw Object.assign(new Error("Match-site-velocity needs an own layer-0 hull and a current public body."), {
-        code: "INVALID_COMMAND", issues: [{ code: "MATCH_SITE_VELOCITY", field: "bodyId",
-          path: "patch.flightPreset.bodyId", recovery: "Choose an own layer-0 hull and a public body from the current snapshot." }],
-      });
-    const x = ship.x - body.x, y = ship.y - body.y;
-    return { mode: "sequence", legs: [{ mode: "orbit", bodyId, hold: "station",
-      altitude: Math.max(10, Math.hypot(x, y) - body.radius), arrivalAngle: Math.atan2(y, x), timeout }] };
-  }
   function brakingEstimate(ship, target, velocityTolerance = 0) {
     const live = (ship.inventory || []).filter(m => m.hp > 0);
     const mass = live.every(m => Number.isFinite(m.mass)) ? Physics.mass(live) :
@@ -678,56 +919,26 @@ Examples:
       brakingHeadingRad: speed > 0 ? Math.atan2(-vy, -vx) : null,
       assumptions: "Straight relative-velocity cancellation at constant current rated thrust/mass; no gravity, target acceleration, speed cap, obstacles or combat. A conditional bound, not a guidance or impossibility proof." };
   }
-  function brakeThenStation({ bodyId, offset = { x: 0, y: 0 }, positionTolerance = 20, velocityTolerance = .5, timeout = 600 }, context) {
-    const ship = context.own?.find(s => s.id === context.shipId), body = context.bodies?.find(b => b.id === bodyId);
-    const estimate = ship && body && (ship.layer ?? 0) === 0 && brakingEstimate(ship, body);
-    if (!estimate) throw Object.assign(new Error("Braking needs a layer-0 own hull with measured velocity, mass and live drives, and a public body."),
-      { code: "INVALID_COMMAND", issues: [{ code: "BRAKING_STATE_UNAVAILABLE", field: "flightPreset",
-        recovery: "Inspect own modules/navigation and choose a public body; use an ordinary editable flight if thrust is unavailable." }] });
-    const station = { mode: "station", bodyId, offset, positionTolerance, velocityTolerance, timeout };
-    return { mode: "sequence", legs: [
-      ...(estimate.minimumBrakingSeconds > .05 ? [{ mode: "burn", heading: estimate.brakingHeadingRad,
-        power: 1, duration: estimate.minimumBrakingSeconds }] : []), station] };
-  }
   // Flight presets expand into ordinary, editable engine flights; they install nothing and never
   // change captain orders (captain presets are set_captain_orders preset).
   const presets = {
-    terminal: ({ contactId }) => ({ mode: "strike", contactId, emergencyPower: true }),
-    evasive: ({ duration = 120 } = {}) => ({ mode: "evasive", duration, emergencyPower: true }),
     "capture-approach": captureApproach,
-    "match-site-velocity": matchSiteVelocity,
-    "brake-then-station": brakeThenStation,
-    "coast-then-strike": ({ contactId, coastSeconds, horizon = 240, arm = "terminal", armRange = 100 }) =>
-      ({ mode: "sequence", legs: [{ mode: "coast", duration: coastSeconds },
-        { mode: "strike", contactId, horizon, timeout: horizon, arm, armRange }] }),
+    "ftl-transit": ftlTransit,
   };
   const preset = { description: "Flight template only (patch.flightPreset): expands into this hull's flight and replaces patch.flight. It does not set captain orders; captain presets such as evade-and-shield are set_captain_orders preset.", oneOf: [
-    object({ kind: { const: "terminal", description: "Explicit strike with emergency power. Requires live warhead and propulsion; homes on the latest receiver-delivered ranged estimate to fuse range, not a confirmed hit." }, contactId: str }, ["kind", "contactId"]),
-    object({ kind: { const: "evasive", description: "Seeded lateral jinks with emergency power; default 120 s." }, duration: num }, ["kind"]),
-    object({ kind: { const: "match-site-velocity",
-      description: "Match public body motion at this hull's current altitude/map angle (minimum10km altitude). Zero barycentric velocity does not match a moving site. Editable orbit hold:station, timeout default1200s; preview clearance/convergence, then validate/seal." },
-      bodyId: str, timeout: num }, ["kind", "bodyId"]),
-    object({ kind: { const: "brake-then-station", description: "Rated velocity-cancellation burn in the current public body's velocity frame, then ordinary station guidance. Ignores gravity/curvature during braking; preview and validate the whole editable sequence. Not an obstacle-free or successful-arrival guarantee." },
-      bodyId: str, offset: object({ x: num, y: num }, ["x", "y"]), positionTolerance: num, velocityTolerance: num,
-      timeout: { type: "number", minimum: .05 } }, ["kind", "bodyId"]),
-    object({ kind: { const: "coast-then-strike", description: "Explicit timed staging coast, then ordinary strike. Choose coastSeconds; no automatic safe staging or target-refresh promise. Inspect flight feasibility and preview through arming before sealing." },
-      contactId: str, coastSeconds: { type: "number", minimum: .05 }, horizon: { type: "number", minimum: .05 },
-      arm: enumeration(["terminal", "immediate"]), armRange: { type: "number", minimum: 12, maximum: 2000 } }, ["kind", "contactId", "coastSeconds"]),
     object({ kind: { const: "capture-approach",
-      description: "Reach capture-ready geometry (altitude within capture band, speed residual within operating limit), THEN capture and hold orbit. From layer 1/2 it first plots explicit translate legs through the shortest public gateway chain (or gateways:[nodeId per descent]), each with transitTimeout (default 7200 s). capture omitted: tasks capture on each hull with a live empty capture module and orbit only on the rest (safe for shipIds groups); capture:false: orbit only for every listed hull, no capture tasked. Goal-gated; failed transit/approach stops later legs. No synchronized formation or obstacle-avoiding search. Preview every hull." },
-      bodyId: str, capture: bool, approachTimeout: num, captureTimeout: num, transitTimeout: num, gateways: array(str, { maxItems: 2 }), moduleId: str }, ["kind", "bodyId"]),
+      description: "Orbit in the capture band, then capture with a live empty slot and hold orbit. capture:false stages orbit only. Gateways are ordered IDs ending in layer 0; viaGateways requests an automatic chain even from layer 0. Preview each hull." },
+      bodyId: str, capture: bool, approachTimeout: num, captureTimeout: num, transitTimeout: num, gateways: array(str, { maxItems: maxSequenceLegs }), viaGateways: bool, moduleId: str }, ["kind", "bodyId"]),
+    object({ kind: { const: "ftl-transit" }, bodyId: str, point: object({ x: num, y: num, vx: num, vy: num, layer: routeLayer }, ["x", "y"]),
+      toLayer: routeLayer, gateways: array(str, { maxItems: maxSequenceLegs }), transitTimeout: num,
+      finalLeg: enumeration(["orbit", "waypoint", "coast"]) }, ["kind"]),
   ] };
   // Omitting watch in an edit keeps the installed watch; watch:null removes it explicitly.
   const editCaptain = object({ ...captain.properties, watch: { ...nullable(watch),
     description: "Omit to keep the installed/drafted watch; null removes authored watch entries. Prose still installs an implicit watch; use mode:'hold' to disable model officers." } }, captain.required);
-  const jamming = { description: "Commander jam order, no captain required: starts on sealing this planning decision. Choose heading (fixed) or receiver-delivered/public/friendly targetId (track), and width radians. Default continuous schedule {period:2,duty:1,phase:0}; an explicit schedule uses repeating absolute match-time phases, not a one-shot delayed enable. Conditional jamming uses existing captain responses. Retasks existing deceiver groups; does not change flight.",
-    oneOf: [
-      object({ heading: num, width: num, schedule }, ["heading", "width"]),
-      object({ targetId: str, width: num, schedule }, ["targetId", "width"]),
-    ] };
   const sensorCue = { ...object({ moduleId: str, targetId: str }, ["moduleId", "targetId"]),
     description: "Re-cue this live sensor's existing group (shared hull sensors when ungrouped). Preserves widths, schedules, flight and other explicit groups. Expands to ordinary systems.sensor orders; validate/seal still required." };
-  const editPatch = object({ ...patch.properties, captain: editCaptain, flightPreset: preset, jamming, sensorCue,
+  const editPatch = object({ ...patch.properties, captain: editCaptain, flightPreset: preset, sensorCue,
     pruneCaptain: { const: true, description: "Explicitly remove hardware-ineligible captain entries and permissions for the projected hull. Keeps feasible entries and directive text; validate/seal still required." },
     resolveShadows: { const: true, description: "Reapply this hull's authored values through shadowing groups/module overrides; preserves independent group membership and conditional captain responses." } });
   // patch.preset was ambiguous between flight templates and captain presets; name the two replacements.
@@ -735,8 +946,8 @@ Examples:
     const patches = change && typeof change === "object" ? [change.patch].filter(p => p && typeof p === "object" && Object.hasOwn(p, "preset")) : [];
     if (!patches.length) return;
     const kind = patches[0].preset?.kind, captainKind = captainPreset.enum.includes(kind) || typeof patches[0].preset === "string";
-    const recovery = captainKind ? "Captain presets use set_captain_orders({ships,preset,snapshotId}); patch.flightPreset accepts terminal, evasive, capture-approach and match-site-velocity." :
-      "Rename patch.preset to patch.flightPreset for flight templates (terminal, evasive, capture-approach, match-site-velocity); they set flight only. Captain presets use set_captain_orders preset.";
+    const recovery = captainKind ? "Captain presets use set_captain_orders({ships,preset,snapshotId})." :
+      "Use patch.flight for ordinary maneuvers or patch.flightPreset for capture-approach/ftl-transit gateway routes.";
     throw Object.assign(new Error("patch.preset is not a field: use patch.flightPreset for flight templates or set_captain_orders preset for captain orders."),
       { code: "INVALID_COMMAND", recovery, issues: [{ code: "AMBIGUOUS_PRESET", path: "patch.preset", message: "Flight and captain presets are separate.", recovery }] });
   }
@@ -744,11 +955,11 @@ Examples:
   const validSeparationChildId = (id, side) => typeof id === "string" && separationChildIdPattern.test(id) &&
     (side === undefined || id[0] === side);
   const reconfigureChildId = { ...str,
-    description: "Your side prefix (a- or b-) followed by 1–40 ASCII letters, digits, underscores or hyphens; e.g. a-split-1 or b-split-1. Choose a never-used ID; the server checks history. Supply it to address the child in this batch, or omit it for automatic allocation." };
+    description: "Side prefix (a- or b-) + 1–40 ASCII chars (e.g. a-split-1); server checks history. Omit for automatic allocation." };
   const reconfigure = array({ oneOf: [
     object({ kind: { const: "separate" }, shipId: str, moduleIds: ids, childId: reconfigureChildId, name: str }, ["kind", "shipId", "moduleIds"]),
-    object({ kind: { const: "transfer" }, shipId: str, targetId: str, moduleIds: ids }, ["kind", "shipId", "targetId", "moduleIds"]),
-    object({ kind: { const: "dock" }, shipId: str, targetId: str }, ["kind", "shipId", "targetId"]),
+    object({ kind: { const: "dock", description: "Merge into an own receiver, or transfer only the selected source modules. Execute at the boundary if already coupled; otherwise rendezvous and couple first." },
+      shipId: str, targetId: str, moduleIds: { ...ids, uniqueItems: true } }, ["kind", "shipId", "targetId"]),
     object({ kind: { const: "cancel-dock" }, shipId: str }, ["kind", "shipId"]),
   ] });
   const continueIds = { ...ids, uniqueItems: true, description: "Explicit own hull IDs acknowledging unchanged standing orders at this boundary. No wildcard; every commandable hull needs a new order or this acknowledgement." };
@@ -757,7 +968,7 @@ Examples:
     reviewAfterSeconds: { type: "integer", minimum: 60, maximum: 86400, description: "Simulated seconds until this reserve is re-raised for review (default 3600)." },
     untilTurn: { type: "integer", minimum: 1, description: "Re-raise at this future planning turn instead of after reviewAfterSeconds." } }, ["shipIds", "purpose"]);
   const holdList = { type: "array", items: { anyOf: [str, holdPurpose] }, uniqueItems: true, description: "Own reserve hull IDs, or {shipIds,purpose,reviewAfterSeconds?|untilTurn?}. Hold itself preserves orders and clocks; it does not stop or coast the hull. A stated purpose can accompany systems, captain, or indefinite-coast edits. Reserves without purpose or past review are raised again." };
-  const hypothesisText = { type: "string", minLength: 1, maxLength: 160 };
+  const hypothesisText = { type: "string", minLength: 1, maxLength: 320, description: "Up to 320 characters." };
   const hypotheses = array(object({ claim: hypothesisText, test: hypothesisText }, ["claim"]), {
     maxItems: 3, description: "Private current opponent hypotheses; optional test names an own action. Omit to keep; [] clears." });
   const patternToken = { type: "string", pattern: "^[0-9a-f]{24}$" };
@@ -868,7 +1079,8 @@ Examples:
     command: { type: "object" }, forecastSlot: { ...str, maxLength: 65 }, token: patternToken },
     ["turn", "boundaryRevision", "draftRevision", "command"]);
   const command = object({ duration: integer, continue: continueIds, hold: holdList, holdPurposes: array(holdPurpose), continueWindows: { type: "integer", minimum: 1, maximum: 6 }, reconfigure, hypotheses,
-    patternDetach: patternToken, patternStrike: patternToken, patternDirectives, patternRecalls,
+    patternDetach: patternToken, patternStrike: patternToken, patternDirectives, patternRecalls, wakeRules: WakeRules.patchSchema,
+    squadrons: array(SquadronSchema.MUTATION_SCHEMA, { maxItems: 16 }),
     groups: array(object({ shipIds: array(str, { minItems: 1 }), ...patch.properties }, ["shipIds"])) });
   const arrivalGroup = object({ id: { type: "string", minLength: 1, maxLength: 40 },
     entryBearing: num, heading: num, speed: { type: "number", minimum: 0 } }, ["id", "entryBearing", "heading", "speed"]);
@@ -915,7 +1127,7 @@ Examples:
     shipIds: { ...ids, minItems: 1, uniqueItems: true, description: "Apply the same patch to this explicit own selection; use instead of shipId for coordinated formation flights." },
     patch: editPatch, continue: continueIds, hold: holdList,
     rollout: object({ duration: integer, continueWindows: { type: "integer", minimum: 1, maximum: 6 } }),
-    plan: deployment, doctrineId: str, reconfigure, reset: bool,
+    plan: deployment, doctrineId: str, reconfigure, reset: bool, wakeRules: WakeRules.patchSchema,
     replaceStaged: { type: "boolean", description: "With continue/hold only: deliberately discard staged patches on those hulls. Without it, acknowledging a hull that has a staged patch is refused and nothing changes." } }, ["snapshotId"]);
   function forObservation(observation) {
     const fixed = observation.decisionCadence === "fixed-planning", limits = observation.commandLimits || {};
@@ -926,10 +1138,15 @@ Examples:
     if (fixed) duration.enum = limits.durations || [limits.defaultDuration ?? observation.rules?.fixedPlanningWindow ?? 600];
     const properties = { duration, ...(fixed ? { continueWindows: command.properties.continueWindows } : {}) };
     const scopedCommand = object({ ...command.properties, ...properties });
-    if (!fixed) delete scopedCommand.properties.continueWindows;
+    if (!fixed) {
+      delete scopedCommand.properties.continueWindows;
+      delete scopedCommand.properties.wakeRules;
+    }
     const plan = deploymentFor(observation.arrival?.placement?.phase === true);
+    const scopedEdit = object({ ...edit.properties, rollout: object(properties), plan }, ["snapshotId"]);
+    if (!fixed) delete scopedEdit.properties.wakeRules;
     return { command: scopedCommand, validation: object({ ...validation.properties, command: scopedCommand, plan }, ["phase"]),
-      edit: object({ ...edit.properties, rollout: object(properties), plan }, ["snapshotId"]) };
+      edit: scopedEdit };
   }
   function editForPhase(observation) {
     const deploymentPhase = observation.phase === "deployment", scoped = forObservation(observation).edit;
@@ -942,7 +1159,7 @@ Examples:
     rejectAmbiguousPreset(change);
     const deploymentPhase = observation.phase === "deployment";
     const wrong = Object.keys(change).find(key => deploymentPhase ?
-      ["shipId", "shipIds", "patch", "continue", "hold", "rollout", "reconfigure", "replaceStaged"].includes(key) : ["plan", "doctrineId"].includes(key));
+      ["shipId", "shipIds", "patch", "continue", "hold", "rollout", "reconfigure", "replaceStaged", "wakeRules"].includes(key) : ["plan", "doctrineId"].includes(key));
     if (!wrong) return;
     const correctiveCall = deploymentPhase ? { tool: "draft_edit", snapshotId } :
       { tool: "draft_edit", snapshotId, continue: orderCoverage(observation.own || []).unaddressed.map(s => s.shipId) };
@@ -1060,37 +1277,64 @@ Examples:
     return value;
   }
   const clampsFocus = fields => Number.isFinite(fields.width) && !Object.hasOwn(fields, "focusWidth");
-  const canResetPriority = fields => !Object.hasOwn(fields, "targetIds") &&
-    (Object.hasOwn(fields, "targetId") || fields.mode !== undefined && fields.mode !== "track");
-  const clearsBand = (fields, field) => fields.effect !== undefined && fields.effect !== "conceal" && !Object.hasOwn(fields, field);
+  const clearsBand = (fields, field) => fields.effect !== undefined && fields.effect !== "conceal" &&
+    !(fields.effect === "project" && field === "projectBands") && !Object.hasOwn(fields, field);
+  function normalizeDeceiver(fields) {
+    if (fields?.mode !== "jam" || fields.effect !== undefined && fields.effect !== "jam") return fields;
+    return { ...fields, mode: fields.targetId ? "track" : "fixed", targetId: fields.targetId ?? null,
+      effect: "jam", signalTargetId: fields.signalTargetId ?? "self", schedule: fields.schedule ?? null, enabled: fields.enabled ?? true };
+  }
+  function normalizeModuleTask(fields) {
+    if (fields && ["jam", "project", "none"].includes(fields.effect) && !Object.hasOwn(fields, "signalTargetId"))
+      return { ...fields, signalTargetId: "self" };
+    return fields;
+  }
   function mergeMission(previous = {}, fields, write, clamp = true) {
     if (typeof fields === "boolean") return fields;
     if (typeof previous === "boolean") return previous;
+    fields = Physics.normalizeArcSettings(normalizeDeceiver(fields));
+    if (Array.isArray(fields.groups) && fields.groups.some(group => group?.mode === "jam"))
+      fields = { ...fields, groups: fields.groups.map(normalizeDeceiver) };
     const next = { ...previous, ...fields };
     if (write) for (const field of Object.keys(fields)) write(field);
     if (clamp && clampsFocus(fields) && previous.focusWidth > fields.width) {
       next.focusWidth = fields.width;
       write?.("focusWidth");
     }
-    if (Array.isArray(fields.targetIds) && fields.targetIds.length && !Object.hasOwn(fields, "targetId")) {
+    const hasTarget = Object.hasOwn(fields, "targetId");
+    const untracks = fields.mode !== undefined && fields.mode !== "track";
+    if (Array.isArray(fields.targetIds) && fields.targetIds.length && !hasTarget) {
       next.targetId = fields.targetIds[0];
       write?.("targetId");
+    } else if (untracks && !hasTarget && previous.targetId != null) {
+      next.targetId = null;
+      write?.("targetId");
     }
-    if (Array.isArray(previous.targetIds) && canResetPriority(fields) &&
-      (Object.hasOwn(fields, "targetId") && fields.targetId !== previous.targetId ||
-        fields.mode !== undefined && fields.mode !== "track")) {
+    if (Array.isArray(previous.targetIds) && !Object.hasOwn(fields, "targetIds") &&
+        (untracks || hasTarget && fields.targetId !== previous.targetId)) {
       next.targetIds = null;
       write?.("targetIds");
     }
+    if (previous.pinExpiresAt != null && !Object.hasOwn(fields, "pinExpiresAt") &&
+        (next.targetId !== previous.targetId || untracks && !hasTarget)) {
+      next.pinExpiresAt = null;
+      write?.("pinExpiresAt");
+    }
     if (fields.effect !== undefined && fields.effect !== "conceal")
       for (const key of ["concealBands", "projectBands"])
-        if (previous[key] != null && clearsBand(fields, key)) {
+        if (previous[key] != null && (clearsBand(fields, key) ||
+            key === "projectBands" && fields.effect === "project" && previous.effect !== "project" && !Object.hasOwn(fields, key))) {
           next[key] = null;
           write?.(key);
         }
     if (clearsBand(fields, "allocation") && Object.hasOwn(previous, "allocation")) {
       delete next.allocation;
       write?.("allocation");
+    }
+    if (fields.effect !== undefined && fields.effect !== previous.effect &&
+        !Object.hasOwn(fields, "bearingOffset") && Object.hasOwn(previous, "bearingOffset")) {
+      delete next.bearingOffset;
+      write?.("bearingOffset");
     }
     // Whole-system fields retask existing groups; explicit groups replace the assignments.
     if (Array.isArray(previous.groups) && !Object.hasOwn(fields, "groups"))
@@ -1103,7 +1347,7 @@ Examples:
   }
   const overrideModule = type => type === "laser" || type === "shield";
   const resetsModule = (group, m) => overrideModule(m.type) &&
-    (group?.moduleMissions?.[m.id] === null || !!group?.resetModuleMissions?.includes(m.type));
+    (group?.moduleMissions?.[m.id] === null || Array.isArray(group?.resetModuleMissions) && group.resetModuleMissions.includes(m.type));
   function patchModuleMission(m, previous, group, hull, apply = mergeMission) {
     const hullPatch = group?.systems?.[m.type], patch = group?.moduleMissions?.[m.id];
     const retained = resetsModule(group, m) ? undefined : previous && hullPatch ? apply(previous, hullPatch) : previous;
@@ -1186,7 +1430,7 @@ Examples:
       }
     }
     const revision = (captain?.revision || 0) + Number(policyChanged || briefingChanged || !!(
-      group.flight || group.systems || group.moduleMissions || group.resetModuleMissions || Object.hasOwn(group, "damageResponse")));
+      group.flight || group.systems || group.moduleMissions || group.resetModuleMissions));
     return { program, policyChanged, briefingStaged, briefingChanged, directive: {
       ...prior, issuedAt: time, revision, program: directiveProgram, flight: group.flight || prior.flight || ship?.flight,
       systems, moduleMissions } };
@@ -1196,12 +1440,20 @@ Examples:
     const next = clone(plan);
     for (const ship of next.ships || []) {
       if (!ship || typeof ship !== "object") continue;
+      const shieldStrategy = ship.systems?.shield?.strategy;
       ship.systems = defaultInactiveSystems(ship.systems ?? {}, type => ship.modules?.[type] > 0, defaults, absentDefaults);
+      for (const key of ["sensor", "deceiver", "shield", "laser"])
+        if (ship.systems?.[key]) ship.systems[key] = Physics.normalizeArcSettings(ship.systems[key]);
       for (const key of ["navigation", "shield", "laser"]) {
         if (!(ship.modules?.[key === "navigation" ? "drive" : key] > 0)) continue;
         const part = ship.systems?.[key], source = defaults?.[key];
         if (!source || part !== undefined && (!part || typeof part !== "object" || Array.isArray(part))) continue;
         ship.systems[key] = { ...clone(source), ...part };
+        if (key === "shield" && shieldStrategy === undefined) {
+          const synced = ship.modules.laser > 0;
+          ship.systems.shield.strategy = synced ? "sync-open" : "steady";
+          if (synced) Object.assign(ship.systems.shield, { syncSystem: "laser", syncGroupId: null });
+        }
       }
     }
     return next;
@@ -1267,13 +1519,15 @@ Examples:
     if (change.plan !== undefined) {
       const template = input.plan?.ships?.[0]?.systems, canonical = deploymentContext?.systemDefaults;
       const absent = canonical || template;
+      const fresh = absent?.shield ? { ...absent, shield: { ...absent.shield } } : absent;
+      if (fresh?.shield) delete fresh.shield.strategy;
       const previous = new Map((input.plan?.ships || []).map(ship => [ship.id, ship.systems]));
       const plan = Array.isArray(change.plan?.ships) ? { ...change.plan, ships: change.plan.ships.map(ship =>
-        ship?.systems === undefined ? { ...ship, systems: previous.get(ship?.id) || canonical || template } : ship) } : change.plan;
+        ship?.systems === undefined ? { ...ship, systems: previous.get(ship?.id) || fresh } : ship) } : change.plan;
       next.phase = "deployment"; next.plan = normalizeDeployment(plan, canonical || template, absent); delete next.command; delete next.turn;
       deploymentContext?.filledDefaults?.push(...deploymentDefaults(change.plan, next.plan));
     }
-    if (change.patch !== undefined || change.rollout !== undefined || change.reconfigure !== undefined || change.continue !== undefined || change.hold !== undefined || change.replaceStaged !== undefined) {
+    if (["patch", "rollout", "reconfigure", "continue", "hold", "replaceStaged", "wakeRules"].some(key => change[key] !== undefined)) {
       if (next.phase !== "orders") throw Object.assign(new Error("Ship patches and rollout require a planning boundary."), { code: "INVALID_COMMAND" });
       next.command ||= { groups: [] };
       // An acknowledgement cannot discard a staged patch unless replaceStaged:true.
@@ -1338,17 +1592,13 @@ Examples:
         if (change.patch.flightPreset !== undefined && change.patch.flight !== undefined)
           throw Object.assign(new Error("Use either patch.flightPreset or patch.flight, not both."), { code: "INVALID_COMMAND",
             issues: [{ code: "TYPED_FIELD", path: "patch.flightPreset", message: "flightPreset replaces flight.", recovery: "Remove patch.flight or patch.flightPreset." }] });
-        if (change.patch.jamming && change.patch.systems?.deceiver)
-          throw Object.assign(new Error("Use jamming or systems.deceiver in one edit, not both."), { code: "INVALID_COMMAND",
-            issues: [{ code: "TYPED_FIELD", path: "patch.jamming",
-              recovery: "Use jamming for a whole-hull jam, or systems.deceiver.groups for independent module tasks." }] });
         if (change.patch.sensorCue && change.patch.systems?.sensor)
           throw Object.assign(new Error("Use sensorCue or systems.sensor in one edit, not both."), { code: "INVALID_COMMAND",
             issues: [{ code: "TYPED_FIELD", path: "patch.sensorCue",
               recovery: "Use sensorCue to retain the selected group's settings, or author systems.sensor explicitly." }] });
         if (group.moduleMissions && change.patch.resetModuleMissions) {
           const own = projectTopology(deploymentContext?.own || [], next.command, projectAuthority);
-          const hull = own.find(s => s.id === change.shipId);
+          const { ship: hull } = resolveOwnHull(own, change.shipId);
           for (const m of hull?.inventory || [])
             if (change.patch.resetModuleMissions.includes(m.type)) delete group.moduleMissions[m.id];
           if (!Object.keys(group.moduleMissions).length) delete group.moduleMissions;
@@ -1358,8 +1608,8 @@ Examples:
           if (key === "sensorCue") {
             validate(value, sensorCue, "patch.sensorCue");
             const own = projectTopology(deploymentContext?.own || [], next.command, projectAuthority);
-            const ship = own.find(s => s.id === change.shipId);
-            if (!ship?.inventory?.some(m => m.id === value.moduleId && m.type === "sensor" && m.hp > 0))
+            const { ship } = resolveOwnHull(own, change.shipId);
+            if (!resolveOwnModule(ship?.inventory, value.moduleId, { accepts: type => type === "sensor", live: true, excludePayload: true }).module)
               throw Object.assign(new Error("sensorCue needs a live sensor on this projected own hull."), { code: "INVALID_COMMAND",
                 issues: [{ code: "SENSOR_CUE_MODULE", shipId: change.shipId, path: "patch.sensorCue.moduleId",
                   recovery: "Inspect this hull's post-reconfiguration modules and choose its live sensor ID." }] });
@@ -1371,13 +1621,6 @@ Examples:
             const expanded = selected ? { groups: settings.groups.map(g => g === selected ? { ...g, ...cue } : { ...g }) } :
               { ...settings, ...cue };
             group.systems.sensor = mergeMission(group.systems.sensor, expanded);
-          } else if (key === "jamming") {
-            validate(value, jamming, "patch.jamming");
-            group.systems ||= {};
-            group.systems.deceiver = mergeMission(group.systems.deceiver, {
-              ...value, mode: value.targetId !== undefined ? "track" : "fixed",
-              effect: "jam", signalTargetId: "self", schedule: value.schedule || { period: 2, duty: 1, phase: 0 },
-            });
           } else if (key === "flightPreset") {
             validate(value, preset, "patch.flightPreset");
             try { group.flight = presets[value.kind](value, { ...deploymentContext, shipId: change.shipId }); }
@@ -1394,7 +1637,7 @@ Examples:
             group.moduleMissions ||= {};
             for (const [id, mission] of Object.entries(value))
               group.moduleMissions[id] = mission === null || mission?.mode === "capture" ? mission :
-                mergeMission(group.moduleMissions[id] || {}, mission);
+                mergeMission(group.moduleMissions[id] || {}, normalizeModuleTask(mission));
           } else if (key === "resetModuleMissions") {
             group.resetModuleMissions = [...new Set([...(group.resetModuleMissions || []), ...value])];
           } else if (key === "captain") {
@@ -1429,6 +1672,15 @@ Examples:
       }
       if (change.rollout) Object.assign(next.command, change.rollout);
       if (change.reconfigure) next.command.reconfigure = change.reconfigure;
+      if (change.wakeRules !== undefined) {
+        const { own, bodies, wakeRules } = deploymentContext || {};
+        const prior = next.command.wakeRules;
+        const currentRules = prior ? WakeRules.validatePatch(prior, { currentRules: wakeRules }) : wakeRules;
+        const resulting = WakeRules.validatePatch(change.wakeRules, { currentRules, bodyIds: bodies?.map(b => b.id),
+          ownShipIds: own && [...own.map(s => s.id), ...(next.command.reconfigure || [])
+            .filter(op => op.kind === "separate" && op.childId !== undefined).map(op => op.childId)] });
+        next.command.wakeRules = prior ? { replace: resulting } : clone(change.wakeRules);
+      }
       if (change.patch?.pruneCaptain) {
         const group = next.command.groups.findLast(g => g.shipIds?.includes(change.shipId));
         const own = projectTopology(deploymentContext?.own || [], next.command, projectAuthority).find(s => s.id === change.shipId);
@@ -1443,7 +1695,8 @@ Examples:
   function shadowCorrection(ship, patch = {}) {
     const correction = {}, copy = clone;
     for (const m of (ship.inventory || []).filter(m => m.hp > 0)) {
-      const groups = patch.systems?.[m.type]?.groups || ship.systems?.[m.type]?.groups;
+      const hullPatch = patch.systems?.[m.type];
+      const groups = Object.hasOwn(hullPatch || {}, "groups") ? hullPatch.groups : ship.systems?.[m.type]?.groups;
       const group = groups?.find(g => g.moduleIds?.includes(m.id));
       for (const effect of settingEffects(ship, m, patch)) {
         if (effect.owner.kind === "rule") continue;
@@ -1464,7 +1717,7 @@ Examples:
     return !group.flight || group.flight.mode === "coast" || terminalCoast(group.flight, 0);
   }
   function hasOrder(group) {
-    return !!(group.flight || group.captain || group.briefing || Object.hasOwn(group, "damageResponse") ||
+    return !!(group.flight || group.captain || group.briefing ||
       Object.keys(group.moduleMissions || {}).length || group.resetModuleMissions?.length ||
       typeof group.systems?.surfaceAvoidance === "boolean" ||
       Object.values(group.systems || {}).some(patch => patch && typeof patch === "object" && Object.keys(patch).length));
@@ -1480,17 +1733,100 @@ Examples:
         flight.mode === "burn" && time >= flight.startedAt + flight.duration ? "complete-coasting" : "active"),
       layer: ship.layer ?? 0 };
   }
-  function sequenceInProgress(ship) {
-    const index = ship.flightProgress?.index ?? 0;
-    return ship.flight?.mode === "sequence" && !["failed", "complete", "completed"].includes(ship.flightProgress?.status) &&
-      index < (ship.flight.legs?.length ?? 0) && !terminalCoast(ship.flight, index);
+  function timedFlight(flight) {
+    const mode = flight.mode;
+    return (mode === "coast" || mode === "burn" || mode === "escape" || mode === "evasive") && !flight.until;
   }
-  function taskSummary(ship, time = 0) {
+  // Follow the normal completion path only. A timeout bounds a gate; it doesn't
+  // predict success or activate an onFailure branch before the engine does.
+  function remainingExecutableLegs(ship, time, includeElapsedTimedPrefix = false) {
+    const flight = ship.flight, progress = ship.flightProgress, sequence = flight?.mode === "sequence";
+    if (!flight || ship.alive === false || progress?.failure || progress?.goal?.failed ||
+        ["failed", "complete", "completed", "complete-coasting", "invalid", "stale", "stalled",
+          "waiting-for-navigation"].includes(progress?.status)) return [];
+    const index = sequence ? progress?.index ?? 0 : 0, legs = sequence ? flight.legs || [] : [flight];
+    const liveModule = type => !Array.isArray(ship.inventory) ||
+      ship.inventory.some(m => m.type === type && m.hp > 0 && !m.payloadId);
+    const powered = liveModule("drive"), result = [];
+    const startedAt = sequence ? progress?.startedAt ?? flight.startedAt : flight.startedAt;
+    if (Number.isFinite(time) && Number.isFinite(startedAt) && time < startedAt) return result;
+    for (let i = index; i < legs.length; i++) {
+      const leg = i === index ? progress?.breachTerminal ?? legs[i] : legs[i];
+      if (!leg) break;
+      const translates = ["translate", "crash-translate", "breach-intercept"].includes(leg.mode);
+      if (translates && carriesCargo(ship)) break;
+      if (!powered && leg.mode !== "capture" && leg.mode !== "coast" && !(leg.mode === "burn" && leg.power === 0) &&
+          !(i === index && leg.mode === "rendezvous" && leg.shipId && ship.docking?.status === "dwelling") &&
+          !(i === index && progress?.breachTerminal && leg._breachBallistic)) break;
+      if (leg.mode === "capture" && (!liveModule("capture") || leg.bodyId && ship.captureTarget?.bodyId === leg.bodyId &&
+          ship.captureTarget.status === "invalidated")) break;
+      if (i === index && (leg.mode === "rendezvous" && leg.shipId && ship.docking?.status === "failed" ||
+          translates && ship.translationFailure)) break;
+      const timed = timedFlight(leg), bound = timed ? leg.duration : leg.timeout;
+      const bounded = Number.isFinite(bound) && bound >= 0;
+      if (i === index && bounded && (sequence || timed) && Number.isFinite(startedAt) && time >= startedAt + bound &&
+          !(includeElapsedTimedPrefix && timed && i + 1 < legs.length)) break;
+      result.push(leg);
+      if (!bounded || leg.mode === "formation" && leg.maintainStation) break;
+    }
+    return result;
+  }
+  function sequenceInProgress(ship, time) {
+    if (ship.flight?.mode !== "sequence") return false;
+    // At a timed boundary the engine may not yet have published the next index.
+    // The pending goal still constitutes a task, not a ballistic coast.
+    const legs = remainingExecutableLegs(ship, time, true), first = legs[0];
+    return !!first && (first.mode !== "coast" || first.until || Number.isFinite(first.duration));
+  }
+  function ballisticDeparture(ship, time, context) {
+    const publicBodies = context?.bodies, rules = context?.rules;
+    if (!Array.isArray(publicBodies) || ship.alive === false || (ship.layer ?? 0) !== 0 ||
+        !(ship.x * ship.vx + ship.y * ship.vy > 0) || sequenceInProgress(ship, time)) return false;
+    const f = ship.flight || { mode: "coast" }, p = ship.flightProgress;
+    const complete = ["complete", "completed"].includes(p?.status);
+    const leg = f.mode === "sequence" ? complete ? f.legs?.at(-1) : f.legs?.[p?.index ?? 0] : f;
+    const coasting = !leg || leg.mode === "coast" ||
+      leg.mode === "burn" && (leg.power === 0 || f.mode !== "sequence" && time >= leg.startedAt + leg.duration) ||
+      p?.status === "failed" && ["sequence", "strike"].includes(f.mode) ||
+      complete && f.mode === "sequence" && !["orbit", "rendezvous", "waypoint", "station"].includes(leg.mode) &&
+        !(leg.mode === "formation" && leg.maintainStation);
+    if (!coasting) return false;
+    try {
+      // Production observations carry the same public Kepler catalogue as adjudication.
+      const bodies = publicBodies.some(b => b.mu === undefined) ? publicBodies.map(b => ({ ...b, mu: b.mu ?? 0 })) : publicBodies;
+      let physics = Celestial.createEphemeris(bodies);
+      if (bodies.some(b => !b.parentId && (b.x || b.y || b.vx || b.vy))) {
+        // Standalone snapshots can supply independent linear bodies instead of a Kepler catalogue.
+        if (bodies.some(b => b.parentId || ![b.x, b.y, b.vx ?? 0, b.vy ?? 0].every(Number.isFinite))) return false;
+        const byId = new Map(bodies.map(b => [b.id, b]));
+        const pose = (id, t) => {
+          const b = byId.get(id), vx = b.vx ?? 0, vy = b.vy ?? 0;
+          return { x: b.x + vx * (t - time), y: b.y + vy * (t - time), vx, vy };
+        };
+        physics = { pose, gravity(state, t) {
+          let x = 0, y = 0;
+          for (const b of bodies) {
+            const q = pose(b.id, t), dx = q.x - state.x, dy = q.y - state.y;
+            const pull = b.mu / Math.max(b.radius, Math.hypot(dx, dy)) ** 3;
+            x += dx * pull; y += dy * pull;
+          }
+          return { x, y };
+        } };
+      }
+      return Kinematics.outboundCoast(bodies, physics, ship, time, rules?.outerRadius ?? 4000000,
+        rules?.maxSpeed ?? Parameters.maxSpeed, 2048) === true;
+    } catch (error) {
+      if (error.code !== "INVALID_CATALOG" && error.code !== "INVALID_EPOCH") throw error;
+      return false;
+    }
+  }
+  function taskSummary(ship, time = 0, context) {
     const f = ship.flight || { mode: "coast" }, progress = ship.flightProgress;
     const complete = ["complete", "completed"].includes(progress?.status);
     const leg = f.mode === "sequence" ? complete ? f.legs?.at(-1) : f.legs?.[progress?.index ?? 0] : f;
     const failed = progress?.status === "failed";
-    const persistent = ["orbit", "rendezvous", "waypoint", "station", "capture", "formation"];
+    const maintains = ["orbit", "rendezvous", "waypoint", "station"].includes(leg?.mode) ||
+      leg?.mode === "formation" && leg.maintainStation;
     const endedBurn = leg?.mode === "burn" && Number.isFinite(leg.startedAt ?? progress?.startedAt) &&
       time >= (leg.startedAt ?? progress.startedAt) + leg.duration;
     const live = (ship.inventory || []).filter(m => m.hp > 0);
@@ -1502,8 +1838,11 @@ Examples:
             type === "laser" ? s.enabled !== false && (s.targetId || s.targetIds?.length) :
               s.effect && s.effect !== "none" && (s.targetId || s.bodyId || s.signalTargetId && s.signalTargetId !== "self")))));
     const moduleTask = live.some(m => (m.mission || m.captureState?.flight)?.mode === "capture" && !m.cargo);
-    const idle = !sequenceInProgress(ship) && (failed || !leg || leg.mode === "coast" || endedBurn || complete && !persistent.includes(leg.mode)) &&
-      !moduleTask && !assignedSystems;
+    const loaded = carriesCargo(ship) || context?.relic?.ownCargo?.some(c => live.some(m => m.id === c.moduleId && m.type === "capture"));
+    const running = sequenceInProgress(ship, time);
+    const idle = !running && (failed || !leg || leg.mode === "coast" || endedBurn ||
+      (complete ? !maintains : f.mode === "sequence" || !remainingExecutableLegs(ship, time).length)) &&
+      !moduleTask && !assignedSystems && !(loaded && ballisticDeparture(ship, time, context));
     const since = !idle ? null : failed ? progress?.failure?.time :
       endedBurn ? (leg.startedAt ?? progress.startedAt) + leg.duration :
         complete ? progress?.transitions?.at(-1)?.time : progress?.startedAt ?? f.startedAt;
@@ -1638,8 +1977,28 @@ Examples:
         basis: "Current own geometry; five-second conservative navigation margin. No enemy position or occupancy used." }];
     });
   }
+  function dockReady(source, target) {
+    return source.alive !== false && target.alive !== false && (source.layer ?? 0) === (target.layer ?? 0) &&
+      !!source.localFleet?.members?.some(row => row.shipId === target.id && row.ready);
+  }
+  function resolveOwnHull(own, id, { side, receiver, allowSelf = !!receiver, sameLayer = false,
+    stagedIds, friendly, physical = false } = {}) {
+    const targetId = allowSelf && id === "self" ? receiver?.id : id;
+    const eligible = s => s.id === targetId && (side === undefined || s.side === side) &&
+      s.alive !== false && !s.ended && (!physical || s.inventory?.length);
+    const ship = own instanceof Set ? (own.has(targetId) || stagedIds?.has(targetId) ? { id: targetId } : null) :
+      own?.find(eligible) ?? (friendly && !friendly.ended && friendly.alive !== false ? friendly : null);
+    if (!ship || !allowSelf && targetId === receiver?.id) return { id: targetId, ship: null, reason: "unavailable" };
+    if (sameLayer && (receiver?.layer ?? 0) !== (ship.layer ?? 0)) return { id: targetId, ship: null, reason: "layer" };
+    return { id: targetId, ship, reason: null };
+  }
+  function resolveOwnModule(inventory, id, { accepts = () => true, live = false, excludePayload = false } = {}) {
+    const eligible = m => accepts(m.type) && (!live || m.hp === undefined || m.hp > 0) && (!excludePayload || !m.payloadId);
+    const modules = inventory instanceof Map ? [...inventory].map(([id, type]) => ({ id, type })) : inventory || [];
+    return { module: modules.find(m => m.id === id && eligible(m)) ?? null, alternatives: () => modules.filter(eligible).map(m => m.id) };
+  }
   // Inventory/task projection only. Coupling, IDs and physical geometry remain engine validation's job.
-  function projectTopology(own, command = {}, projectAuthority = null) {
+  function projectTopology(own, command = {}, projectAuthority = null, { assumeDocked = false } = {}) {
     command ??= {};
     const ships = own.map(ship => ({ ...ship, inventory: ship.inventory?.slice(),
       systems: { ...ship.systems } }));
@@ -1666,7 +2025,7 @@ Examples:
       ship.carryingRelic = ship.cargoCount > 0;
     };
     for (const op of command.reconfigure || []) {
-      const source = ships.find(ship => ship.id === op.shipId);
+      const { ship: source } = resolveOwnHull(ships, op.shipId);
       if (!source?.inventory) continue;
       const incoming = tasks(source);
       if (op.kind === "separate") {
@@ -1677,7 +2036,7 @@ Examples:
         const child = { ...source, id, systems: { ...source.systems }, flight: { mode: "coast" }, flightProgress: undefined,
           inventory: source.inventory.filter(module => op.moduleIds.includes(module.id)) };
         delete child.systems.surfaceAvoidance;
-        delete child.captain; delete child.captainReview;
+        delete child.captain; delete child.captainReview; delete child.localFleet; delete child.docking;
         child.captain = { program: { ...CaptainSchema.standingOrders(),
           authoritySource: "split-default" }, topologyAuthority: { source: "split-default", splitFrom: source.id,
           inheritedFlightPermission: false, removedModes: [], removedSystems: [], removedEntries: [] } };
@@ -1693,11 +2052,17 @@ Examples:
             source: "topology-inherited", removedModes: projected.removedModes, removedSystems: projected.removedSystems,
             removedEntries: projected.removedEntries } };
         }
-      } else if (op.kind === "transfer" || op.kind === "merge") {
-        const target = ships.find(ship => ship.id === op.targetId);
+      } else if (op.kind === "cancel-dock") delete source.docking;
+      else if (op.kind === "dock") {
+        const { ship: target } = resolveOwnHull(ships, op.targetId);
         if (!target?.inventory) continue;
+        if (!assumeDocked && !dockReady(source, target)) {
+          source.docking = { targetId: target.id, status: "rendezvous", dwell: 0,
+            ...(op.moduleIds ? { moduleIds: op.moduleIds.slice() } : {}) };
+          continue;
+        }
         revokeConsent(source); revokeConsent(target);
-        const moduleIds = op.kind === "merge" ? source.inventory.map(m => m.id) : op.moduleIds;
+        const moduleIds = op.moduleIds ?? source.inventory.map(m => m.id);
         const settings = tasks(target);
         for (const type of ["sensor", "deceiver"]) {
           settings[type] = settings[type].slice();
@@ -1711,8 +2076,8 @@ Examples:
         }
         target.inventory.push(...source.inventory.filter(module => moduleIds.includes(module.id)));
         source.inventory = source.inventory.filter(module => !moduleIds.includes(module.id));
-        if (!source.inventory.length) source.assemblyTargetId = target.id;
-        if (op.kind === "merge") source.mergedInto = target.id;
+        delete source.docking;
+        if (!source.inventory.length) source.assemblyTargetId = source.mergedInto = target.id;
         setTasks(source, incoming); setTasks(target, settings);
         for (const member of [source, target]) if (member.captain?.program && projectAuthority) {
           const projected = projectAuthority(member.captain.program, member);
@@ -1743,6 +2108,44 @@ Examples:
     return { ...command, hold: holdIds(command, { unique: false }),
       holdPurposes: [...(Array.isArray(command.holdPurposes) ? command.holdPurposes : []), ...stated.map(holdPurposeEntry)] };
   }
+  function patternParticipantConflict(before, after, shipIds, { fleetBrief = false, patternInstances = [] } = {}) {
+    const ids = new Set(shipIds);
+    const operations = command => (command.reconfigure || []).filter(op =>
+      ids.has(op.shipId) || ids.has(op.targetId) || ids.has(op.childId));
+    if (!samePolicyFields(operations(before), operations(after))) return true;
+    if (patternInstances.length) {
+      const instanceIds = new Set(patternInstances.filter(row =>
+        ids.has(row.leadId) || row.slots.some(slot => ids.has(slot.shipId))).map(row => row.id));
+      for (const key of ["patternDirectives", "patternRecalls"]) {
+        const relevant = command => (command[key] || []).filter(row => instanceIds.has(row.instanceId));
+        if (!samePolicyFields(relevant(before), relevant(after))) return true;
+      }
+    }
+    before = normalizeCaptainBriefings(normalizeHold(before));
+    after = normalizeCaptainBriefings(normalizeHold(after));
+    const rows = (command, key, id) => (command[key] || []).flatMap(({ shipIds, ...patch }) =>
+      shipIds.includes(id) ? [patch] : []);
+    const count = (command, key, id) => (command[key] || []).filter(shipId => shipId === id).length;
+    for (const id of ids) {
+      const prior = rows(before, "groups", id), next = rows(after, "groups", id);
+      let continued = count(after, "continue", id);
+      // Seal-time briefAll only fills a missing brief and may replace a continue acknowledgement.
+      if (fleetBrief && next.length === 1 && prior.length <= 1 && prior[0]?.briefing === undefined) {
+        const { briefing, ...patch } = next[0];
+        if (typeof briefing === "string" && briefing.trim()) {
+          if (prior.length) next[0] = patch;
+          else if (!Object.keys(patch).length) {
+            next.pop();
+            if (!continued) continued = count(before, "continue", id);
+          }
+        }
+      }
+      if (!samePolicyFields(prior, next) || continued !== count(before, "continue", id) ||
+          count(before, "hold", id) !== count(after, "hold", id) ||
+          !samePolicyFields(rows(before, "holdPurposes", id), rows(after, "holdPurposes", id))) return true;
+    }
+    return false;
+  }
   function pruneHoldPurposes(command, removed) {
     if (!command.holdPurposes) return;
     command.holdPurposes = command.holdPurposes.map(entry => ({ ...entry, shipIds: entry.shipIds.filter(id => !removed.has(id)) }))
@@ -1755,14 +2158,14 @@ Examples:
       return shipIds.length ? [{ ...entry, shipIds }] : [];
     })());
   }
-  function orderCoverage(own, command = {}, time = 0, patternShipIds = []) {
+  function orderCoverage(own, command = {}, time = 0, patternShipIds = [], context) {
     command ??= {};
     const ships = projectTopology(own, command);
     const addressed = new Set([...patternShipIds, ...(command.continue || []), ...holdIds(command), ...(command.groups || [])
       .filter(hasOrder).flatMap(group => group.shipIds)]);
     const commandable = ships.filter(ship => ship.alive !== false &&
       (!ship.inventory || ship.inventory.some(module => module.hp > 0)));
-    const summary = ship => ({ shipId: ship.id, ...standingOrderSummary(ship, time), ...taskSummary(ship, time) });
+    const summary = ship => ({ shipId: ship.id, ...standingOrderSummary(ship, time), ...taskSummary(ship, time, context) });
     const continued = commandable.filter(ship => command.continue?.includes(ship.id) && !patternShipIds.includes(ship.id)).map(summary);
     return { total: commandable.length, addressed: commandable.filter(ship => addressed.has(ship.id)).length,
       unaddressed: commandable.filter(ship => !addressed.has(ship.id)).map(summary),
@@ -1789,7 +2192,7 @@ Examples:
   }
   function wireSchema(definition, { compactRefs = false } = {}) {
     const counts = new Map(), seen = new Set(), labels = new Map([
-      [flight, "flight"], [leg, "flightLeg"], [systems, "systemsPatch"], [doctrine, "captainDoctrine"],
+      [flight, "flight"], [delegatedFlight, "delegatedFlight"], [leg, "flightLeg"], [systems, "systemsPatch"], [doctrine, "captainDoctrine"],
       [captain, "captainProgram"], [authority, "captainAuthority"], [point, "positionVelocity"],
       [schedule, "dutySchedule"], [watch, "captainWatch"], [scopedOrders, "scopedOrders"],
       ...Object.entries(settings).map(([name, schema]) => [schema, `${name}Mission`])]);
@@ -1913,20 +2316,22 @@ Examples:
   function moduleSettings(ship, m, patch = null) {
     const hull = mergeMission(ship.systems?.[m.type] || {}, patch?.systems?.[m.type] || {});
     if (["sensor", "deceiver"].includes(m.type)) {
-      let settings = hull.groups?.find(g => g.moduleIds.includes(m.id)) || hull;
+      let settings = hull.groups?.find(g => g.moduleIds?.includes(m.id)) || hull.groups?.find(g => !g.moduleIds) || hull;
       const exact = patch?.moduleMissions?.[m.id];
-      if (m.type === "deceiver" && exact !== undefined) settings = exact === null ? hull : mergeMission(settings, exact);
-      return Object.fromEntries(Object.entries(settings).filter(([k]) => !["id", "name", "moduleIds", "groups"].includes(k)));
+      if (exact !== undefined) settings = exact === null ? hull : mergeMission(settings, normalizeModuleTask(exact));
+      return Object.fromEntries(Object.entries(settings).filter(([k]) =>
+        !["id", "name", "moduleIds", "groups", "excludeFromFusion"].includes(k)));
     }
     if (overrideModule(m.type)) return { ...patchModuleMission(m, m.mission, patch, hull) };
     return { ...(patch?.moduleMissions?.[m.id] !== undefined ? patch.moduleMissions[m.id] : m.mission || hull) };
   }
   function moduleOwner(ship, m, field, patch, time = null) {
     const hullPatch = patch?.systems?.[m.type];
-    const grouped = ["sensor", "deceiver"].includes(m.type) &&
-      (hullPatch?.groups || ship.systems?.[m.type]?.groups)?.some(g => g.moduleIds?.includes(m.id));
+    const groupsWritten = Object.hasOwn(hullPatch || {}, "groups");
+    const groups = groupsWritten ? hullPatch.groups : ship.systems?.[m.type]?.groups;
+    const grouped = ["sensor", "deceiver"].includes(m.type) && groups?.some(g => g.moduleIds?.includes(m.id));
     if (grouped) {
-      if (hullPatch?.groups || Object.hasOwn(hullPatch || {}, field) || patch?.moduleMissions?.[m.id] === null ||
+      if (groupsWritten || Object.hasOwn(hullPatch || {}, field) || patch?.moduleMissions?.[m.id] === null ||
           Object.hasOwn(patch?.moduleMissions?.[m.id] || {}, field))
         return { kind: "commander", status: "staged-not-installed", at: time };
       const groupOwner = m.missionOwners?.groups || ship.systemOwners?.[m.type]?.groups;
@@ -1935,7 +2340,7 @@ Examples:
         fieldOwner : groupOwner || { kind: "commander" };
     }
     const draft = Object.hasOwn(patch?.moduleMissions?.[m.id] || {}, field) ||
-      !!hullPatch?.groups || Object.hasOwn(hullPatch || {}, field) ||
+      groupsWritten || Object.hasOwn(hullPatch || {}, field) ||
       patch?.resetModuleMissions?.includes(m.type) || patch?.moduleMissions?.[m.id] === null;
     return draft ? { kind: "commander", status: "staged-not-installed", at: time } :
       m.missionOwners?.[field] || (grouped ? ship.systemOwners?.[m.type]?.groups : null) ||
@@ -2035,7 +2440,6 @@ Examples:
     for (const [type, fields] of Object.entries(patch?.systems || {})) systems[type] = mergeMission(systems[type], fields);
     const probe = { ...ship, systems }, orders = response.orders || {}, rows = [];
     const ranging = response.ranging || (response.fireQuality?.actions?.includes("range") ? response.fireQuality : null);
-    const protectedCues = ranging ? CaptainSchema.commanderSensorCues(probe) : [];
     for (const m of (ship.inventory || []).filter(m => m.hp > 0)) {
       const current = moduleSettings(ship, m, patch), hull = systems[m.type] || {};
       const group = ["sensor", "deceiver"].includes(m.type) && hull.groups?.find(g => g.moduleIds.includes(m.id));
@@ -2045,34 +2449,33 @@ Examples:
         const c = ranging;
         if (response.fireQuality && !(c.sensorModuleIds || []).includes(m.id)) continue;
         if (c.groupIds?.length && !c.groupIds.includes(group?.id || "sensor-all")) continue;
-        const gate = !c.allowCueOverride && protectedCues.some(p => p.moduleId === m.id) ? "commander-cue-protected" :
-          !c.allowScheduleOverride && (group || current.schedule) ? "sensor-schedule-protected" : null;
-        rows.push({ responseId: response.id, moduleId: m.id, field: "sensor.groups", owner: ownerOf("groups"),
-          status: gate ? "shadowed" : group ? "through-group" : "hull", ...(gate ? { reason: "write-shadowed", gate } : {}),
-          proposed: { mode: "fixed", heading: "fresh delivered bearing/reacquisition", width: c.width, active: c.active,
-            duty: c.duty }, effective: { mode: current.mode, heading: current.heading, width: current.width, active: current.active },
-          ...(group ? { groupId: group.id } : {}),
-          recovery: gate ? `Keep ${group ? `group:${group.id}` : "the explicit sensor owner"}, or authorize ranging on ${response.ranging ? group?.id || "sensor-all" : m.id} with ${response.ranging ? "groupIds" : "sensorModuleIds"} and the required allowCueOverride/allowScheduleOverride flags.` :
-            "The response writes the selected eligible group; unselected groups keep their missions. A passed route is not a fired trigger." });
+        const proposed = response.ranging ? {
+          mode: "fixed", targetId: null, heading: "fresh delivered bearing/reacquisition", width: c.width,
+          ...(!c.reacquireOnly ? { active: c.active, schedule: { period: 2, duty: c.duty, phase: "trigger epoch modulo 2s" } } : {})
+        } : { mode: "track", targetId: "delivered fire target", width: c.width, focusWidth: c.width, active: true, schedule: null };
+        rows.push({ responseId: response.id, moduleId: m.id, field: "sensor.groups",
+          owner: ownerOf("groups"), status: group ? "through-group" : "hull", proposed,
+          effective: Object.fromEntries(Object.keys(proposed).map(field => [field, current[field] ?? null])),
+          ...(group ? { groupId: group.id } : {}) });
       }
-      const projected = moduleSettings(probe, m, orders);
+      const projected = moduleSettings(probe, { ...m, mission: current }, orders);
       const projectedGroup = ["sensor", "deceiver"].includes(m.type) &&
         mergeMission(hull, orders.systems?.[m.type] || {}).groups?.find(g => g.moduleIds.includes(m.id));
       for (const [scope, fields] of [["hull", orders.systems?.[m.type]], ["module", orders.moduleMissions?.[m.id]]])
         for (const [field, proposed] of Object.entries(fields || {})) {
           if (field === "groups") continue;
-          const shadowed = JSON.stringify(projected[field] ?? null) !== JSON.stringify(proposed ?? null);
-          if (!shadowed && !group && !m.mission) continue;
-          const winner = shadowed && Object.hasOwn(orders.moduleMissions?.[m.id] || {}, field) ?
+          const overridden = scope === "hull" && (Object.hasOwn(orders.moduleMissions?.[m.id] || {}, field) ||
+            Object.hasOwn(orders.systems?.[m.type] || {}, "groups") && projectedGroup) &&
+            JSON.stringify(projected[field] ?? null) !== JSON.stringify(proposed ?? null);
+          if (!overridden && !group && !m.mission && scope === "hull") continue;
+          const winner = overridden && Object.hasOwn(orders.moduleMissions?.[m.id] || {}, field) ?
             { kind: "captain-response", id: response.id, scope: `module:${m.id}` } :
-            shadowed && projectedGroup && JSON.stringify(projectedGroup[field] ?? null) !== JSON.stringify(current[field] ?? null) ?
+            overridden && projectedGroup ?
               { kind: "captain-response", id: response.id, scope: `group:${projectedGroup.id}` } : ownerOf(field);
           rows.push({ responseId: response.id, moduleId: m.id, field: `${m.type}.${field}`, authoredScope: scope,
-            status: shadowed ? "shadowed" : group ? "through-group" : "through-module",
-            ...(shadowed ? { reason: "write-shadowed" } : {}), owner: winner,
-            proposed, effective: projected[field] ?? null, ...(projectedGroup ? { groupId: projectedGroup.id } : {}),
-            recovery: projectedGroup ? `Write systems.${m.type}.groups['${projectedGroup.id}'].${field}; retain the other group entries.` :
-              `Write moduleMissions['${m.id}'].${field}, or explicitly clear that module override.` });
+            status: overridden ? "same-order-override" : projectedGroup ? "through-group" : "through-module",
+            owner: winner, proposed, effective: projected[field] ?? null,
+            ...(projectedGroup ? { groupId: projectedGroup.id } : {}) });
         }
     }
     return rows;
@@ -2085,7 +2488,9 @@ Examples:
       for (const id of moduleIds) row.moduleIds.add(id);
       sets.set(key, row);
     };
-    if (r.evasion) add("flight", `lateral burn ${r.evasion.power}×${r.evasion.duration}s then prior flight`);
+    if (r.pickupEscape?.allowFlightChange) add("flight", "escape on own layer-zero pickup; no automatic return");
+    else if (r.evasion) add("flight", `${r.evasion.direction || "lateral"} burn ${r.evasion.power}×${r.evasion.duration}s; ${
+      r.evasion.return === false ? "no automatic return" : "resume prior flight"}`);
     else if (r.laneClearance) add("flight", "bounded rated lateral burn; capture held; resume prior clocks");
     else if (r.launch) add("flight", "strike on delivered ranged target; ordinary fuse/arming");
     else if (r.protectedTerminal) add("flight", "received fire/damage only: bounded jink then saved strike/clocks");
@@ -2106,16 +2511,16 @@ Examples:
         ...(c.actions?.includes("face") ? ["heading"] : [])])
         add(`laser.${field}`, "authored receiver-local fire contingency only", c.moduleIds);
       if (c.sensorModuleIds?.length) add("sensor.active", r.coldHunter ? "passive until actual own first fire" : "authored ranging only", c.sensorModuleIds);
-      if (r.fireQuality?.actions.includes("range")) for (const field of ["mode", "targetId", "width", "focusWidth"])
+      if (r.fireQuality?.actions.includes("range")) for (const field of ["mode", "targetId", "width", "focusWidth", "schedule"])
         add(`sensor.${field}`, "authored timed ranging cue", c.sensorModuleIds);
       if (c.lateral) add("flight", "authored bounded lateral burn; capture held; ordinary clearance and prior-flight restoration");
     }
     if (r.payloadDefense?.laser) {
-      add("laser.mode", "track delivered threat; explicit commander lists protected", live("laser"));
+      add("laser.mode", "track delivered threats", live("laser"));
       add("laser.targetIds", "qualifying receiver-local threats", live("laser"));
     }
     if (r.payloadDefense?.shield || r.steadyShield) {
-      add("shield.enabled", true, live("shield"));
+      if (!r.steadyShield?.facingOnly) add("shield.enabled", true, live("shield"));
       add("shield.heading", "fresh received beam or delivered threat bearing", live("shield"));
     }
     if (r.protectedTerminal) {
@@ -2357,7 +2762,7 @@ Examples:
   function presetParametersFor(name) {
     return object(Object.fromEntries(CaptainSchema.presetParams(name).map(key => {
       if (!Object.hasOwn(captainParameters.properties, key)) throw new Error(`Missing typed preset parameter ${name}.${key}`);
-      return [key, captainParameters.properties[key]];
+      return [key, presetParamOverrides[name]?.[key] ?? captainParameters.properties[key]];
     })));
   }
   // Exponentially scaled modified Bessel I0 (Abramowitz & Stegun 9.8.1/9.8.2).
@@ -2381,6 +2786,16 @@ Examples:
     return Math.min(1, Math.max(0, sum * h / 3));
   }
   const strikeGuidanceCapSeconds = flight => Math.min(flight.timeout ?? Infinity, flight.horizon ?? 21600);
+  const captainFlightLocked = (ship, time) => {
+    const flight = ship.flight, progress = ship.flightProgress;
+    if (flight?.captainFlightLock !== "until-pass" || ship.alive === false || progress?.status === "complete" ||
+        progress?.status === "failed" || progress?.fallbacks?.length) return false;
+    if (flight.mode === "burn") return time < flight.startedAt + flight.duration;
+    if (flight.mode === "strike") return !ship.interceptPlan?.execution?.terminalReason;
+    if (flight.mode !== "sequence") return false;
+    const leg = flight.legs[progress?.index ?? 0];
+    return !!leg && (!timedFlight(leg) || Number.isFinite(leg.duration));
+  };
   // Scalar strike extrapolation from the reported state epoch, which may already include filter process noise.
   function strikePositionSigma(contact, time, accelerationNoise = Parameters.assumedAcceleration) {
     const epoch = contact?.stateEpoch ?? contact?.epoch, dt = time - epoch;
@@ -2430,23 +2845,24 @@ Examples:
       validAt(docking.completedAt) ? docking.completedAt : null;
     return { targetId, status: paired ? docking.status : "unassessed", limits, jointHullCoverage,
       firstSampledMatchAt: match?.time ?? null, completedDwellAt: completedAt,
-      associationAt: paired && docking.status === "local-fleet" ? completedAt : null,
+      associationAt: paired && ["local-fleet", "transferred"].includes(docking.status) ? completedAt : null,
       mergeAt: paired && docking.status === "merged" ? completedAt : null,
-      transferRequiresCoupledBoundary: true,
+      transferAt: paired && docking.status === "transferred" ? completedAt : null,
       basis: jointHullCoverage ?
-        "Integrated own rendezvous proof; sampled matching is not completed dwell, fleet association or a queued module transfer." :
-        "Receiver-local route only; delivered friendly navigation cannot certify joint docking. Ask the commander to preview both own hulls and a coupled transfer boundary." };
+        "Integrated own docking forecast; sampled matching alone is not completed coupling." :
+        "Receiver-local route only; delivered friendly navigation cannot verify joint docking. Ask the commander to preview both own hulls." };
   }
-  return { publicPlanningInputs, concession, routeTarget, object, array, flight, leg, systems, settings, moduleMissions, resetModuleMissions, damageResponse, watch, captain, responseEvents, escalationEvents,
+  return { publicPlanningInputs, concession, routeTarget, object, array, flight, delegatedFlight, leg, systems, settings, moduleMissions, resetModuleMissions, watch, captain, responseEvents, escalationEvents,
     actionTemplate, captainOption, captainWake, captainOrderFields, setCaptainOrders, presetParametersFor,
     capability, permits, permittedTemplate, permittedResponse, actionVariant, preparedResponse,
     evasionBudget, evasionNumbers, evasionBurn, payloadBurn, authoredBurnBounds, burnExcess, delegatedBounds, fitsNumber,
-    reflexNumbers, lateralNumbers,
+    reflexNumbers, lateralNumbers, normalizeArcWidth: Physics.normalizeArcWidth, normalizeDeceiver, normalizeModuleTask,
     doctrineEligibleAt, doctrineDwellIssue,
     childOrders, separation, scopedOrders, patch, editPatch, preset, presets, reconfigure, reconfigureChildId, validSeparationChildId, hypotheses, command, patternPreview, strikeEnvelope,
     missileStrikeRequest, quickFallbackMaxSeconds, strikeSupport, strikeRequest, strikeSolve, strikeStage, strikeAbort, stageFormationRole, strikePresets,
-    arrivalGroup, deployFormed, deployment, deploymentFor, validation, edit, forObservation, validate, compose, wireSchema, rangeGate, ballisticAim, projectTopology, canHoldWithGroup,
-    ownerLabel, overrideModule, moduleOrderPreview, moduleOrderLine, orderOwnership, ownerView, responseScope, shieldScheduleDiagnostics, normalizeDeployment, deploymentDefaults, defaultInactiveSystems, captureApproach, captureConditions, brakingEstimate, gatewayRoutes, standaloneStrikeTerrain, standaloneStrikeImpactDiagnostics, forecastDiagnostics, forecastResult, standingOrderSummary, sequenceInProgress, taskSummary, deploymentPosition, deploymentPositions, deploymentSlots, defenderPlacement, defenderPlacementIssue, formedRadialIssue, friendlySectorWarnings, orderCoverage, holdIds, normalizeHold, withoutHeld, idleWarnings, hasOrder,
-    strikeGuidanceCapSeconds, strikePositionSigma, fuseQuality, fusePassReport, rendezvousForecast, circularHitProbability, editForPhase, validateEditPhase, expandShieldStagger, responseWrites, responseAudit, responseWriteRoutes, moduleSettings, moduleOwner, mergeMission, settingEffects, shadowCorrection,
-    effectiveCaptainDirective, withCaptainBriefing, executableCaptainProgram, patchModuleMission, resetsModule, normalizeCaptainBriefings };
+    arrivalGroup, deployFormed, deployment, deploymentFor, validation, edit, forObservation, validate, compose, wireSchema, rangeGate, ballisticAim, coordinateSalvo, projectTopology, resolveOwnHull, resolveOwnModule, canHoldWithGroup,
+    ownerLabel, overrideModule, moduleOrderPreview, moduleOrderLine, orderOwnership, ownerView, responseScope, shieldScheduleDiagnostics, normalizeDeployment, deploymentDefaults, defaultInactiveSystems, captureApproach, captureConditions, brakingEstimate, gatewayRoutes, ftlTransit, bodyClearEscapeHeading, standaloneStrikeTerrain, standaloneStrikeImpactDiagnostics, forecastDiagnostics, forecastResult, standingOrderSummary, timedFlight, remainingExecutableLegs, sequenceInProgress, ballisticDeparture, taskSummary, deploymentPosition, deploymentPositions, deploymentSlots, defenderPlacement, defenderPlacementIssue, formedRadialIssue, friendlySectorWarnings, orderCoverage, holdIds, normalizeHold, withoutHeld, idleWarnings, hasOrder,
+    strikeGuidanceCapSeconds, captainFlightLocked, strikePositionSigma, fuseQuality, fusePassReport, rendezvousForecast, circularHitProbability, editForPhase, validateEditPhase, expandShieldStagger, responseWrites, responseAudit, responseWriteRoutes, moduleSettings, moduleOwner, mergeMission, settingEffects, shadowCorrection,
+    effectiveCaptainDirective, withCaptainBriefing, executableCaptainProgram, patchModuleMission, resetsModule, samePolicyFields,
+    normalizeCaptainBriefings, patternParticipantConflict };
 });

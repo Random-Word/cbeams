@@ -52,7 +52,7 @@
     "groups-merged": "Ships merged", "modules-merged": "Modules merged",
     "extraction-state-changed": "Capture state changed", "relic-dropped": "Relic dropped", "relic-extracted": "Relic extracted",
     "relic-captured": "Relic captured", "translation": "Gateway transit", "surface-impact": "Surface impact",
-    "relic-lost-to-star": "Relic lost to the star", "damage-response": "Damage response",
+    "relic-lost-to-star": "Relic lost to the star",
     "flight-plan-failed": "Flight plan stopped", "translation-failed": "Gateway transit failed",
     "no-capture-hardware": "No capture hardware remains", "reachable-contact": "Reachable contact delivered", "tactical-interrupt": "Encounter interrupted rollout", "drive-burnout": "Drive burned out",
     "warhead-armed": "Strike warheads armed", "combat-warhead-armed": "Strike warheads armed",
@@ -477,6 +477,11 @@
       async function poll(result) {
         if (serial !== loadSerial) { abortButton.remove(); return; }
         if (result.status === "error") { abortButton.remove(); throw new Error(result.error); }
+        if (result.status === "gap") {
+          abortButton.remove();
+          status(`Replay gap: ${result.error || "No retained frames are available for this match."}`);
+          return;
+        }
         if (result.status === "ready") {
           abortButton.remove(); index = result.index; postmortem = !outcomeData(index).completed; $("scrub").max = index.duration;
           $("scrub").min = index.startTime ?? 0;
@@ -485,7 +490,7 @@
           if (index.continuation) $("source").textContent += `\nContinuation of ${index.continuation.matchId} at turn ${index.continuation.turn}; earlier history remains in the original replay.`;
           resultCard(); availability();
           await seek(index.startTime ?? 0);
-          layer = frame?.ships.find(s => s.alive !== false && s.inventory.length)?.layer ?? 0;
+          layer = frame?.ships.find(isActor)?.layer ?? 0;
           $("layer").value = layer; render(); fit();
           root.dispatchEvent(new CustomEvent("replayready"));
           return;
@@ -506,7 +511,7 @@
       const p = rotate({ x: object.x - camera.x, y: object.y - camera.y });
       return { x: size.width / 2 + p.x * camera.scale, y: size.height / 2 - p.y * camera.scale };
     };
-    const isActor = s => s.alive !== false && s.inventory?.length > 0;
+    const isActor = s => s.alive !== false && s.inventory?.length !== 0;
     function visibleObjects() {
       if (!frame) return [];
       return [...frame.ships.filter(s => (s.layer ?? 0) === layer),
@@ -600,11 +605,14 @@
       const disclosed = $("selection").querySelector("[data-forensic]")?.open;
       const facingDisclosed = $("selection").querySelector("[data-facing-details]")?.open;
       const focusedCargo = document.activeElement?.dataset.followCargo;
-      const inventory = object.inventory.map(m => {
-        const contents = `${ui.icon(m.type)}${m.cargo ? ui.icon("capture") : ""}<span>${Number(m.hp ?? 0).toFixed(0)}</span>`;
-        const title = `${prefs.forensic ? `${escape(m.id)} · ` : ""}HP ${escape(m.hp ?? "?")} · ${escape(titleCase(m.mission?.mode || m.mission || "standing"))}`;
-        return m.cargo ? `<button class="module-pip cargo" data-follow-cargo="${escape(m.id)}" data-tip="Follow this cargo · ${title}" aria-label="Follow cargo in ${escape(m.id)}">${contents}</button>` :
-          `<span class="module-pip" data-tip="${title}" tabindex="0">${contents}</span>`;
+      const inventory = (object.inventory || []).map(m => {
+        const condition = m.alive === false || Number.isFinite(m.hp) && m.hp <= 0 ? "destroyed" :
+          m.hp < m.maxHp ? "damaged" : m.hp > 0 || m.alive === true ? "operational" : "unrecorded";
+        const contents = `${ui.icon(m.type)}${m.cargo ? ui.icon("capture") : ""}<span>${Number.isFinite(m.hp) ? m.hp.toFixed(0) : "?"}</span>`;
+        const hp = Number.isFinite(m.hp) ? ` · ${m.hp}${Number.isFinite(m.maxHp) ? `/${m.maxHp}` : ""} HP` : "";
+        const title = escape(`${ui.glyphs[m.type]?.[0] || m.type} · ${condition}${hp}${prefs.forensic ? ` · ${m.id}` : ""}`);
+        return m.cargo ? `<button class="module-pip cargo ${condition}" data-follow-cargo="${escape(m.id)}" data-tip="Follow this cargo · ${title}" aria-label="Follow cargo in ${escape(m.id)}">${contents}</button>` :
+          `<span class="module-pip ${condition}" data-tip="${title}" aria-label="${title}" tabindex="0">${contents}</span>`;
       }).join("");
       const facingRows = visibleFacings(object, perspective).map(f => {
         const degrees = value => Number.isFinite(value) ? `${(value * 180 / Math.PI).toFixed(1)}°` : "unresolved";
@@ -627,8 +635,9 @@
         .map(slot => `<div><strong>Strike ${escape(plan.id)}</strong> · ${escape(titleCase(slot.role))} · ${escape(titleCase(slot.status))}` +
           `<br>Assigned T+${slot.arriveAt.toFixed(1)} s${slot.transitionAt == null ? "" : ` · posture T+${slot.transitionAt.toFixed(1)} s`}</div>`)).join("");
       $("selection").innerHTML = `<h3>${escape(object.name || object.id)} · ${escape(object.side?.toUpperCase())}</h3>
-        <p>${active ? `${count} physical modules` : count ? "Destroyed / inert" : "Merged shell · no actor"} · layer ${object.layer ?? 0}</p>
-        <div class="inventory" aria-label="Module inventory">${inventory || "No hardware remains"}</div>
+        <p>${!object.inventory ? "Hardware not recorded" : active ? `${count} physical modules` :
+          count ? "Destroyed / inert" : "Merged shell · no actor"} · layer ${object.layer ?? 0}</p>
+        <div class="inventory" aria-label="Recorded module inventory">${inventory || (object.inventory ? "No recorded modules" : "Hardware not recorded")}</div>
         <p class="cargo">Cargo ${object.cargoCount || 0} / ${object.cargoCapacity || 0}</p>
         <p>${object.flight?.mode === "sequence" ? `Sequence leg ${(object.flightProgress?.index || 0) + 1}/${object.flight.legs.length} · ` : ""}${escape(titleCase(intent.mode))} · ${Math.hypot(object.vx, object.vy).toFixed(2)} km/s<br>${Number(object.acceleration || 0).toFixed(4)} km/s² available</p>
         ${intent.mode === "burn" ? `<p>Burn heading ${Number(intent.heading * 180 / Math.PI).toFixed(1)}° · ${escape(intent.power ?? 1)} power</p>` : ""}

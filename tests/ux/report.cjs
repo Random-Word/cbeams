@@ -3,8 +3,9 @@ const fs = require("node:fs/promises"), path = require("node:path");
 const escape = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const stamp = ms => (ms / 1000).toFixed(2) + "s";
 const warningsHTML = step => (step.warnings || []).map(w => `<li class="${w.expected ? "passed" : "failed"}">${w.expected ? "EXPECTED" : "UNDECLARED"} ${escape(w.selector)}: ${escape(w.text)}</li>`).join("");
-async function report(out, manifest) {
+async function report(out, manifest, { manifestOnly = false } = {}) {
   await fs.writeFile(path.join(out, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
+  if (manifestOnly) return;
   await fs.writeFile(path.join(out, "index.html"), `<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Relic Run UX review</title>
 <style>

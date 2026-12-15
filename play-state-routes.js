@@ -5,6 +5,240 @@
 })(typeof globalThis === "object" ? globalThis : this, function () {
   "use strict";
   function create(ctx, deps) {
+function situationBoard(view, context = {}, full = false) {
+    const preview = ctx.savedPreviewStatus(view, context.draft, context.savedPreview);
+    const departures = new Map(preview.status === "compatible" ? (context.guidedManeuvers || []).filter(r =>
+      r.snapshotId === preview.snapshotId && r.draftHash === preview.draftHash && r.alternative === undefined &&
+      preview.shipIds?.includes(r.shipId) && ctx.finite(r.escapeCrossingAt) && r.escapeCrossingAt >= view.time)
+      .map(row => [row.shipId, row]) : []);
+    const sites = view.publicRelicSites.map(site => {
+      const row = ctx.siteRow(view, site, departures), prior = context.current?.boardSites?.find(s => s.bodyId === site.bodyId);
+      const lastCoveredEpoch = row.coverage.receivers.length ? view.time : prior?.lastCoveredEpoch ?? null;
+      row.lastMeasurementEpoch = row.lastMeasurementEpoch ?? prior?.lastMeasurementEpoch ?? null;
+      row.lastMeasurementAgeSeconds = row.lastMeasurementEpoch === null ? null : view.time - row.lastMeasurementEpoch;
+      row.coverage = { ...row.coverage, lastCoveredEpoch,
+        status: row.coverage.receivers.length ? "nominal-receiver-reach" : lastCoveredEpoch === null ?
+          "no covering receiver reported; occupancy unknown" : `no nominal receiver coverage since t=${lastCoveredEpoch}; occupancy unknown` };
+      return row;
+    });
+    const hulls = ctx.boardHulls(view, context), groups = [...new Set(hulls.map(h => `${h.status}:L${h.layer}`))].map(id => {
+      const members = hulls.filter(h => `${h.status}:L${h.layer}` === id), nav = members[0];
+      const range = key => { const n = members.map(h => h[key]).filter(ctx.finite); return n.length ? [Math.min(...n), Math.max(...n)] : null; };
+      return { id, status: nav.status, layer: nav.layer, count: members.length,
+        attention: [...new Set(members.flatMap(h => h.attention))], radiusKm: range("radiusKm"),
+        boundaryKm: nav.boundaryKm, boundaryRatio: range("boundaryRatio"),
+        outside: members.filter(h => h.boundary === "outside").length,
+        radialVelocityKmPerSecond: range("radialVelocityKmPerSecond"), idleSeconds: range("idleSeconds"),
+        orderAgeSeconds: range("orderAgeSeconds"), flightProgramAgeSeconds: range("flightProgramAgeSeconds"),
+        nearestGateway: { distanceKm: (() => { const n = members.map(h => h.nearestGateway?.distanceKm).filter(ctx.finite); return n.length ? [Math.min(...n), Math.max(...n)] : null; })(),
+          etaClasses: [...new Set(members.map(h => h.nearestGateway?.etaClass ?? "unknown"))] },
+        relicRoutes: view.publicRelicSites.map(site => {
+          const rows = members.map(h => h.relicRoutes.find(r => r.bodyId === site.bodyId));
+          const n = rows.map(r => r?.distanceKm).filter(ctx.finite);
+          return { bodyId: site.bodyId, distanceKm: n.length ? [Math.min(...n), Math.max(...n)] : null,
+            etaClasses: [...new Set(rows.map(r => r?.etaClass ?? "unknown"))] };
+        }), ships: members,
+        inspect: { kind: "board", id, facet: "groups" } };
+    }).sort((a, b) => {
+      const priority = g => g.attention.includes("outside-boundary") ? 0 : g.attention.includes("coasting-away") ? 1 : g.attention.length ? 2 : 3;
+      return priority(a) - priority(b) || a.id.localeCompare(b.id);
+    });
+    const comparison = ctx.changes(context.current || ctx.semanticSnapshot(view, context), context.baseline, context);
+    const relevant = comparison.changes.filter(c => c.subject === "contacts" || c.subject === "ships" && ["alive", "owned-hardware", "failure", "program"].includes(c.field))
+      .sort((a, b) => Number(b.subject === "ships") - Number(a.subject === "ships") ||
+        Number(/index/.test(b.field)) - Number(/index/.test(a.field)));
+    return { schema: "commander-board/1", sites, hullGroups: groups, changes: { status: comparison.status,
+      baselineEpoch: context.baseline?.epoch ?? null, items: relevant.slice(0, 4).map(row => ({
+        ...ctx.pick(row, ["subject", "id", "field", "details", "interpretation"]),
+        ...(["alive", "failure"].includes(row.field) ? ctx.pick(row, ["before", "after"]) : {}) })),
+      total: relevant.length, omitted: Math.max(0, relevant.length - 4),
+      bySubject: Object.fromEntries([...new Set(relevant.map(row => row.subject))]
+        .map(subject => [subject, relevant.filter(row => row.subject === subject).length])),
+      inspect: { kind: "changes", facet: "full", snapshotId: comparison.snapshotId },
+      values: "Before/after values remain in the named changes pages." },
+      combat: ctx.combatSummary(view), meaning: "Coasting/reserve is valid. Unknown occupancy is not empty; nominal coverage is not detection. Details page by board/site/group ID." };
+  }
+function orderStatus(view, command = {}) {
+    command ||= {};
+    const changed = new Set((command.groups || []).filter(deps.Commands.hasOrder).flatMap(g => g.shipIds));
+    const held = new Set(deps.Commands.holdIds(command));
+    const rows = view.own.map(ship => {
+      const task = deps.Commands.taskSummary(ship, view.time, view);
+      const available = ship.alive !== false && (!ship.inventory || ship.inventory.some(m => m.hp > 0));
+      const noOrder = !ship.flight && task.task === "idle-coast";
+      const decision = !available ? "unavailable" : changed.has(ship.id) ? "new-order" : held.has(ship.id) ? "hold" :
+        command.continue?.includes(ship.id) ? "continue" : "unaddressed";
+      const staged = command.groups?.filter(g => g.shipIds?.includes(ship.id)) || [];
+      const flight = staged.findLast(g => g.flight)?.flight, draft = staged.findLast(g => g.captain)?.captain;
+      const changes = [...new Set(staged.flatMap(g => Object.keys(g).filter(k => !["shipIds", "flight", "captain"].includes(k))))];
+      const label = view.source.submitted ? "sealed" : "draft";
+      const next = !available ? "-" : decision === "unaddressed" ? "needs order" : decision !== "new-order" ? `unchanged (${decision})` :
+        `${label}: ${flight ? `flight ${ctx.flightLabel(flight)}` : "flight unchanged"}${changes.length ? `; ${changes.join(",")}` : ""}${draft ? "; captain" : ""}`;
+      return [ship.id, !available ? "destroyed" : noOrder ? "no-order" : task.task === "idle-coast" ? "idle" : "active",
+        ctx.active(ship).mode, ctx.flightStatus(ship, view.time), decision, next,
+        draft ? `installed now: ${ctx.captainPolicy(view, ship, true)} | at boundary (${label}): ${ctx.captainPolicy(view, { ...ship, captain: { ...ship.captain, program: draft, compilation: undefined, pending: undefined },
+          officerRouting: { ...ship.officerRouting, mode: null } }, true, true)}` : ctx.captainPolicy(view, ship, true)];
+    });
+    const priority = row => ["no-order", "idle", "active", "destroyed"].indexOf(row[1]);
+    rows.sort((a, b) => priority(a) - priority(b) || String(a[0]).localeCompare(String(b[0])));
+    return { columns: ["shipId", "task", "standingMode", "flightStatus", "decision", "atBoundary", "captain"],
+      total: rows.length, idle: rows.filter(r => r[1] === "idle").length, noOrder: rows.filter(r => r[1] === "no-order").length,
+      rows, omitted: 0,
+      meaning: "task/standingMode/flightStatus are installed now. atBoundary is the draft or sealed change that installs when this boundary resolves. Idle/no-order hulls first; continue/hold acknowledge but do not assign a task. Captain cells show installed now and at boundary; hold/no-captain disables model wakes, not reflexes. Set captain orders with set_captain_orders; captainCoverage gives coming-window consequences. Inspect officers policy for exact module owners and conditional overrides." };
+  }
+function routeStep(leg) {
+    const target = leg.objective || leg, point = target.kind === "point" ? target : target.point;
+    const id = target.bodyId || target.nodeId || target.shipId || target.contactId || target.cargoId || target.targetId ||
+      leg.until?.bodyId || leg.until?.contactId;
+    return [leg.mode || leg.kind, id || (point && `${Math.round(point.x)},${Math.round(point.y)} km`),
+      Number.isInteger(leg.toLayer) && `L${leg.toLayer}`].filter(Boolean).join(" ");
+  }
+function strategicOverview(view, context = {}) {
+    if (view.scope !== "commander" || view.source.phase !== "planning") return null;
+    const source = view.source, command = source.submitted ? source.ownPending :
+      context.command ?? ctx.terminalDecisionInput(view, context.draft).command;
+    const byShip = new Map(), groups = new Map(), timelines = new Map();
+    for (const squadron of source.squadrons || []) for (const member of squadron.members)
+      byShip.set(member.shipId, { squadron, role: member.role });
+    const held = new Set(deps.Commands.holdIds(command || {}));
+    const overview = { hulls: 0, idle: 0, reserves: 0, review: 0, groups: [], sites: [] };
+    for (const ship of view.own) {
+      if (ship.alive === false || ship.inventory && !ship.inventory.some(m => m.hp > 0)) continue;
+      const { id, layer = 0 } = ship, legs = deps.Commands.remainingExecutableLegs(ship, view.time);
+      const standing = ctx.active(ship);
+      if (!legs.length && ["complete", "completed"].includes(ship.flightProgress?.status) &&
+        (["orbit", "station", "rendezvous", "waypoint"].includes(standing.mode) || standing.maintainStation)) legs.push(standing);
+      const { squadron, role } = byShip.get(id) || {}, formation = legs.find(leg => leg.mode === "formation");
+      // Sensor networks are not command groups. A formation can span several squadrons,
+      // and a squadron split between layers needs independently focusable subgroups.
+      const kind = formation ? "formation" : squadron ? "squadron" : "solo";
+      const key = JSON.stringify([layer, squadron?.id, formation ? [formation.id, formation._formation?.startedAt,
+        formation._formation?.members ?? formation._formationMembers, ship.flight.legs?.indexOf(formation)] : null,
+        kind === "solo" ? id : null]);
+      if (!groups.has(key)) groups.set(key, { kind, layer, members: [],
+        ...(formation ? { formation: formation.id } : {}),
+        ...(squadron ? { squadron: squadron.id, name: squadron.name, phase: squadron.activePhase,
+          enabled: squadron.enabled, objective: squadron.objective && routeStep(squadron.objective),
+          hold: squadron.status?.escalationHold?.type } : {}) });
+      const task = deps.Commands.taskSummary(ship, view.time, view), cargo = ctx.captureSlots(view, ship).loaded;
+      const clocks = ctx.captureTimelines(view, ship).filter(clock => !clock.targetId ||
+        (clock.moduleId && ship.inventory?.some(m => m.id === clock.moduleId && m.hp > 0 && m.captureState?.flight?.mode === "capture")) ||
+        legs.some(f => f.mode === "capture" && (f.bodyId || f.cargoId) === clock.targetId));
+      for (const clock of clocks) if (clock.targetId) {
+        if (!timelines.has(clock.targetId)) timelines.set(clock.targetId, []);
+        timelines.get(clock.targetId).push(ctx.pick(clock, ["shipId", "travel", "excavation", "coupling", "escape", "eta", "blocked", "risk", "assumptions"]));
+      }
+      const reserve = cargo || clocks.length ? null :
+        ctx.holdStatus(view, ship, (task.task === "idle-coast" ? task.idleSince : ship.flight?.startedAt) ?? -Infinity);
+      const idle = !reserve && !cargo && task.task === "idle-coast", status = ctx.flightStatus(ship, view.time);
+      const intervention = deps.CaptainOrders.lastIntervention(ship, source.turnReport);
+      const captain = ship.captain || {}, intent = deps.CaptainOrders.tacticalBriefing(captain.fleetDirective?.program || captain.program);
+      const reassessment = captain.watchReview?.status === "proposal" ? captain.watchReview.summary :
+        ctx.officerFailureDecision(ship, view)?.error || source.turnReport?.captainAttention?.[id]?.error;
+      const issues = [
+        ship.flightProgress?.failure?.code || (["failed", "stale", "stalled", "invalid", "waiting-for-navigation"].includes(status) && status),
+        reserve?.due && "reserve due", ctx.captainAttention(ship, view) && "captain attention",
+        (ctx.officerFailing(ship, view) || source.turnReport?.captainAttention?.[id]?.error) && "officer failure",
+        captain.watchReview?.status === "proposal" && "watch review",
+        squadron?.status?.escalationHold?.type, intervention?.resumeStatus || (intervention && "intervention"),
+        !intervention && ship.flightOwner?.kind && ship.flightOwner.kind !== "commander" && `${ship.flightOwner.kind} flight`,
+      ].filter(Boolean);
+      const edits = command?.groups?.filter(row => row.shipIds?.includes(id) && deps.Commands.hasOrder(row)) || [];
+      const flight = edits.findLast(row => row.flight)?.flight, directive = edits.findLast(row => row.captain || row.briefing !== undefined);
+      const nextIntent = directive && deps.CaptainOrders.tacticalBriefing(ctx.stagedProgram(ship, [directive]));
+      const next = [flight && (flight.legs || [flight]).map(routeStep).join(" → "),
+        directive && (directive.captain ? "captain" : "briefing")].filter(Boolean).join(" · ") ||
+        (edits.length ? "edit" : held.has(id) ? "hold" : command?.continue?.includes(id) ? "continue" : null);
+      const route = legs.map(routeStep);
+      for (const clock of clocks) if (clock.targetId && !route.includes(`capture ${clock.targetId}`) &&
+          ship.inventory?.some(m => m.hp > 0 && m.captureState?.flight?.mode === "capture" &&
+            (m.captureState.flight.bodyId || m.captureState.flight.cargoId) === clock.targetId))
+        route.push(`module capture ${clock.targetId}`);
+      groups.get(key).members.push({ id, name: ship.name || id, role, route: route.join(" → ") || status,
+        status, idle, cargo, reserve, issues, ...(intent ? { intent } : {}),
+        ...(nextIntent ? { nextIntent } : {}), ...(reassessment ? { reassessment } : {}),
+        ...(intervention ? { intervention: ctx.pick(intervention, ["at", "action", "flightOwner", "resumeStatus"]) } : {}),
+        ...(next ? { [source.submitted ? "sealed" : "draft"]: next } : {}) });
+      overview.hulls++;
+      if (idle) overview.idle++;
+      if (reserve) overview.reserves++;
+      if (issues.length) overview.review++;
+    }
+    overview.groups = [...groups.values()];
+    const sites = new Map(view.publicRelicSites.map(site => [site.bodyId, "public start"]));
+    for (const fix of ctx.fixes(view)) if (fix.bodyId && !sites.has(fix.bodyId)) sites.set(fix.bodyId, "delivered fix");
+    for (const id of timelines.keys()) if (!sites.has(id) && view.bodies.some(b => b.id === id)) sites.set(id, "own task");
+    for (const [bodyId, basis] of sites) {
+      const site = ctx.siteRow(view, { bodyId }), survey = ctx.surveyRow(view, { id: bodyId });
+      overview.sites.push({ bodyId, name: site.name, basis, occupancy: "unknown",
+        status: ["secured", "no-relic-found"].includes(survey.status) ? survey.status : site.ownTasking.status,
+        assigned: site.ownTasks.map(t => t.shipId), timelines: timelines.get(bodyId) || [],
+        nominalReceivers: site.coverage.receivers.length, rangedHypotheses: site.enemyEvidenceCount,
+        lastMeasurementEpoch: site.lastMeasurementEpoch });
+    }
+    return overview;
+  }
+function compactOverview(overview) {
+    // Merge identical summaries, not hulls. IDs beyond the detailed task table
+    // remain directly addressable even when every hull is flying independently.
+    const rows = new Map(), intents = new Map();
+    const mention = text => {
+      if (!intents.has(text)) intents.set(text, `i${intents.size + 1}`);
+      return intents.get(text);
+    };
+    for (const group of overview.groups) for (const m of group.members) {
+      const label = [group.formation, group.squadron, group.phase].filter(Boolean).join("/") || "solo";
+      const details = [`L${group.layer}`, label, m.route,
+        ...[m.idle && "idle", m.cargo && `cargo ${m.cargo}`, m.reserve && `reserve${m.reserve.purpose ? `: ${m.reserve.purpose}` : ""}`,
+          ...m.issues, m.intent && mention(m.intent), m.draft && `draft: ${m.draft}`, m.sealed && `sealed: ${m.sealed}`,
+          m.nextIntent && `next ${mention(m.nextIntent)}`].filter(Boolean)];
+      const signature = JSON.stringify(details);
+      if (!rows.has(signature)) rows.set(signature, [[], ...details]);
+      rows.get(signature)[0].push(m.id);
+    }
+    return { standing: [...rows.values()], ...(intents.size ? { intent: Object.fromEntries([...intents].map(([text, key]) =>
+      [key, text.length > 80 ? `${text.slice(0, 79)}…` : text])) } : {}), ...(overview.sites.length ? {
+      sites: overview.sites.map(s => [s.bodyId, s.basis, s.status,
+        ...s.timelines.map(t => [t.shipId, t.blocked ? "blocked" : t.eta === null ? "unknown" : `conditional t=${Math.round(t.eta)}`])]) } : {}) };
+  }
+function ownHullDecisions(view, command = view.source.ownPending || {}) {
+    const rounded = (n, digits) => ctx.finite(n) ? Number(n.toFixed(digits)) : null;
+    const priority = ship => Number(!!ship.flightProgress?.failure) * 8 +
+      Number(!!ctx.captainAttention(ship, view) || ctx.officerFailing(ship, view)) * 4 +
+      Number(ctx.captureSlots(view, ship).loaded > 0) * 2 + Number(["failed", "complete-coasting"].includes(ctx.flightStatus(ship, view.time)));
+    const own = view.own.filter(s => s.alive !== false).sort((a, b) => priority(b) - priority(a));
+    const orders = new Map(orderStatus(view, command).rows.map(row => [row[0], row]));
+    const table = { columns: ["shipId", "layer", "posKm", "velKmS", "hp", "cargo", "activeFlight", "status", "task", "goal", "reserve",
+      "decision", "atBoundary", "captain"],
+      total: own.length, omitted: Math.max(0, own.length - 12),
+      ...(own.length > 12 ? { inspect: { tool: "inspect", arguments: { kind: "ship" } } } : {}),
+      rows: own.slice(0, 12).map(ship => {
+        const task = deps.Commands.taskSummary(ship, view.time, view), cargo = ctx.captureSlots(view, ship).loaded;
+        const capturing = deps.Commands.remainingExecutableLegs(ship, view.time).some(leg => leg.mode === "capture") ||
+          ship.extraction?.active ||
+          ship.inventory?.some(m => m.hp > 0 && (m.captureState?.flight ?? m.mission)?.mode === "capture");
+        const reserve = cargo || ship.cargoCount || ship.carryingRelic || capturing ? null :
+          ctx.holdStatus(view, ship, (task.task === "idle-coast" ? task.idleSince : ship.flight?.startedAt) ?? -Infinity);
+        const hp = key => ship[key] ?? (ship.inventory?.every(m => ctx.finite(m[key])) ?
+          ship.inventory.reduce((n, m) => n + m[key], 0) : null);
+        return [ship.id, ship.layer, [rounded(ship.x, 1), rounded(ship.y, 1)],
+          [rounded(ship.vx, 3), rounded(ship.vy, 3)], [hp("hp"), hp("maxHp")], cargo,
+          ctx.active(ship).mode, ctx.flightStatus(ship, view.time),
+          task.task === "idle-coast" ? reserve ? "deliberate-reserve" : "idle-no-task" : task.task,
+          ctx.mission(view, ship).goal, reserve ? ctx.pick(reserve, ["purpose", "due", "reviewAt", "reviewTurn"]) : null,
+          ...orders.get(ship.id).slice(4)];
+      }) };
+    if (table.rows.length >= 3) for (const field of ["goal", "decision", "atBoundary", "captain"]) {
+      const index = table.columns.indexOf(field), value = table.rows[0][index];
+      if (field === "goal" && value?.condition !== "indefinite-coast") continue;
+      if (!table.rows.every(row => field === "goal" ? row[index]?.condition === value.condition &&
+        row[index].elapsed === value.elapsed : row[index] === value)) continue;
+      (table.sharedByRows ||= {})[field] = value;
+      table.columns.splice(index, 1);
+      for (const row of table.rows) row.splice(index, 1);
+    }
+    return table;
+  }
 function routeExposure(view, path, limit = 8, options = {}) {
     const points = path.points || [], start = points[0]?.time;
     if (!ctx.finite(start)) return null;
@@ -186,9 +420,11 @@ function routeThreatSummary(path) {
   }
 function rescueReadiness(view, command = {}, forecast = null) {
     const rows = [], seen = new Set(), duration = command.duration ?? view.source.commandLimits?.defaultDuration ?? 60;
-    const requests = [...(command.reconfigure || []).filter(op => ["dock", "transfer"].includes(op.kind))];
+    const requests = [...(command.reconfigure || []).filter(op => op.kind === "dock")];
     const topologyOwn = command.reconfigure?.length ? deps.Commands.projectTopology(view.own, command) : view.own;
     for (const ship of topologyOwn) {
+      if (ship.alive !== false && ship.docking?.targetId && ship.docking.kind !== "rendezvous" && !ship.docking.rescue)
+        requests.push({ ...ctx.pick(ship.docking, ["targetId", "moduleIds"]), kind: "dock", shipId: ship.id });
       const flight = command.groups?.findLast(g => g.shipIds?.includes(ship.id) && g.flight)?.flight || ship.flight;
       for (const leg of flight?.mode === "sequence" ? flight.legs : [flight])
         if (ship.alive !== false && leg?.mode === "rendezvous" && leg.shipId) requests.push({ kind: "rendezvous", shipId: ship.id, targetId: leg.shipId });
@@ -212,17 +448,14 @@ function rescueReadiness(view, command = {}, forecast = null) {
       const required = view.rules.dockDwell ?? 10, dwell = geometry && sameFleet ? member?.dwell ?? null : 0;
       const ready = geometry && sameFleet && dwell !== null && dwell >= required;
       const path = forecast?.paths?.find(p => (p.id ?? p.shipId) === source.id), docking = path?.docking;
-      const authored = command.groups?.findLast(g => g.shipIds?.includes(source.id) && g.flight)?.flight || source.flight;
-      const active = authored?.mode === "sequence" ? authored.legs?.[0] : authored;
-      const retainedRendezvous = forecast ? docking?.kind === "rendezvous" :
-        active?.mode === "rendezvous" && view.own.some(s => s.id === active.shipId);
-      const modeConflict = request.kind === "dock" && retainedRendezvous ?
-        "Standing friendly rendezvous takes precedence over the requested dock; no whole-source merge" : null;
       const paired = docking?.targetId === target.id;
       const reunion = deps.Commands.rendezvousForecast(path, target.id, view.rules);
-      const completedAt = reunion.completedDwellAt;
-      const merged = request.kind === "dock" && docking?.status === "merged";
-      const associatedAt = ready ? view.time : paired && docking.status === "local-fleet" ? completedAt : null;
+      const partial = request.moduleIds && request.moduleIds.length < (source.inventory?.length ?? 0);
+      const immediate = request.kind === "dock" && ready;
+      const completedAt = immediate ? view.time : reunion.completedDwellAt;
+      const merged = request.kind === "dock" && (immediate && !partial || paired && docking.status === "merged");
+      const transferred = request.kind === "dock" && (immediate && partial || paired && docking.status === "transferred");
+      const associatedAt = ready ? view.time : reunion.associationAt;
       const hazards = (forecast?.paths || []).filter(p => [source.id, target.id].includes(p.id ?? p.shipId)).flatMap(p => {
         const impact = p.failure?.code === "PREDICTED_SURFACE_IMPACT" ? p.failure : null;
         const exposure = p.exposure?.contacts || [];
@@ -230,7 +463,7 @@ function rescueReadiness(view, command = {}, forecast = null) {
           ...exposure.filter(c => ctx.finite(c.possibleFirstInsideAt ?? c.firstInsideAt)).map(c => ({
             shipId: p.id, at: c.possibleFirstInsideAt ?? c.firstInsideAt, kind: "conditional-enemy-laser-exposure" }))];
       }).sort((a, b) => a.at - b.at);
-      const hazard = hazards[0] || null, physicalAt = merged ? completedAt : associatedAt;
+      const hazard = hazards[0] || null, physicalAt = merged || transferred ? completedAt : associatedAt;
       const boundaryAt = view.time + duration;
       const surfaceImpactAt = hazards.find(h => h.kind === "public-surface-impact")?.at ?? null;
       const through = Math.min(forecast?.end ?? view.time, surfaceImpactAt ?? Infinity);
@@ -244,7 +477,8 @@ function rescueReadiness(view, command = {}, forecast = null) {
       const limits = { distanceKm: view.rules.dockRange ?? 1, relativeSpeedKmS: view.rules.dockSpeed ?? .1 };
       const match = samples.find(sample => sample.distanceKm <= limits.distanceKm &&
         sample.relativeSpeedKmS <= limits.relativeSpeedKmS);
-      const transferBoundaryAt = associatedAt === null ? null : Math.max(boundaryAt, associatedAt);
+      const transferBoundaryAt = transferred ? completedAt : request.kind === "rendezvous" && associatedAt !== null ?
+        Math.max(boundaryAt, associatedAt) : null;
       const survival = (forecast?.paths || []).filter(p => [source.id, target.id].includes(p.id ?? p.shipId)).map(p => ({
         shipId: p.id ?? p.shipId,
         surfaceImpactAt: p.failure?.code === "PREDICTED_SURFACE_IMPACT" ? p.failure.time : null,
@@ -255,11 +489,11 @@ function rescueReadiness(view, command = {}, forecast = null) {
         exposureThrough: p.exposure?.through ?? null,
       }));
       const receiverPath = forecast?.paths?.find(p => (p.id ?? p.shipId) === target.id);
-      const immediateTransfer = request.kind === "transfer" && ready;
-      const operationalAt = merged ? completedAt : immediateTransfer ? view.time : null;
+      const operationalAt = merged || transferred ? completedAt : null;
       const optimisticOperationalAt = operationalAt ?? transferBoundaryAt;
-      const modules = (request.kind === "transfer" ? topologyOwn.find(s => s.id === target.id)?.inventory || [] :
-        [...(target.inventory || []), ...(source.inventory || [])]).filter(m => m.hp > 0 && !m.payloadId);
+      const moving = request.moduleIds && !merged ? (source.inventory || []).filter(m => request.moduleIds.includes(m.id)) :
+        source.inventory || [];
+      const modules = [...(target.inventory || []), ...moving].filter(m => m.hp > 0 && !m.payloadId);
       const drives = modules.filter(m => m.type === "drive" && !ctx.finite(m.burnedOutAt)).length;
       const captureCapable = modules.some(m => m.type === "capture" && !m.cargo);
       const mass = modules.every(m => ctx.finite(m.mass)) ? modules.reduce((sum, m) => sum + m.mass, 0) : null;
@@ -300,12 +534,13 @@ function rescueReadiness(view, command = {}, forecast = null) {
           velocityMatchAt: geometry ? view.time : match && (completedAt === null || match.at <= completedAt) ? match.at : null,
           matchedByAt: ctx.finite(completedAt) ? completedAt - required : null,
           couplingCompleteAt: completedAt ?? (ready ? view.time : null),
-          associationAt: associatedAt, transferBoundaryAt, mergeAt: merged ? completedAt : immediateTransfer ? view.time : null,
+          associationAt: associatedAt, transferBoundaryAt, mergeAt: merged ? completedAt : null,
           operationalAt, optimisticOperationalAt },
-        operational: { status: operationalAt !== null ? forecast ? "integrated-topology" : "proposed-now; validation-required" : "not-queued; transfer-still-required",
+        operational: { status: operationalAt !== null ? forecast ? "integrated-topology" : "proposed-now; validation-required" :
+          request.kind === "dock" ? "queued; coupling-required" : "not-queued; dock-still-required",
           secondsFromNow: operationalAt === null ? null : operationalAt - view.time,
-          meaning: "Surviving modules retain their clocks; no extra refit delay. Future partial transfers are not queued or simulated." },
-        postMerge: { receiverId: target.id, hardwareBasis: request.kind === "transfer" ? "named-module-transfer" : "whole-source-merge-assumption",
+          meaning: "Surviving modules retain their clocks with no extra refit delay." },
+        postMerge: { receiverId: target.id, hardwareBasis: request.moduleIds && !merged ? "named-module-transfer" : "whole-source-merge-assumption",
           liveDrives: drives, mass, ratedAccelerationKmS2: mass > 0 && deps.Physical ? deps.Physical.driveRatedForce(drives) / mass : null,
           clearance, receiverFlightMode: receiverPath?.points?.find(p => ctx.finite(operationalAt) && p.time >= operationalAt)?.mode ??
             receiverFlight?.mode ?? null,
@@ -327,15 +562,16 @@ function rescueReadiness(view, command = {}, forecast = null) {
         risk, status: risk.length ? "attention-required" : !postMergeAssessed ? "incomplete" : "conditional; not-survival",
         inspect: { tool: "inspect_preview", facet: "rescue", shipId: source.id, targetId: target.id },
       };
-      rows.push({ kind: request.kind, shipId: source.id, targetId: target.id, modeConflict,
+      rows.push({ kind: request.kind, shipId: source.id, targetId: target.id,
+        ...(request.moduleIds ? { moduleIds: request.moduleIds } : {}),
         chain,
         current: { status: ready ? "ready" : !sameFleet ? "unassociated" : !geometry ? "geometry-not-met" : "coupling",
           sameFleet, rangeKm: range, relativeSpeedKmS: speed, dwellSeconds: dwell },
         rendezvous: reunion,
         prerequisites: { rangeKm: view.rules.dockRange ?? 1, relativeSpeedKmS: view.rules.dockSpeed ?? .1,
-          continuousSeconds: required, sameLayer: true, liveOwnGroups: true, transferRequiresAssociation: true },
+          continuousSeconds: required, sameLayer: true, liveOwnGroups: true },
         optimisticGeometryReadyAt: geometry ? view.time + Math.max(0, required - (dwell ?? 0)) : null,
-        earliestTransferAt: associatedAt, earliestMergeAt: merged ? completedAt : null,
+        earliestTransferAt: transferred ? completedAt : associatedAt, earliestMergeAt: merged ? completedAt : null,
         association: paired && docking.status === "matched" ? "matched-only; following rendezvous leg did not join a local fleet" :
           merged ? "whole-source-merged; source ID cannot later transfer" : associatedAt !== null ? "local-fleet" : "not-forecast",
         nextRequestedBoundaryAt: boundaryAt,
@@ -345,11 +581,12 @@ function rescueReadiness(view, command = {}, forecast = null) {
           limits, firstSampledMatchAt: match?.at ?? null, through,
           samples: samples.length, omittedSamples: path?.dockingHistoryOmitted ?? 0,
           basis: "Minimum retained rendezvous sample, not exact continuous CPA. Distance and relative speed share that epoch. Samples at/after either predicted surface impact are excluded; missing samples cannot prove no possible match." },
-        transfer: { status: merged ? "whole-source-merged" : associatedAt !== null ? "predicted-associated" : "not-forecast",
+        transfer: { status: merged ? "whole-source-merged" : transferred ? "modules-transferred" :
+          request.kind === "dock" ? "queued" : associatedAt !== null ? "predicted-associated" : "not-forecast",
           associationAt: associatedAt, nextRequestedBoundaryAt: transferBoundaryAt,
           boundaryWithinForecast: transferBoundaryAt === null || !forecast ? null : transferBoundaryAt <= forecast.end,
           beforePredictedImpact: transferBoundaryAt !== null && surfaceImpactAt !== null ? transferBoundaryAt < surfaceImpactAt : null,
-          requires: "Same-layer live own hulls, ≤1 km and ≤0.1 km/s continuously for the configured coupling dwell, then a coupled planning boundary. No queued transfer." },
+          requires: "Same-layer live own hulls, ≤1 km and ≤0.1 km/s continuously for the configured coupling dwell." },
         survival: { scope: "Own public-surface forecast and delivered CV threat envelopes; combat/hardware survival unknown",
           threatExposureScope: "Full own preview path through each exposureThrough; not a combat-survival probability.",
           hulls: survival, missingHullForecasts: [source.id, target.id].filter(id => !survival.some(row => row.shipId === id)),
@@ -364,11 +601,10 @@ function rescueReadiness(view, command = {}, forecast = null) {
         beatsExposure: physicalAt !== null && hazard ? physicalAt < hazard.at : null,
         boundaryTransferBeforeExposure: associatedAt !== null && hazard ? Math.max(view.time, boundaryAt, associatedAt) < hazard.at : null,
         through: forecast?.end ?? view.time,
-        recovery: modeConflict ?
-          "To request a whole-source merge, explicitly replace the source's friendly rendezvous with coast alongside dock, then preview again. Preview the receiver's escape too; partial transfer still needs a coupled planning boundary." : request.kind === "dock" ?
-          "Dock merges the whole source after coupling; it does not queue a later module transfer. Preview the receiver's escape too." :
-          "For partial transfer, finish friendly rendezvous without a following leg to join the local fleet, then transfer at a planning boundary while still coupled. Use an allowed shorter rollout or begin rescue earlier; preview both hulls away from hazards.",
-        basis: "Own hardware/navigation and integrated own preview only. Geometry ETA is an optimistic lower bound, not readiness. A requested boundary may interrupt earlier; no transfer is automatically queued and exposure is not survival." });
+        recovery: request.kind === "dock" ?
+          "Dock completes the requested merge or module transfer after coupling. Preview both hulls through the maneuver and the receiver's departure." :
+          "Use dock with selected module IDs to queue a partial transfer, or rendezvous to keep both ships separate without moving hardware.",
+        basis: "Own hardware/navigation and integrated own preview only. Geometry ETA is an optimistic lower bound, not readiness. A requested boundary may interrupt earlier; exposure is not survival." });
     }
     return ctx.compactNumbers(rows);
   }
@@ -417,9 +653,8 @@ function preArmExposure(view, ship, path, armedAt) {
     const through = ctx.finite(armedAt) ? Math.max(start, Math.min(end, armedAt)) : end;
     const exposure = routeExposure({ ...view, contacts: local }, { ...path, id: ship.id, points }, 0, { through });
     const known = exposure?.rangedHypotheses ?? 0;
-    const legacy = view.rules.fusePolicy ? view.rules.fusePolicy !== "strike-armed-v1" : view.rules.version < 18;
-    const noInterval = legacy || ctx.finite(armedAt) && armedAt <= start;
-    return { status: legacy ? "not-applicable-legacy-fuse" : noInterval ? "already-armed-at-start" :
+    const noInterval = ctx.finite(armedAt) && armedAt <= start;
+    return { status: noInterval ? "already-armed-at-start" :
       !known ? "unknown-no-delivered-ranged-laser" : path ? "conditional-pre-arm-exposure" : "current-geometry-only",
       laserReferenceKm: view.rules.engagementRange ?? 2000, rangedHypotheses: known,
       bearingOnlyHypotheses: exposure?.deliveredThreats?.laser.bearingOnlyHypotheses ?? 0,
@@ -434,8 +669,10 @@ function terminalReadiness(view, ship, command = {}, path = null, commandFlightS
     const replacement = command.groups?.findLast(g => g.shipIds?.includes(ship.id) && g.flight)?.flight;
     const authored = replacement || ship.flight;
     const legs = authored?.mode === "sequence" ? authored.legs : [authored];
-    const index = path?.strikeForecast?.legIndex ?? (authored?.mode === "sequence" ? legs.findIndex(l => l?.mode === "strike") : 0);
-    const flight = legs[index];
+    const stagedCoast = authored?.mode === "strike" && authored.coastSeconds !== undefined;
+    const index = path?.strikeForecast?.legIndex ?? (authored?.mode === "sequence" ? legs.findIndex(l => l?.mode === "strike") :
+      stagedCoast ? 1 : 0);
+    const flight = stagedCoast ? authored : legs[index];
     if (flight?.mode !== "strike") return null;
     const dynamic = ["gate", "nearest-contact"].includes(flight.contactId);
     const binding = path?.targetBindings?.find(b => b.legIndex === index && b.selector === flight.contactId) ||
@@ -552,7 +789,7 @@ function terminalWarning(row) {
   }
 function compactReadiness(row) {
     return row ? { ...ctx.pick(row, ["shipId", "targetId", "kind", "status", "reasons", "current", "earliestTransferAt", "earliestMergeAt",
-      "association", "modeConflict", "nextRequestedBoundaryAt", "forecastExposure", "surfaceImpactAt", "beatsExposure", "boundaryTransferBeforeExposure",
+      "association", "moduleIds", "nextRequestedBoundaryAt", "forecastExposure", "surfaceImpactAt", "beatsExposure", "boundaryTransferBeforeExposure",
       "closestApproach", "transfer", "survival", "rendezvous", "objectiveGeometryLosses", "chain", "flightSource", "assessment"]),
       ...(row.evidence ? { evidence: row.evidence, arming: row.arming, preArmExposure: row.preArmExposure,
         closestEstimate: row.closestEstimate, rangeAssessedThrough: row.rangeAssessedThrough, terrain: ctx.pick(row.terrain, ["status", "at", "bodyId"]),
@@ -566,7 +803,7 @@ function compactReadiness(row) {
       detail: "inspect flight full; inspect_preview by ship ID for readiness, sensors and physical-trigger caveats" } : null;
   }
 function payloadEmissionSummary(view, ship, segments, bodyAt) {
-    const law = deps.OrdinaryRules?.forVersion(view.rules.version)?.spectralLaw ?? deps.Spectral.LAW;
+    const law = deps.Spectral.LAW;
     const modules = (ship.inventory || []).filter(m => m.hp > 0 && !m.payloadId);
     const local = ctx.engagementContacts(view, ship).sort((a, b) => ctx.measurementEpoch(b) - ctx.measurementEpoch(a));
     const threats = local.slice(0, 2);
@@ -641,7 +878,7 @@ function payloadEmissionSummary(view, ship, segments, bodyAt) {
         const target = receiver.pose(point.time);
         if (![target?.x, target?.y].every(ctx.finite) || target.layer !== point.layer) return null;
         const bearing = Math.atan2(target.y - point.y, target.x - point.x), loads = {};
-        if (law.automaticAllocation) {
+        {
           const bases = new Float64Array(deps.Spectral.BAND_COUNT);
           for (const setting of systems) {
             const b = deps.Spectral.bandOf(setting.type);
@@ -713,7 +950,7 @@ function payloadEmissionSummary(view, ship, segments, bodyAt) {
           txWidth: 2 * Math.PI, signalScale, minSNR }), cuedOneSensor: deps.Spectral.activeRange({
           crossSection: modules.length * deps.Spectral.LAW.moduleCrossSection, txWidth: 2 * Math.PI / 8, signalScale, minSNR }) },
         conditionalFirstDetection: first, burnsInsideAssumedEnvelope: !!first && segment.thrustOnSeconds > 0,
-        ...(law.automaticAllocation ? { jamCeiling: law.jamCeiling } : {}),
+        ...(({ jamCeiling: law.jamCeiling })),
         assumptions: "Public mean-SNR threshold; one continuous receiver, thermal noise. First entry uses unconcealed peak activity, not a promised detection. Concealed radii assess endpoints only; duty gaps/uncertainty remain unassessed. Active ranges assume monostatic illumination. Unknown enemy count, pointing, duty, jam and manoeuvres change these envelopes; transients unassessed." };
     };
     const burnKey = segment => `${segment.legIndex}:${segment.mode}`, burns = new Map(), warned = new Set();
@@ -739,7 +976,7 @@ function payloadEmissionSummary(view, ship, segments, bodyAt) {
         activity: segment.thrustOnSeconds > 0 ? "actual-forecast-thrust" : "cold-baseline" } : row),
       concealment: concealers.slice(0, 2).map(task => ({
         moduleId: task.moduleId, widthRad: task.width, gain: deps.Spectral.gain(task.width),
-        ...(law.automaticAllocation && deps.Spectral.automatic(task) ? { allocation: task.allocation } :
+        ...(deps.Spectral.automatic(task) ? { allocation: task.allocation } :
           { bands: task.concealBands ?? law.defaultConceal }),
         schedule: task.schedule ?? { period: 2, duty: 1, phase: 0 },
         from: endpoint(segment.from, task), through: endpoint(segment.through, task),
@@ -778,15 +1015,19 @@ function payloadApproach(view, preview, options, command = {}) {
       const t = (-b - Math.sqrt(d)) / (2 * a);
       return t >= 0 && t <= limit ? t : null;
     };
+    const projectedView = own === view.own ? view : { ...view, own };
     const rows = options.shipIds.map(id => {
       const s = own.find(s => s.id === id && s.alive !== false);
-      const target = options.bodyId ? view.bodies.find(b => b.id === options.bodyId) : ctx.canonicalContact(view, options.contactId, id);
-      const base = { shipId: id, targetId: options.bodyId || options.contactId, localId: options.contactId ? target?.id ?? null : null };
+      const resolution = options.contactId ? ctx.resolveReceiverContact(projectedView, options.contactId, id) : null;
+      const target = options.bodyId ? body : resolution?.contact;
+      const base = { shipId: id, targetId: options.bodyId || options.contactId, localId: options.contactId ? target?.id ?? null : null,
+        ...(resolution?.reference ? { reference: resolution.reference } : {}) };
       if (!s || !target ||
           ![s.x, s.y, s.vx, s.vy, target.x, target.y, target.vx ?? 0, target.vy ?? 0, horizon].every(ctx.finite) ||
           options.contactId && (target.kind === "bearing" || !ctx.finite(ctx.measurementEpoch(target)) ||
             ctx.measurementEpoch(target) > view.time || !ctx.finite(target.deliveredAt) || target.deliveredAt > view.time))
-        return { ...base, status: "unavailable", reason: "Own pose and public body or receiver-delivered ranged state required." };
+        return { ...base, status: "unavailable", reason: "Own pose and public body or receiver-delivered ranged state required.",
+          ...(resolution && !target ? ctx.referenceDetails(resolution) : {}) };
       const sameLayer = (target.layer ?? 0) === (s.layer ?? 0);
       const dt = options.bodyId ? 0 : view.time - (target.stateEpoch ?? target.epoch ?? ctx.measurementEpoch(target));
       const tx = target.x + (target.vx ?? 0) * dt, ty = target.y + (target.vy ?? 0) * dt;
@@ -917,8 +1158,7 @@ function terminalDecision(path, row, leg, boundaryAt, blastRadiusKm, physicalFus
           row.reasons.includes("bearing-only") ? "bearing-only" : "usable" },
       arming: ctx.compactNumbers({ ...ctx.pick(arm, ["mode", "armRangeKm", "strikeStartedAt", "forecastArmedAt"]),
         ...(physicalStrike ? { strikeStartedAt } : {}),
-        status: exposure.status === "not-applicable-legacy-fuse" ? "not-required-legacy-fuse" :
-          strikeStartedAt == null && arm.forecastArmedAt == null ? "strike-not-reached-in-preview" : arm.status,
+        status: strikeStartedAt == null && arm.forecastArmedAt == null ? "strike-not-reached-in-preview" : arm.status,
         sample: sample ? { status: "conditional", ...sample } : { status: "not-sampled" },
         assessedThrough: physicalStrike && !ctx.finite(strikeStartedAt) ? null : strike?.assessedThrough ?? initial?.at ?? null,
         ...(!physicalFixed ? { rangeAssessedThrough: row.rangeAssessedThrough,
@@ -944,7 +1184,7 @@ function terminalDecision(path, row, leg, boundaryAt, blastRadiusKm, physicalFus
       preArmExposure: { status: exposure.status !== "conditional-pre-arm-exposure" ? exposure.status :
         crossing != null ? "conditional-crossing" : unknownExposure ? "unknown-coverage" : "outside-sampled-envelope",
         ...ctx.pick(exposure, ["through", "laserReferenceKm", "firstExposureAt", "firstPossibleExposureAt", "possibleSeconds"]),
-        unknown: !["already-armed-at-start", "not-applicable-legacy-fuse"].includes(exposure.status) &&
+        unknown: exposure.status !== "already-armed-at-start" &&
           unknownExposure },
       ...(powered ? { warning: ctx.pick(powered, ["code", "thrustOnSeconds"]) } : {}) };
   }
@@ -954,14 +1194,28 @@ function coordinationSummary(view, preview, command = {}, { cursor = 0, limit = 
     const own = command?.reconfigure?.length ? deps.Commands.projectTopology(view.own, command) : view.own;
     const safetyView = { ...view, own }, clock = ctx.objectiveClock(safetyView);
     const terminalRows = terminalDecisions ? new Map() : null;
-    const physicalFuse = terminalDecisions && deps.OrdinaryRules.forVersion(view.rules.version)?.warheadProximityPolicy === "physical-hull-v1";
+    const physicalFuse = terminalDecisions;
     const rows = (preview.paths || []).filter(path => !shipId || (path.id ?? path.shipId) === shipId).map(path => {
       const id = path.id || path.shipId, ship = own.find(s => s.id === id);
-      const flight = command.groups?.findLast(g => g.flight && g.shipIds?.includes(id))?.flight ?? ship?.flight;
+      const replacement = command.groups?.findLast(g => g.flight && g.shipIds?.includes(id))?.flight;
+      const flight = replacement ?? ship?.flight;
       const legs = flight?.mode === "sequence" ? flight.legs : [flight];
+      const slots = ship && ctx.captureSlots(safetyView, ship);
+      const loaded = slots?.hardware?.some(m => m.hp > 0 && slots.occupied.has(m.id)) ?? false;
+      const firstPoint = path.points?.[0];
+      const legIndex = flight?.mode === "sequence" ? firstPoint?.legIndex ?? (replacement ? 0 : ship?.flightProgress?.index ?? 0) : 0;
+      const leadWithActive = loaded || legIndex > 0;
+      const activeMode = firstPoint?.mode ?? (replacement ? legs[legIndex]?.mode : ship && ctx.active(ship).mode) ?? "coast";
+      const currentComplete = ["complete", "completed"].includes(ship?.flightProgress?.status);
+      const completedCaptureLegs = (replacement ? [] : legs.slice(0, legIndex + Number(currentComplete))).flatMap((leg, index) =>
+        leg?.mode === "capture" ? [{ legIndex: index, targetId: leg.bodyId ?? leg.cargoId ?? null }] : []);
       let goalIndex = -1;
-      for (let i = 0; i < legs.length; i++) if (["capture", "strike", "station", "waypoint", "intercept", "rendezvous", "orbit", "formation"].includes(legs[i]?.mode)) goalIndex = i;
-      const goal = legs[goalIndex], targetId = goal?.bodyId ?? goal?.contactId ?? goal?.shipId ?? null;
+      if (leadWithActive) goalIndex = legIndex;
+      else for (let i = 0; i < legs.length; i++) if (["capture", "strike", "station", "waypoint", "intercept", "rendezvous", "orbit", "formation"].includes(legs[i]?.mode)) goalIndex = i;
+      const goal = leadWithActive && legs[goalIndex]?.mode !== activeMode ? { mode: activeMode } : legs[goalIndex];
+      const targetId = goal?.bodyId ?? goal?.contactId ?? goal?.shipId ?? goal?.cargoId ?? null;
+      const departure = loaded ? { status: path.extraction ? "boundary-crossing-in-forecast" : "not-reached-in-preview",
+        boundaryCrossingAt: path.extraction?.time ?? null } : null;
       const reunion = goal?.mode === "rendezvous" && goal.shipId ?
         deps.Commands.rendezvousForecast(path, goal.shipId, view.rules) : null;
       const captureAt = path.captureApproach?.bodyId && goal?.bodyId && path.captureApproach.bodyId !== goal.bodyId ?
@@ -970,6 +1224,7 @@ function coordinationSummary(view, preview, command = {}, { cursor = 0, limit = 
         (legs.length === 1 ? path.goalReachedAt ?? path.formation?.actualArrivalAt : null) ?? null;
       let routeAt = goal?.mode === "capture" ? captureAt : reachedAt ??
         (legs.findIndex(l => l && l.mode === path.rendezvous?.goal) === goalIndex ? path.rendezvous?.safeRoute?.arrivalAt : null) ?? null;
+      if (loaded && ["burn", "coast", "escape"].includes(activeMode)) routeAt = departure.boundaryCrossingAt;
       if (ctx.finite(path.failure?.time) && path.failure.time < routeAt && (path.failure.legIndex ?? 0) <= goalIndex) routeAt = null;
       const exposure = path.exposure?.coverage === "all sampled route legs within preview; not pre-arrival-only" ? path.exposure :
         routeExposure(view, path, 0, { requestedThrough: preview.end ?? view.time + (preview.horizon ?? 0) });
@@ -1006,7 +1261,10 @@ function coordinationSummary(view, preview, command = {}, { cursor = 0, limit = 
         }
       }
       return { shipId: id, ...(result ? { result } : {}), goal: goal?.mode ?? path.rendezvous?.goal ?? null, targetId,
-        targetKind: goal?.contactId ? "contact" : goal?.bodyId ? "public-body" : goal?.shipId ? "friendly-hull" : null,
+        ...ctx.pick(path, ["captureClockComparison"]),
+        targetKind: goal?.contactId || goal?.cargoId ? "contact" : goal?.bodyId ? "public-body" : goal?.shipId ? "friendly-hull" : null,
+        ...(leadWithActive ? { activeLeg: { legIndex, mode: activeMode, loaded }, ...(departure ? { departure } : {}),
+          ...(completedCaptureLegs.length ? { completedCaptureLegs } : {}) } : {}),
         ...(physicalStrike && !failed ? {} : {
           status: historicalFailure ? "standing-program-already-failed" : failed ? "predicted-failure" :
             !goal ? "continuous" : ctx.finite(routeAt) ? "goal-reached-in-forecast" : "not-reached-in-preview" }),
@@ -1014,7 +1272,9 @@ function coordinationSummary(view, preview, command = {}, { cursor = 0, limit = 
         ...(reunion ? { rendezvous: reunion } : {}),
         assumptions: readinessAssumptions,
         threats: routeThreatSummary({ ...path, exposure }),
-        arrivalBasis: goal?.mode === "capture" ? "integrated capture eligibility; continuous attendance not certified" : "integrated final authored goal",
+        arrivalBasis: loaded && ["burn", "coast", "escape"].includes(activeMode) ? "integrated loaded boundary crossing; conditional forecast" :
+          goal?.mode === "capture" ? "integrated capture eligibility; continuous attendance not certified" :
+            leadWithActive ? "integrated active leg" : "integrated final authored goal",
         ...(failure ? { failure: ctx.pick(failure, ["code", "time", "bodyId", "legIndex"]) } : {}),
         ...(historicalFailure ? { historicalFailure: true } : {}),
         exposure: exposure ? { start: exposure.start, through: exposure.through,
@@ -1028,8 +1288,8 @@ function coordinationSummary(view, preview, command = {}, { cursor = 0, limit = 
         capability: { alive: ship?.alive !== false,
           captureModules: ship?.inventory?.filter(m => m.type === "capture" && m.hp > 0).length ?? null,
           driveModules: ship?.inventory?.filter(m => m.type === "drive" && m.hp > 0).length ?? null,
-          captureReadiness: captureForecastReadiness(path),
-          captureSlots: ship ? ctx.cargoMargins(ctx.captureSlots(view, ship)) : null,
+          captureReadiness: !leadWithActive || goal?.mode === "capture" ? captureForecastReadiness(path) : null,
+          captureSlots: slots ? ctx.cargoMargins(slots) : null,
           completionAt: path.milestones?.pickupAt ?? null,
           ...(path.milestones?.pickups?.[0]?.assumes ? { pickupAssumption: path.milestones.pickups[0].assumes } : {}),
           originalGoalCertified: ctx.finite(routeAt) && !(path.failure || path.fallbacks?.length) },
@@ -1090,6 +1350,7 @@ function coordinationSummary(view, preview, command = {}, { cursor = 0, limit = 
     const selected = new Set((command.groups || []).filter(g => g.flight).flatMap(g => g.shipIds));
     rows.sort((a, b) => (terminalRows ? Number(terminalRows.has(b.shipId)) - Number(terminalRows.has(a.shipId)) : 0) ||
       Number(selected.has(b.shipId)) - Number(selected.has(a.shipId)) ||
+      Number(!!b.captureClockComparison) - Number(!!a.captureClockComparison) ||
       Number(!!a.historicalFailure) - Number(!!b.historicalFailure) ||
       Number(b.status === "predicted-failure") - Number(a.status === "predicted-failure") ||
       Number(preArmRisk(b)) - Number(preArmRisk(a)) ||
@@ -1188,7 +1449,7 @@ function previewSummary(value, budget = 4096) {
     if (objective) result.objective = objective;
     result.decisionRoutes = summaries.flatMap(s => (s.coordination?.rows || []).slice(0, 8).map(row => ({
       ...(s.name ? { alternative: s.name } : {}),
-      ...ctx.pick(row, ["shipId", "result", "goal", "status",
+      ...ctx.pick(row, ["shipId", "result", "goal", "status", "activeLeg", "departure", "completedCaptureLegs", "captureClockComparison",
         ...(!row.terminal || row.arrivalAt != null ? ["arrivalAt", "etaSeconds"] : [])]),
       ...(row.result && row.failure ? { failure: row.failure } : {}),
       ...(!row.terminal ? { timing: ctx.pick(row.routeSafety?.timing, ["role", "contestEta", "earliestDefenderSecure", "captureDenial",
@@ -1368,7 +1629,7 @@ function compactAgentPreview(preview, { command, view, approach, shipId, termina
         const control = command?.groups?.find(g => g.shipIds?.includes(path.id || path.shipId))?.flight;
         return { ...ctx.pick(path, ["id", "shipId", "status", "failure", "collision", "milestones", "captureBlocked", "propulsion", "transitions",
           "operationReadiness", "captureApproach", "extraction", "horizonLimited", "previewCoverage", "docking", "conditional", "localFleetId", "formation", "encounters", "fuel", "heat",
-          "phases", "approach", "arrival", "stations", "exposure", "rendezvous"]),
+          "phases", "approach", "arrival", "stations", "exposure", "rendezvous", "captureClockComparison"]),
           collision: publicSurfaceStatus(path).status === "impact" ? true :
             publicSurfaceStatus(path).status === "unassessed" ? null : false,
           surfaceAssessment: publicSurfaceStatus(path),
@@ -1491,6 +1752,7 @@ function previewComparison(result, alternatives = [], view = null, limit = 16) {
         const clearance = publicSurfaceStatus(path);
         const surface = clearance.hazard ?? (path.failure?.code === "PREDICTED_SURFACE_IMPACT" ? path.failure : null);
         rows.push({ alternative: alt.name, shipId: id, flight: group?.flight ? "replaced" : "standing",
+          ...ctx.pick(path, ["captureClockComparison"]),
           ratedAcceleration: r4(path.propulsion?.ratedAcceleration), peakAcceleration: r4(path.propulsion?.peakAcceleration),
           deltaV: r1(path.propulsion?.deltaV), lastBurnEnd: r1(path.propulsion?.lastBurnEnd),
           collisionAt: surface ? r1(surface.time ?? surface.at) : path.collision ? "collision" : null,
@@ -1576,7 +1838,8 @@ function briefing(view, { publicOnly = false, ...context } = {}) {
     if (!publicOnly && receiver) {
       const id = view.own[0]?.id;
       const directive = s.fleetDirective || {}, program = directive.program || {};
-      const orders = typeof program.orders === "string" ? program.orders : "";
+      const orders = deps.CaptainOrders.isContactWatch(program) && program.briefing ||
+        (typeof program.orders === "string" ? program.orders : "");
       const assigned = directive.flight?.mode === "sequence" ? directive.flight.legs?.at(-1) : directive.flight;
       const protective = protectiveOptions(view);
       const state = ctx.situation(view);
@@ -1608,7 +1871,7 @@ function briefing(view, { publicOnly = false, ...context } = {}) {
         ...(view.rules.signalStrategy ? { signalStrategy: view.rules.signalStrategy } : {}),
         commit: { submitted: !!s.submitted, resolving: !!s.resolving }, deployedShips: view.own.length },
       template: { meaning: view.rules.defaultFleetPreset === "fitted-proposal" ?
-        "Fitted proposal, not a hand-designed doctrine or purchased hardware." : "Editable proposal, not deployed or purchased hardware.",
+        "Fitted proposal for this budget, as a starting reference; no hardware purchased." : "Editable starting reference; no hardware purchased.",
         ...ctx.pick(s.plan, ["layer", "bearing", "heading", "speed", "arrivalGroups"]),
         ships: (s.plan?.ships || []).map(ship => ({ ...ctx.pick(ship, ["id", "name", "offset", "modules", "arrivalGroup"]),
           cost: Object.keys(ship.modules || {}).every(type => ctx.finite(s.costs?.[type])) ?
@@ -1616,7 +1879,7 @@ function briefing(view, { publicOnly = false, ...context } = {}) {
         next: { kind: "map", facet: "deployment" } },
       assembly: { ...ctx.assemblyBudget(view),
         optionalExamples: { kind: "map", facet: "catalogue" } } };
-    const layers = s.layers || s.public?.layers || s.public?.layerScales?.map((scale, layer) => ({ layer, scale })) || [];
+    const layers = s.layers || s.public?.layers || (s.layerScales ?? s.public?.layerScales)?.map((scale, layer) => ({ layer, scale })) || [];
     const rounded = n => ctx.finite(n) ? Number(n.toPrecision(6)) : null;
     const result = { role: receiver ? "ship captain" : "fleet commander",
       ...(view.rules.signalPropagation === "instant-v1" ? { experiment: view.rules.experiment } : {}),
@@ -1634,8 +1897,8 @@ function briefing(view, { publicOnly = false, ...context } = {}) {
         layers: layers.map(l => ctx.pick(l, ["layer", "scale", "outerRadius"])),
         bodyFields: ["id", "parentId", "x", "y", "radius"],
         bodies: view.bodies.map(b => [b.id, b.parentId ?? null, rounded(b.x), rounded(b.y), rounded(b.radius)]),
-        gatewayRoutes: "Adjacent layers 2↔1↔0; normal gateways preserve local velocity. Cargo cannot translate." } };
-    if (ctx.finite(view.rules.timeLimit) && view.rules.version >= 13) result.timeLimit = {
+        gatewayRoutes: `Adjacent layers${layers.length ? ` ${Array.from({ length: layers.length }, (_, i) => layers.length - i - 1).join("↔")}` : ""}; normal gateways preserve local velocity. Cargo cannot translate.` } };
+    if (ctx.finite(view.rules.timeLimit)) result.timeLimit = {
       seconds: view.rules.timeLimit, remaining: Math.max(0, view.rules.timeLimit - view.time),
       scoring: ctx.secureSkirmish(view.rules.scenario?.id) ? "Attacker wins at the limit unless the defender secures on site at or before it; no materiel tiebreak." :
         view.rules.scenario?.id === "skirmish-v1" ? "Attacker wins at the limit if the defender has not extracted." :
@@ -1691,6 +1954,7 @@ function patternKit(bundle, formationKey, variants = []) {
     return { total, leaving, slots, leadKit: roles.get(root.leadRole).kit };
   }
     return {
+      situationBoard, orderStatus, ownHullDecisions, strategicOverview, compactOverview,
       briefing, captureForecastReadiness, compactAgentPreview, compactReadiness,
       coordinationSummary, freshLaserBand, objectiveBasis, objectiveTiming, patternKit,
       payloadApproach, payloadEmissionSummary, preArmExposure, previewComparison, previewObjective,

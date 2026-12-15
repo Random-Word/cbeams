@@ -219,6 +219,7 @@ test("a same-scan separation veto survives a transitive merge within the same de
 
 test("tracker retires duplicates, retains evidence through cold restore and fires at a merged explicit ID", async () => {
   const G = require("../game-model.js"), S = require("../system-model.js"), Codec = require("../combat-checkpoint.js");
+  const Bubbles = require("../fleet-contact-bubbles.js");
   const fleet = id => ({ id, name: id, budgetPoints: 75, reportLink: "local",
     units: [{ id, modules: { sensor: 1, laser: 1 }, doctrine: "coast",
       offset: { x: 0, y: 0 }, approachAngle: 0, objective: true }] });
@@ -236,9 +237,6 @@ test("tracker retires duplicates, retains evidence through cold restore and fire
     }
     S.Physical.allocate(b.modules, b.hullMass, b.signature, b.radius);
   });
-  for (const team of ["friendly", "enemy"]) cfg.friendlyKnowledgeByTeam[team] =
-    cfg.bodies.filter(b => b.team === team).map(b => ({ id: b.id, layer: 0,
-      x: b.x, y: b.y, vx: b.vx, vy: b.vy, radius: b.radius, epoch: 0 }));
   for (const body of cfg.bodies) for (const module of body.modules)
     if (cfg.moduleHistories?.[module.id]) cfg.moduleHistories[module.id] = cfg.moduleHistories[module.id]
       .map(point => ({ ...point, x: body.x, y: body.y, vx: 0, vy: 0, layer: body.layer, groupId: body.id }));
@@ -263,7 +261,8 @@ test("tracker retires duplicates, retains evidence through cold restore and fire
         observationId: `historical-observation-${i}`, epoch: -200, receivedAt: -200, deliveredAt: -199,
       },
     }));
-    state.observers.get("receiver").contacts = [a, b, ...historical];
+    const picture = Bubbles.groupFor(state.contactBubbles, "receiver").picture;
+    picture.contacts.push(a, b, ...historical);
     state.pending.push(fix(7, 3.5), fix(8, 4), fix(9, 4.5));
     checkpoint.state = Codec.pack(state);
     run = createRun(cfg, { ...runtime, restoreCheckpoint: checkpoint });
@@ -273,12 +272,14 @@ test("tracker retires duplicates, retains evidence through cold restore and fire
     assert.equal(contacts.length, 1, "retired hypothesis must not inflate the player's delivered list");
     assert.equal(contacts[0].id, "old"); assert.deepEqual(contacts[0].mergedFrom, ["new"]);
     assert.ok(out.events.some(e => e.type === "track-merged"));
-    assert.equal(out.frame.contacts.filter(q => q.id.startsWith("historical-")).length, historical.length);
+    assert.equal(out.frame.contacts.some(q => q.id.startsWith("historical-")), false);
     const closed = run.checkpoint(), retained = Codec.unpack(closed.state, v => ({ checkpoint: () => v }));
-    const retired = retained.observers.get("receiver").contacts.find(q => q.id === "new");
-    assert.equal(retired.mergedInto, "old"); assert.ok(retired._evidence.length >= 3);
-    for (const original of historical)
-      assert.deepEqual(retained.observers.get("receiver").contacts.find(q => q.id === original.id)._measurement, original._measurement);
+    const current = Bubbles.groupFor(retained.contactBubbles, "receiver").picture.contacts;
+    assert.equal(current.some(q => q.id === "new"), false);
+    const merged = current.find(q => q.id === "old");
+    const support = [...merged._evidence, ...merged._coalescenceEvidence];
+    assert.ok(support.some(row => row.observationId === fix(2, 1).observationId));
+    assert.ok(support.some(row => row.observationId === fix(5, 2.5).observationId));
     restored = createRun(cfg, { ...runtime, restoreCheckpoint: closed });
     assert.deepEqual((await restored.start()).frame.contacts, out.frame.contacts);
     const bodies = structuredClone(out.frame.bodies), own = bodies.find(q => q.id === "receiver");
@@ -311,6 +312,7 @@ test("integer duplicate support and explicit contact remaps preserve clocks, tar
 });
 test("live-contact capacity alarms softly, then fences runaway evidence at twice the formula", async () => {
   const G = require("../game-model.js"), S = require("../system-model.js"), Codec = require("../combat-checkpoint.js");
+  const Bubbles = require("../fleet-contact-bubbles.js");
   const fleet = id => ({ id, name: id, budgetPoints: 75, reportLink: "local",
     units: [{ id, modules: { sensor: 1, laser: 1 }, doctrine: "coast",
       offset: { x: 0, y: 0 }, approachAngle: 0, objective: true }] });
@@ -328,9 +330,6 @@ test("live-contact capacity alarms softly, then fences runaway evidence at twice
     }
     S.Physical.allocate(b.modules, b.hullMass, b.signature, b.radius);
   });
-  for (const team of ["friendly", "enemy"]) cfg.friendlyKnowledgeByTeam[team] =
-    cfg.bodies.filter(b => b.team === team).map(b => ({ id: b.id, layer: 0,
-      x: b.x, y: b.y, vx: b.vx, vy: b.vy, radius: b.radius, epoch: 0 }));
   const soft = C.LIMITS.maxContacts;
   async function withLive(count, extra = {}) {
     const alarms = [], runtime = { retainContacts: true, ...extra }, first = C.createInteractiveRun(cfg, runtime);
@@ -346,7 +345,7 @@ test("live-contact capacity alarms softly, then fences runaway evidence at twice
         x: null, y: null, vx: 0, vy: 0, positionSigma: null, velocitySigma: null, observations: 1,
         observationId: `live-observation-${i}`, _measurement: { observationId: `live-observation-${i}`, epoch: 2.5, receivedAt: 2.5, deliveredAt: 2.5 },
       }));
-      state.observers.get("receiver").contacts = live;
+      Bubbles.groupFor(state.contactBubbles, "receiver").picture.contacts.push(...live);
       state.pending.push(fix(7, 3.5), { ...fix(8, 14, 2000), sourceId: "late-source", kind: "bearing", channel: "passive", scanId: null });
       checkpoint.state = Codec.pack(state);
       run = C.createInteractiveRun(cfg, { ...runtime, restoreCheckpoint: checkpoint,

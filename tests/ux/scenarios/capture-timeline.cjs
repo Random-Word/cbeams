@@ -1,5 +1,6 @@
 "use strict";
 const { planning } = require("./common.cjs");
+const { clearMapSelection, openShipTask } = require("../../helpers/browser.cjs");
 const Play = require("../../../play-state.js");
 module.exports = {
   name: "capture-timeline", task: "Compare an own extraction task with the remaining match time.",
@@ -30,13 +31,14 @@ module.exports = {
     { caption: "Reviewing the warning selects its ship without changing standing orders", run: async c => {
       const before = await c.page.evaluate(() => JSON.stringify(window.__systemUI.state.groups));
       await c.page.locator("#extractionAlert button").first().focus(); await c.press("Enter");
+      await openShipTask(c.page, "flight");
       c.assert.match(await c.page.textContent("#siteTelemetry"), /Est\. extraction/);
       c.assert.doesNotMatch(await c.page.textContent("#extractionAlert"), /Est\.|travel|dig|couple|escape/);
       c.assert.doesNotMatch(await c.page.textContent("#objectiveInstrument"), /Est\.|travel|dig|couple|escape/);
       c.assert.equal(await c.page.evaluate(() => JSON.stringify(window.__systemUI.state.groups)), before);
     }, shot: true },
     { caption: "Clearing selection cannot hide the consequential time-risk warning", run: async c => {
-      await c.click("#clearSelection");
+      await clearMapSelection(c.page);
       c.assert.equal(await c.page.locator("#extractionAlert").isVisible(), true);
       c.assert.match(await c.page.textContent("#extractionAlert"), /Est\. extraction.*left/);
     }, shot: true },
@@ -60,7 +62,8 @@ module.exports = {
       await c.page.reload(); await c.waitPhase("planning");
       c.assert.match(await c.page.textContent("#extractionAlert"), /Capture out of position/);
       c.assert.equal(await c.page.locator("#extractionAlert button").count(), 1);
-      const interrupted = await c.page.textContent("#commitPhase");
+      await c.click("#commitPhase");
+      const interrupted = await c.page.textContent("#commitStatus");
       c.assert.match(interrupted, /INTERRUPTED.*Pathfinder Lead.*Capture out of position/);
       c.assert.ok(interrupted.includes(o.bodies.find(b => b.id === bodyId).name));
       c.assert.doesNotMatch(interrupted, /own\[\]|\.(?:reason|action)|Read /);
@@ -69,7 +72,8 @@ module.exports = {
         scrubber: document.querySelector("#timeScrubber").getBoundingClientRect().top,
       }));
       c.assert.ok(clearance.alert < clearance.scrubber, "The stall warning must not be hidden beneath the time scrubber.");
-      await c.page.locator("#commitPhase button").focus(); await c.press("Enter");
+      await c.page.locator("#extractionAlert button").first().focus(); await c.press("Enter");
+      await openShipTask(c.page, "flight");
       c.assert.match(await c.page.textContent("#siteTelemetry"), /Capture out of position.*[Pp]review/);
       c.assert.ok((await c.page.textContent("#siteTelemetry")).includes(o.bodies.find(b => b.id === bodyId).name),
         "The recovery names the actual module-local target, not the hull's unrelated standing flight.");
@@ -79,7 +83,7 @@ module.exports = {
       c.assert.doesNotMatch(await c.page.textContent("#objectiveInstrument"), /Est\.|travel|dig|couple|escape/);
     }, expect: { warnings: [/Capture out of position/] }, shot: true },
     { caption: "Clearing the stalled ship restores one compact risk warning, not duplicate breakdowns", run: async c => {
-      await c.click("#clearSelection");
+      await clearMapSelection(c.page);
       c.assert.equal(await c.page.locator("#extractionAlert button").count(), 1);
       c.assert.match(await c.page.textContent("#extractionAlert"), /Capture out of position.*Est\. extraction.*left/);
       c.assert.doesNotMatch(await c.page.textContent("#extractionAlert"), /travel|dig|couple|escape/);

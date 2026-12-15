@@ -15,8 +15,6 @@ function fixture() {
     b.orders.shield.enabled = false;
     b.orders.laser.enabled = true;
   });
-  for (const team of ["friendly", "enemy"]) c.friendlyKnowledgeByTeam[team] = c.bodies.filter(b => b.team === team)
-    .map(b => ({ id: b.id, x: b.x, y: b.y, vx: b.vx, vy: b.vy, radius: b.radius, epoch: 0 }));
   return c;
 }
 module.exports = { fixture };

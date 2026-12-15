@@ -110,20 +110,22 @@ test("1920x1080 concession confirmation: pointer/cancel/Escape/keyboard, sealed 
       assert.deepEqual(posts.find(post => post.route === "concede").body, { phase: "planning", turn: 0 });
       assert.equal(await page.locator("#openConcession").isVisible(), false);
       await capture("terminal-own", "Read the opponent-win reason with the unchanged 0:0 extraction score.");
-      await page.evaluate(player => localStorage.setItem("cbeams-system-player", JSON.stringify(player)),
+      await page.evaluate(player => sessionStorage.setItem("cbeams-system-tab-player", JSON.stringify(player)),
         { matchId: made.matchId, ...made.players.b, url });
       await page.reload(); await idle("complete");
       assert.match(await page.textContent("#status"), /YOUR FLEET WINS \/ OPPONENT CONCEDED/);
       await capture("terminal-opponent", "See the public opponent-concession win without manufactured extractions.");
-      await page.goto(url + "/replays.html?id=" + made.matchId);
+      assert.equal(await page.locator("#postMatchRestartTutorial").isVisible(), false);
+      await page.locator("#postMatchReplay").click();
       await page.waitForFunction(() => window.replayState?.().index && window.replayState().frame);
+      assert.equal(page.url(), url + "/replays.html?id=" + made.matchId);
       await capture("replay", "Review the saved chronological concession in the delivered-evidence perspective.");
       await page.locator("#map").focus(); await page.keyboard.press("End");
       await page.waitForFunction(() => window.replayState().frame?.phase === "complete");
       assert.match(await page.textContent("#outcomeRows"), /concession/i);
       assert.equal((await call("b")).outcome.reason, "concession");
       made = await create();
-      await page.evaluate(player => localStorage.setItem("cbeams-system-player", JSON.stringify(player)),
+      await page.evaluate(player => sessionStorage.setItem("cbeams-system-tab-player", JSON.stringify(player)),
         { matchId: made.matchId, ...made.players.b, url });
       await page.goto(url + "/system.html"); await idle("deployment");
       await page.locator("#deploy").click();

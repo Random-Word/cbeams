@@ -477,7 +477,7 @@ test("fixed execution acknowledges durable inputs, hides partial state, survives
     await call("a", "orders", command);
     const accepted = (await call("b", "orders", command)).value;
     assert.equal(accepted.resolving, true); assert.equal(accepted.time, 0);
-    assert.equal(accepted.submitted, true); assert.deepEqual(accepted.readiness, { a: true, b: true });
+    assert.equal(accepted.submitted, true); assert.deepEqual(accepted.readiness, { a: false, b: true });
     const pendingDisk = await fs.readFile(made.logPath, "utf8");
     assert.equal(JSON.parse(pendingDisk).resolutionPending, true);
     assert.equal((await call("a")).value.time, 0, "partial simulation must never become evidence");
@@ -503,7 +503,8 @@ test("fixed execution acknowledges durable inputs, hides partial state, survives
     assert.equal(failed.turn, 1); assert.equal(failed.time, 600);
     assert.equal(failed.transitionFailure.code, "TRANSITION_FAILED");
     assert.equal(failed.transitionFailure.operatorPaused, true);
-    assert.deepEqual(failed.readiness, { a: true, b: true }, "sealed inputs survive the failed window");
+    assert.deepEqual(failed.readiness, { a: false, b: true }, "own seal survives without exposing the other side's seal");
+    assert.equal((await call("a")).value.submitted, true);
     game.advance = original;
     await server.clearOperatorPause(made.matchId, { code: "TRANSITION_FAILED", turn: 1 });
     assert.equal((await settled()).turn, 2);

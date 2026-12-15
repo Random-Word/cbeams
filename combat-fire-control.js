@@ -44,7 +44,7 @@
   function friendlyFireNavigation(origin, heading, fixes, time, c, cache = new Map()) {
     const navigation = [];
     for (const fix of fixes) {
-      if (c.rulesVersion >= 19 && fix.ended || fix.id === origin.id || (fix.layer ?? 0) !== (origin.layer ?? 0) ||
+      if (fix.ended || fix.id === origin.id || (fix.layer ?? 0) !== (origin.layer ?? 0) ||
         outsideFriendlyBeamEnvelope(origin, heading, fix, time, c)) continue;
       let entry = cache.get(fix);
       if (!entry || entry.time !== time || entry.epoch !== fix.epoch || entry.mu !== c.mu ||
@@ -67,7 +67,7 @@
   function friendlyBeamObstructions(origin, heading, friendlies, c) {
     const obstructions = [], horizon = 2000 / c.c;
     for (const friendly of friendlies) {
-      if (c.rulesVersion >= 19 && friendly.ended || friendly.id === origin.id || (friendly.layer ?? 0) !== (origin.layer ?? 0)) continue;
+      if (friendly.ended || friendly.id === origin.id || (friendly.layer ?? 0) !== (origin.layer ?? 0)) continue;
       let state = { ...friendly }, elapsed = 0;
       while (elapsed < horizon - 1e-9) {
         const h = Math.min(0.1, horizon - elapsed), next = integrateStep(state, h, c.mu);
@@ -92,9 +92,7 @@
             actualAngleRadians: originOverlap ? null : Math.abs(wrapAngle(Math.atan2(y, x) - heading)),
             requiredAngleRadians: originOverlap ? null : Math.asin(Math.min(1, radius / range)),
             suggestedSeparationKm: Math.ceil(Math.max(0, radius - clearance) + 1),
-            reason: c.rulesVersion >= 19 ?
-              "Exact current allied kinematics intersect the swept beam envelope; future motion is a coast forecast." :
-              "Declared initial-friendly gravity-coast ephemeris intersects the swept beam envelope; no remote truth or kill update." });
+            reason: "Exact current allied kinematics intersect the swept beam envelope; future motion is a coast forecast." });
           break;
         }
         state = next; elapsed += h;
@@ -329,7 +327,7 @@
     return gap > 0 && closing > 0 ? time + gap / closing : time;
   }
   function unreachableRange(contact, observer, time, rules) {
-    if (!contact.covariance || rules.trackerMode === "legacy")
+    if (!contact.covariance)
       return predictIntercept(contact, observer, time, rules.c)?.range;
     // Exact CV mean arithmetic from predictOrbitalIntercept; no unused covariance construction.
     const age = Math.max(0, time - contact.epoch),
@@ -385,8 +383,7 @@
       time - contact.epoch > 128) return reject("gravity-projection-budget");
     const current = policy === "eliminate" && contact.covariance ?
       propagateTrack(contact, time, rules.mu, rules.assumedAcceleration, rules.trackerMode) : contact;
-    let intercept = rules.trackerMode === "legacy" ? predictIntercept(contact, observer, time, rules.c) :
-      predictOrbitalIntercept(current, observer, time, rules.c, rules.mu, rules.assumedAcceleration, rules.trackerMode);
+    let intercept = predictOrbitalIntercept(current, observer, time, rules.c, rules.mu, rules.assumedAcceleration, rules.trackerMode);
     if (!intercept) {
       const age = time - contact.epoch;
       const range = Math.hypot(contact.x + contact.vx * age - observer.x, contact.y + contact.vy * age - observer.y);

@@ -7,11 +7,16 @@ const fs = require("node:fs/promises");
 const http = require("node:http");
 const path = require("node:path");
 const { createGameServer } = require("../game-server.cjs");
+const AI = require("../system-ai-opponent.cjs");
+const AIMatch = require("../system-acp-match.cjs");
 const { FONTS } = require("../font-assets.cjs");
+const { clips } = require("../audio/adjutant/manifest.json");
 const game = require("../game-model.js");
 
 const publicOrigin = "https://play.example.test", publicHost = "play.example.test", mount = "/cbeams";
 const humans = { controllers: { a: "external", b: "external" } };
+const staleSession = { code: "STALE_SESSION_TOKEN",
+  error: "Your page session expired after a server update or restart. Reload the page and try again." };
 const admin = token => ({ "X-Cbeams-Token": token });
 const player = token => ({ Authorization: `Bearer ${token}` });
 
@@ -62,6 +67,27 @@ test("hosting options reject anything other than an HTTP origin and a safe URL m
   for (const basePath of ["/cbeams/..", "/a%2fb", "/cbeams?x", "/bad path", "/\\other"])
     assert.throws(() => createGameServer({ basePath }), /basePath/);
   assert.throws(() => createGameServer({ host: "" }), /host/);
+});
+
+test("public hosting revalidates narration manifests and only caches versioned clips as immutable", async t => {
+  const { request } = await serve(t, { publicOrigin, basePath: mount });
+  const headers = { Host: publicHost, Origin: publicOrigin };
+  const audio = `${mount}/audio/adjutant`;
+  const clip = clips["tutorial-fit-deploy"];
+  const drill = clips["drill-blockade-cloak"];
+  for (const [file, cache] of [
+    ["manifest.json?v=abc", "no-cache"],
+    [`${clip.file}?v=${clip.sha256.slice(0, 16)}`, "public, max-age=31536000, immutable"],
+    [clip.file, "no-cache"],
+    [`${drill.file}?v=${drill.sha256}`, "public, max-age=31536000, immutable"],
+    [`${drill.file}?v=outdated`, "no-cache"],
+  ]) {
+    const response = await request(`${audio}/${file}`, { headers });
+    assert.equal(response.status, 200, file);
+    assert.equal(response.headers["cache-control"], cache, file);
+  }
+  for (const file of [`%2e%2e/adjutant/${clip.file}`, "unknown.mp3"])
+    assert.equal((await request(`${audio}/${file}?v=abc`, { headers })).status, 404, file);
 });
 
 test("public Relic Run works with both pass-through and stripped reverse-proxy paths", async t => {
@@ -119,6 +145,26 @@ test("the public setup can launch Ember Watch without exposing a director creden
   assert.equal(observed.json().readiness.b, true);
 });
 
+test("public tactical drills expose the brief but not the private formation or director", async t => {
+  const { request } = await serve(t, { publicOrigin, basePath: mount });
+  const origin = { Host: publicHost, Origin: publicOrigin };
+  const build = buildOf(await request(`${mount}/`, { headers: origin }));
+  assert.equal((await request(`${mount}/build/${build.id}/tutorial-drills.js`, { headers: origin })).status, 404);
+  const route = `${mount}/api/system/matches`, preset = "drill-flank-cloak-v1";
+  const created = await request(route, { headers: { ...origin, ...admin(build.token) }, body: { preset } });
+  assert.equal(created.status, 201, created.text);
+  const { matchId, players } = created.json();
+  assert.deepEqual(Object.keys(players), ["a"]);
+  const result = await request(`${route}/${matchId}`, { headers: { ...origin, ...player(players.a.token) } });
+  assert.equal(result.status, 200);
+  assert.doesNotMatch(result.text, /"name":"Shade"|b-training-\d/);
+  const { phase, turn, simulation } = result.json();
+  assert.equal(phase, "planning");
+  assert.equal(turn, 1);
+  assert.equal(simulation.id, preset);
+  assert.ok(simulation.milestones[0].conceptNotes.length);
+});
+
 test("hosted browser creation and player credentials do not grant operator access", async t => {
   const dir = path.join(".test-work", `public-workshop-${randomUUID()}`);
   const { server, request, port } = await serve(t, { publicOrigin, basePath: mount, liveReplay: true,
@@ -139,11 +185,6 @@ test("hosted browser creation and player credentials do not grant operator acces
     assert.equal(observed.json().side, side);
   }
   assert.equal((await request(route, { headers: { ...origin, ...player(token) } })).status, 403);
-  assert.equal((await request(`${route}/opponent`, { headers: { ...browser, ...player(players.a.token) },
-    body: { action: "retry" } })).status, 403);
-  assert.equal((await request(`${mount}/api/system/matches`, { headers: browser,
-    body: { controllers: { a: "external", b: "ai" } } })).status, 403);
-  assert.equal((await request(`${mount}/api/ai/matches`, { headers: browser, body: {} })).status, 403);
   const workshop = await request(`${mount}/api/patterns/local`, { headers: { Host: `127.0.0.1:${port}`,
     "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "same-origin", "Sec-Fetch-Dest": "empty", ...admin(token) } });
   assert.equal(workshop.status, 403);
@@ -156,6 +197,28 @@ test("hosted browser creation and player credentials do not grant operator acces
   assert.equal((await request(`${replay}/chunks/truth/0`, { headers: browser })).status, 403);
   assert.equal((await request(`${replay}/generate`, { headers: browser, body: {} })).status, 403);
   assert.equal((await request(`${replay}/cancel`, { headers: browser, body: {} })).status, 403);
+  const playback = `${route}/playback`;
+  for (const side of ["a", "b"]) {
+    const headers = { ...origin, ...player(players[side].token) };
+    const other = side === "a" ? "b" : "a";
+    const index = await request(`${playback}?side=${other}`, { headers });
+    assert.equal(index.status, 200, index.text);
+    assert.deepEqual(index.json(), { status: "ready", side, index: {
+      chunks: active.json().index.chunks.map(({ start, end, count }) => ({ start, end, count })),
+      effectsVersion: 1, effects: { [side]: active.json().index.effects[side] },
+    } });
+    const chunk = await request(`${playback}/chunks/0?side=truth`, { headers });
+    assert.equal(chunk.status, 200);
+    assert.equal(chunk.headers["content-encoding"], "gzip");
+    assert.equal(chunk.headers["cache-control"], "no-store");
+    assert.deepEqual(chunk.bytes, (await request(`${replay}/chunks/${side}/0`, { headers: operator })).bytes);
+    for (const denied of [`${playback}/chunks/${other}/0`, `${playback}/chunks/truth/0`])
+      assert.equal((await request(denied, { headers })).status, 404);
+    assert.equal((await request(`${replay}/chunks/${other}/0`, { headers })).status, 403);
+  }
+  for (const denied of [playback, `${playback}/chunks/0`])
+    for (const headers of [origin, operator, { ...origin, ...player(token) }])
+      assert.equal((await request(denied, { headers })).status, 403);
   const conceded = await request(`${route}/concede`, { headers: { ...origin, ...player(players.a.token) },
     body: { phase: "deployment", turn: 0 } });
   assert.equal(conceded.status, 200, conceded.text);
@@ -163,6 +226,45 @@ test("hosted browser creation and player credentials do not grant operator acces
   const stopped = await request(replay, { headers: origin });
   assert.equal(stopped.status, 200);
   assert.equal(stopped.json().index.completed, true);
+});
+
+test("hosted players can create a managed AI opponent, but cannot retry it or access the operator AI API", async t => {
+  const supervise = t.mock.method(AIMatch, "supervise", async () => {});
+  const capability = await AI.capability({ provider: "sdk", disabled: false, runtime: async () => {}, environment: async () => {} });
+  const { request } = await serve(t, { publicOrigin, basePath: mount, aiOpponent: { probe: async () => capability } });
+  const origin = { Host: publicHost, Origin: publicOrigin };
+  const browser = { ...origin, ...admin(buildOf(await request(`${mount}/`, { headers: origin })).token) };
+  const help = await request(`${mount}/api/system`, { headers: origin });
+  assert.equal(help.status, 200, help.text);
+  assert.deepEqual(help.json().aiOpponent, capability);
+  const created = await request(`${mount}/api/system/matches`, { headers: browser,
+    body: { controllers: { a: "external", b: "ai" }, aiDifficulty: "easy" } });
+  assert.equal(created.status, 201, created.text);
+  const { matchId, players, aiOpponent, logPath } = created.json();
+  assert.deepEqual(Object.keys(players), ["a"]);
+  assert.equal(logPath, undefined);
+  assert.equal(aiOpponent.difficulty, "easy");
+  assert.equal(supervise.mock.callCount(), 1);
+  const opponent = `${mount}/api/system/matches/${matchId}/opponent`;
+  const headers = { ...browser, ...player(players.a.token) };
+  assert.equal((await request(opponent, { headers })).status, 200);
+  assert.equal((await request(opponent, { headers, body: { action: "retry" } })).status, 403);
+  assert.equal((await request(`${mount}/api/ai/matches`, { headers: browser, body: {} })).status, 403);
+  assert.equal(supervise.mock.callCount(), 1);
+});
+
+test("hosted match creation distinguishes stale page sessions from denied origins", async t => {
+  const { request } = await serve(t, { publicOrigin, basePath: mount });
+  const origin = { Host: publicHost, Origin: publicOrigin };
+  const stale = { ...origin, ...admin("expired-page-token") };
+  for (const [route, headers] of [["/api/system/matches", stale], ["/api/system/matches", origin], ["/api/matches", stale]]) {
+    const response = await request(mount + route, { headers, body: humans });
+    assert.equal(response.status, 403);
+    assert.deepEqual(response.json(), staleSession);
+  }
+  const denied = await request(`${mount}/api/system/matches`, { headers: { ...stale, Origin: "https://other.example.test" }, body: humans });
+  assert.equal(denied.status, 403);
+  assert.equal(denied.json().code, undefined);
 });
 
 test("hosted tactical recording writes are scoped to the new recording", async t => {
@@ -193,8 +295,22 @@ test("default localhost binds loopback and keeps the original build and authoriz
   assert.deepEqual(build, { id: build.id, shortId: build.id.slice(0, 12), token: server.operatorToken, logDir });
   assert.ok(landing.text.includes(`src="/build/${build.id}/game.js"`));
   assert.doesNotMatch(landing.text, /\/cbeams\/build\//);
-  const headers = { Host: `localhost:${port}`, Origin: `http://localhost:${port}`, ...admin(build.token) };
-  assert.equal((await request("/api/system/matches", { headers, body: humans })).status, 201);
+  const origin = { Host: `localhost:${port}`, Origin: `http://localhost:${port}` };
+  const headers = { ...origin, ...admin(build.token) };
+  const created = await request("/api/system/matches", { headers, body: humans });
+  assert.equal(created.status, 201);
+  const missing = await request("/api/system/matches", { headers: origin, body: humans });
+  assert.equal(missing.status, 403);
+  assert.deepEqual(missing.json(), { error: "Local operator authorization required." });
+  const stale = { ...origin, ...admin("expired-page-token") };
+  const expired = await request("/api/system/matches", { headers: stale, body: humans });
+  assert.equal(expired.status, 403);
+  assert.deepEqual(expired.json(), staleSession);
+  const { matchId, players } = created.json();
+  const retry = await request(`/api/system/matches/${matchId}/opponent`, { headers: { ...stale, ...player(players.a.token) },
+    body: { action: "retry" } });
+  assert.equal(retry.status, 403);
+  assert.deepEqual(retry.json(), staleSession);
   assert.equal((await request("/api/system/matches", { headers: { ...headers, Origin: publicOrigin }, body: humans })).status, 403);
   assert.equal((await request("/", { headers: { Host: publicHost } })).status, 403);
 });

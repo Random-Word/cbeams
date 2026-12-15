@@ -7,25 +7,29 @@ const { atomicJSON } = require("./durable-store.cjs");
 const { fontFile } = require("./font-assets.cjs");
 const { devFlags, setDevFlags } = require("./dev-flags.cjs");
 const AdjutantHTTP = require("./adjutant-http.cjs");
-const Tutorial = require("./tutorial-scenario.js");
-const adjutantFiles = new Set(["manifest.json", "intro-deployment.mp3", "intro-planning.mp3", "standby.mp3",
-  ...[...Tutorial.MILESTONES, Tutorial.COMPLETE].map(row => `${row.clipId}.mp3`)]);
+const AdjutantLive = require("./adjutant-live.cjs");
+const adjutantFiles = new Map(Object.values(require("./audio/adjutant/manifest.json").clips)
+  .map(({ file, sha256 }) => [file, sha256]));
 
 const { digest: digestFiles } = require("./build-digest.cjs");
 const ASSETS = ["game.html", "game.css", "game.js", "game-recording.js", "game-model.js",
-  "adjutant-voice.js", "adjutant-ui.js", "tutorial-scenario.js", "tutorial-ui.js",
+  "adjutant-voice.js", "adjutant-live.js", "adjutant-ui.js", "tutorial-scenario.js", "tutorial-ui.js", "captain-comms.js",
   "orbital-kinematics.js", "combat-passive.js", "combat-fire-control.js", "combat-validation.js", "combat-helpers.js", "combat-model.js", "contact-targeting.js", "fleet-contact-bubbles.js", "fair-combat.js", "fair-plans.js", "fire-control-feedback.js",
-  "module-physics.js", "ordinary-parameters.js", "spectral-law.js", "ordinary-rules.js", "surface-avoidance.js", "module-topology.js", "local-fleet.js", "fleet-catalogue.js", "receiver-diagnostics.js", "play-state-combat.js", "play-state-situation.js", "play-state-inspect.js", "play-state-routes.js", "play-state-core.js", "play-state.js", "captain-schema.js", "play-commands-core.js", "play-commands.js", "json-snapshot.js", "spec.html", "strategy-guide.html",
+  "module-physics.js", "ordinary-parameters.js", "spectral-law.js", "ordinary-rules.js", "surface-avoidance.js", "module-topology.js", "local-fleet.js", "fleet-catalogue.js", "receiver-diagnostics.js", "play-state-combat.js", "play-state-situation.js", "play-state-inspect.js", "play-state-routes.js", "play-state-core.js", "play-state.js", "captain-schema.js", "wake-rules.js", "play-commands-core.js", "play-commands.js", "json-snapshot.js", "spec.html", "strategy-guide.html",
   "signal-history.js", "ordinary-history.js", "signal-strategy.js", "relic-casualties.js", "public-relic-rules.js", "end-conditions.js", "capture-geometry.js", "skirmish-scenario.js", "celestial-ephemeris.js",
-  "system.html", "system.css", "system.js", "system-primitives.js", "system-catalog.js", "system-sensing.js", "system-navigation.js", "system-validation.js", "system-forecast.js", "system-core.js", "system-model.js", "system-intercept.js", "system-formation.js", "system-battle.js", "system-policy.js", "captain-model.js", "captain-orders.js", "captain-reactions.js", "captain-safety.js", "captain-reflexes.js", "fleet-intelligence.js", "combat-checkpoint.js",
+  "system-site-courses.js",
+  "system.html", "system.css", "system.js", "system-captain-draft.js", "system-preview-client.js", "system-preview-worker.js", "system-preview-shims.js", "system-primitives.js", "system-catalog.js", "system-sensing.js", "system-navigation.js", "system-validation.js", "system-forecast.js", "system-core.js", "system-model.js", "system-intercept.js", "system-formation.js", "system-battle.js", "system-policy.js", "captain-model.js", "captain-orders.js", "captain-reactions.js", "captain-safety.js", "captain-reflexes.js", "fleet-intelligence.js", "combat-checkpoint.js",
   "replays.html", "replays.css", "replays.js",
-  "pattern-workshop.html", "pattern-workshop.css", "pattern-workshop.js", "pattern-schema.js", "pattern-bind.js", "pattern-instance.js",
+  "pattern-workshop.html", "pattern-workshop.css", "pattern-workshop.js", "pattern-schema.js", "pattern-bind.js", "pattern-instance.js", "squadron-schema.js", "squadron-engine.js",
   "pattern-flight.js", "pattern-links.js", "pattern-strike.js",
   "tactical-ui.js", "tactical-ui.css", "dev-flags.cjs", "captain-validation.js", "captain-observation.js", "captain-doctrine.cjs", "captain-mutual-aid-core.cjs", "captain-mutual-aid.cjs", "captain-transport.cjs", "mission-ledger.cjs", "officer-context.cjs", "officer-providers.cjs", "officer-watch-policy.cjs", "officer-watch-budget.cjs", "tool-recovery.cjs"];
 const digest = (files, names = ASSETS) => digestFiles(files, names);
 const validId = value => /^[a-f0-9]{64}$/.test(value);
 const validMatch = value => /^[a-f0-9-]{36}$/.test(value);
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
+const staleBrowserSession = () => Object.assign(
+  fail("Your page session expired after a server update or restart. Reload the page and try again.", 403),
+  { code: "STALE_SESSION_TOKEN" });
 
 function hostingOptions(publicOrigin, basePath) {
   let publicHost;
@@ -60,7 +64,7 @@ function createGameServer({ root = __dirname, logDir = path.join(root, "match-lo
   resourceRecorder, resourceOutputDir, resourceProfile, devFlags: flags = {}, saveFault,
   runtimeCache, onRuntimeCache, planningCheckpoints, onPlanningCheckpoint, matchStorageVersion, officerWorkBudget, onOfficerWorkBudget, recoverOfficerWorkBudget,
   aiOpponent, replayOptions, liveReplay, onLiveReplay,
-  backgroundResolution = false, onOperatorAlarm, truthLedger, onTruthLedgerError, planningClockSource, patterns, adjutant } = {}) {
+  backgroundResolution = false, onOperatorAlarm, truthLedger, onTruthLedgerError, planningClockSource, patterns, adjutant, captainAck } = {}) {
   const { publicOrigin, publicHost, basePath } = hostingOptions(origin, mount), publicHosted = !!publicOrigin;
   if (typeof host !== "string" || !host.trim()) throw new TypeError("host must be a non-empty hostname or IP address.");
   setDevFlags({ checks: false, proof: false, replay: false, metrics: false, experiment: false, ...flags });
@@ -77,6 +81,15 @@ function createGameServer({ root = __dirname, logDir = path.join(root, "match-lo
   const closeAdjutant = () => {
     shuttingDownAdjutant = true;
     return adjutantClosing ||= Promise.resolve().then(() => (staffService || adjutant)?.close?.());
+  };
+  let captainAcks, closingCaptainAcks = false;
+  const captainAckConfigured = saved => !closingCaptainAcks && !(process.env.NODE_TEST_CONTEXT && process.env.CBEAMS_CAPTAINS === "0") &&
+    (!!captainAck?.sessionFactory || (captainStrategy?.capabilities?.conversation === true &&
+      saved.captainStrategy?.builtin !== true &&
+      (!saved.preset || saved.preset === require("./tutorial-scenario.js").AI_CAPTAINS_ID)));
+  const closeCaptainAcks = () => {
+    closingCaptainAcks = true;
+    return captainAcks?.close();
   };
   const builds = new Map(), writes = new Map();
   const recordingToken = id => crypto.createHmac("sha256", operatorToken).update(`tactical-recording:${id}`).digest("hex");
@@ -125,6 +138,7 @@ function createGameServer({ root = __dirname, logDir = path.join(root, "match-lo
   const ai = require("./game-ai.cjs").createAIService({ logDir: path.resolve(logDir), captureBuild, atomicJSON });
   const system = require("./system-service.cjs").createSystemService({
     logDir: path.resolve(logDir), model: systemModel, captureBuild, atomicJSON, captainStrategy, captainTimeoutMs, staffOfficer, resourceRecorder,
+    captainAckConfigured,
     isManagedOpponent: async id => !!await opponents.publicStatus(id),
     devFlags, saveFault,
     runtimeCache, onRuntimeCache, planningCheckpoints, onPlanningCheckpoint, matchStorageVersion, officerWorkBudget, onOfficerWorkBudget, recoverOfficerWorkBudget,
@@ -132,14 +146,15 @@ function createGameServer({ root = __dirname, logDir = path.join(root, "match-lo
     truthLedger, onTruthLedgerError, planningClockSource });
   const replays = require("./replay-service.cjs").createReplayService({ ...replayOptions, logDir: path.resolve(logDir), devFlags,
     isLive: id => system.liveReplayActive(id), liveStatus: id => system.liveReplayStatus(id) });
-  const opponents = require("./system-ai-opponent.cjs").createOpponents({ logDir, sourceRoot: root, ...aiOpponent });
+  const AI = require("./system-ai-opponent.cjs");
+  const opponents = AI.createOpponents({ logDir, sourceRoot: root, ...aiOpponent });
   const workshop = patterns && require("./pattern-workshop.cjs").createWorkshop({ ...patterns, logDir });
   const server = http.createServer(async (req, res) => {
     if (resources) resources.instrumentHTTP(req, res, resourceRecorder);
     res.setHeader("Referrer-Policy", "no-referrer");
     res.setHeader("X-Frame-Options", "DENY");
-    const send = (status, value, type = "application/json", encoded) => {
-      res.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+    const send = (status, value, type = "application/json", encoded, cache = "no-store") => {
+      res.writeHead(status, { "Content-Type": type, "Cache-Control": cache, "X-Content-Type-Options": "nosniff" });
       res.end(encoded ?? (type === "application/json" ? require("./system-observation.cjs").serialize(value) : value));
     };
     try {
@@ -159,21 +174,25 @@ function createGameServer({ root = __dirname, logDir = path.join(root, "match-lo
       const token = req.headers["x-cbeams-token"];
       const operator = token === operatorToken, canCreate = operator || token === browserToken;
       if (rawLocalPath.startsWith("/audio/adjutant/") || url.pathname.startsWith("/audio/adjutant/")) {
-        const name = rawLocalPath.slice("/audio/adjutant/".length);
-        if (req.method !== "GET" || !adjutantFiles.has(name) || url.pathname !== rawLocalPath)
+        const name = url.pathname.slice("/audio/adjutant/".length);
+        const audio = adjutantFiles.has(name);
+        if (req.method !== "GET" || (!audio && name !== "manifest.json") || url.pathname !== rawLocalPath)
           throw fail("Audio clip not found.", 404);
         const bytes = await fs.readFile(path.join(root, "audio/adjutant", name));
-        res.writeHead(200, { "Content-Type": name.endsWith(".mp3") ? "audio/mpeg" : "application/json",
-          "Cache-Control": "public, max-age=86400", "X-Content-Type-Options": "nosniff" });
+        res.writeHead(200, { "Content-Type": audio ? "audio/mpeg" : "application/json",
+          "Cache-Control": audio && [adjutantFiles.get(name), adjutantFiles.get(name).slice(0, 16)].includes(url.searchParams.get("v")) ?
+            "public, max-age=31536000, immutable" : "no-cache",
+          "X-Content-Type-Options": "nosniff" });
         return res.end(bytes);
       }
-      const adjutantMatch = /^\/api\/system\/matches\/([a-f0-9-]{36})\/adjutant\/(chat|reset)$/.exec(url.pathname);
+      const adjutantMatch = /^\/api\/system\/matches\/([a-f0-9-]+)\/adjutant\/(chat|reset|steer|interrupt|live\/session)$/.exec(url.pathname);
       if (url.pathname === "/api/adjutant/status" || url.pathname === "/api/adjutant/tts" || adjutantMatch) {
         const statusRoute = req.method === "GET" && url.pathname === "/api/adjutant/status";
         const disabled = process.env.CBEAMS_ADJUTANT === "0";
         const serviceHosted = !disabled && (process.env.CBEAMS_ADJUTANT === "1" || adjutant?.enabled === true);
+        const liveOptions = { live: adjutant?.live, disabled: disabled || publicHosted && !serviceHosted };
         if (statusRoute && publicHosted && !serviceHosted) return send(200, { available: false, mode: "remote-bridge", ttsAvailable: false,
-          reason: "Connect a local Adjutant bridge to use AI staff on a hosted server." });
+          reason: "Connect a local Adjutant bridge to use AI staff on a hosted server.", ...AdjutantLive.liveCapability(liveOptions) });
         if (!sameOrigin || (publicHosted ? !serviceHosted || requestOrigin !== undefined && requestOrigin !== publicOrigin :
             !(operator || AdjutantHTTP.loopback(req.socket.remoteAddress))))
           throw fail("Adjutant authorization required for this origin.", 403);
@@ -182,42 +201,74 @@ function createGameServer({ root = __dirname, logDir = path.join(root, "match-lo
         if (shuttingDownAdjutant) throw AdjutantHTTP.fail(503, "ADJUTANT_CLOSING", "Adjutant is shutting down.");
         if (statusRoute) return send(200, { mode: "local", ...(disabled ? { available: false,
           model: process.env.CBEAMS_ADJUTANT_MODEL || "gpt-6.2-sol", ttsAvailable: false, reason: "Adjutant is disabled on this server." } :
-          await adjutantService().capability()) });
+          await adjutantService().capability()), ...AdjutantLive.liveCapability(liveOptions) });
         if (url.pathname === "/api/adjutant/tts") {
           if (disabled) throw AdjutantHTTP.fail(501, "TTS_UNAVAILABLE", "Adjutant speech is disabled on this server.");
           const credential = AdjutantHTTP.bearer(req.headers.authorization);
           if (publicHosted && !credential) throw fail("A player Bearer token is required.", 403);
-          const speech = await AdjutantHTTP.readBody(req);
-          if (publicHosted) {
-            if (typeof speech.matchId !== "string" || !AdjutantHTTP.MATCH_ID.test(speech.matchId))
-              throw AdjutantHTTP.fail(400, "ADJUTANT_SCOPE", "Provide your matchId to use hosted Adjutant speech.");
-            await system.request(speech.matchId, credential, "", {}, { nonblockingLoad: true });
-          }
-          const bytes = await adjutantService().synthesizeSpeech(speech);
-          return send(200, bytes, "audio/mpeg");
+          const signal = AdjutantHTTP.disconnectSignal(res);
+          try {
+            const speech = await AdjutantHTTP.readBody(req);
+            signal.throwIfAborted();
+            if (publicHosted || speech.matchId !== undefined || credential || requestOrigin || req.headers["sec-fetch-site"]) {
+              if (typeof speech.matchId !== "string" || !AdjutantHTTP.MATCH_ID.test(speech.matchId))
+                throw AdjutantHTTP.fail(400, "ADJUTANT_SCOPE", "Provide the live player match ID to use Adjutant speech.");
+              if (!credential) throw fail("A player Bearer token is required.", 403);
+              const observation = await system.request(speech.matchId, credential, "", {}, { nonblockingLoad: true, signal });
+              if (!observation.voiceAvailable || await require("./game-defect.cjs").stop(null, speech.matchId, logDir))
+                throw AdjutantHTTP.fail(403, "TTS_NOT_PLAYER", "Adjutant speech requires live human-controlled play.");
+            }
+            signal.throwIfAborted();
+            const bytes = await adjutantService().synthesizeSpeech(speech, { signal });
+            if (!signal.aborted) return send(200, bytes, "audio/mpeg");
+          } catch (error) { if (!signal.aborted) throw error; }
+          return;
         }
         const [, matchId, action] = adjutantMatch;
         const credential = AdjutantHTTP.bearer(req.headers.authorization);
         if (!credential) throw fail("A player Bearer token is required.", 403);
         const disconnected = new AbortController();
         res.once("close", () => { if (!res.writableFinished) disconnected.abort(); });
-        const request = (name = "", body = {}) => system.request(matchId, credential, name, body,
-          { nonblockingLoad: true, signal: disconnected.signal });
-        const getObservation = async () => {
-          const observation = await request();
+        const request = (name = "", body = {}, signal = disconnected.signal) => system.request(matchId, credential, name, body,
+          { nonblockingLoad: true, signal: signal === disconnected.signal ? signal : AbortSignal.any([signal, disconnected.signal]) });
+        const getObservation = async signal => {
+          const observation = await request("", {}, signal);
           if (await require("./game-defect.cjs").stop(null, matchId, logDir))
             throw AdjutantHTTP.fail(409, "MATCH_STOPPED", "Gameplay stopped; this match is unfinished.");
           return observation;
         };
-        const { side } = await getObservation();
+        const { side, voiceAvailable } = await getObservation();
         if (disabled) throw AdjutantHTTP.fail(503, "ADJUTANT_DISABLED", "Adjutant is disabled on this server.");
         if (shuttingDownAdjutant) throw AdjutantHTTP.fail(503, "ADJUTANT_CLOSING", "Adjutant is shutting down.");
-        if (action === "reset") { await adjutantService().reset(matchId, side); return send(200, { status: "ok" }); }
-        const { message, uiContext, screenshot } = await AdjutantHTTP.readBody(req, AdjutantHTTP.CHAT_BODY_LIMIT);
-        return send(200, await adjutantService().chat({ matchId, side, message, uiContext, screenshot, adapter: {
-          getObservation, validate: body => request("validate", body), preview: body => request("preview", body),
-          ballistic: body => request("ballistic", body),
-        } }));
+        if (action === "live/session") {
+          if (!voiceAvailable)
+            throw AdjutantHTTP.fail(403, "ADJUTANT_LIVE_NOT_PLAYER", "Adjutant Live voice requires live human-controlled play.");
+          const { sdp, voice, contextSummary, history } = await AdjutantHTTP.readBody(req, 96 * 1024);
+          if (shuttingDownAdjutant) throw AdjutantHTTP.fail(503, "ADJUTANT_CLOSING", "Adjutant is shutting down.");
+          const signal = disconnected.signal;
+          try {
+            const result = await AdjutantLive.createLiveSession({ sdp, voice, contextSummary, history, signal, options: liveOptions });
+            if (!signal.aborted) return send(201, result);
+          } catch (error) { if (!signal.aborted) throw error; }
+          return;
+        }
+        const staff = adjutantService();
+        if (action === "reset") { await staff.reset(matchId, side); return send(200, { status: "ok" }); }
+        if (action === "interrupt") return send(200, await staff.interrupt?.({ matchId, side }) ?? { status: "idle" });
+        const { message, uiContext, screenshot } = await AdjutantHTTP.readBody(req, action === "chat" ? AdjutantHTTP.CHAT_BODY_LIMIT : undefined);
+        if (action === "steer") {
+          if (!staff.steer) throw AdjutantHTTP.fail(501, "ADJUTANT_STEER_UNSUPPORTED", "This Adjutant session does not support live steering.");
+          return send(200, await staff.steer({ matchId, side, message }));
+        }
+        const input = { matchId, side, message, uiContext, screenshot, adapter: {
+          getObservation, validate: (body, signal) => request("validate", body, signal),
+          preview: (body, signal) => request("preview", body, signal),
+          ballistic: (body, signal) => request("ballistic", body, signal),
+          getOrderHistory: signal => system.orderHistory(matchId, credential, signal),
+        } };
+        if (!AdjutantHTTP.wantsEventStream(req)) return send(200, await staff.chat(input));
+        AdjutantHTTP.messageText(message);
+        return await AdjutantHTTP.streamChat(res, staff, input, disconnected.signal);
       }
       if (url.pathname === "/api/patterns" || url.pathname.startsWith("/api/patterns/")) {
         try {
@@ -268,19 +319,64 @@ function createGameServer({ root = __dirname, logDir = path.join(root, "match-lo
       if (url.pathname.startsWith("/api/system")) {
         if (requestOrigin && !sameOrigin)
           throw fail("Local system authorization failed.", 403);
+        const statusRoute = /^\/api\/system\/matches\/([^/]+)\/captains\/status$/.exec(url.pathname);
+        if (req.method === "POST" && statusRoute && AdjutantHTTP.MATCH_ID.test(statusRoute[1])) {
+          if (!sameOrigin) throw fail("Local system authorization failed.", 403);
+          const matchId = statusRoute[1], credential = AdjutantHTTP.bearer(req.headers.authorization);
+          if (!credential) throw fail("A player Bearer token is required.", 403);
+          const body = await AdjutantHTTP.readBody(req, AdjutantHTTP.CHAT_BODY_LIMIT);
+          const disconnected = new AbortController();
+          res.once("close", () => { if (!res.writableFinished) disconnected.abort(); });
+          const { observation, turn, ships } = await system.request(matchId, credential, "captain-status", body,
+            { nonblockingLoad: true, signal: disconnected.signal });
+          if (!ships.length || closingCaptainAcks || await require("./game-defect.cjs").stop(null, matchId, logDir))
+            return send(200, { available: false, lines: [] });
+          captainAcks ||= require("./captain-ack.cjs").createCaptainAckService({ ...captainAck, logDir });
+          const result = await captainAcks.reportStatus({ matchId, side: observation.side, ships },
+            { turn, signal: disconnected.signal });
+          if (!disconnected.signal.aborted) return send(200, result);
+          return;
+        }
+        const ackRoute = /^\/api\/system\/matches\/([^/]+)\/captains\/acknowledge$/.exec(url.pathname);
+        if (req.method === "POST" && ackRoute && AdjutantHTTP.MATCH_ID.test(ackRoute[1])) {
+          if (!sameOrigin) throw fail("Local system authorization failed.", 403);
+          const matchId = ackRoute[1], credential = AdjutantHTTP.bearer(req.headers.authorization);
+          if (!credential) throw fail("A player Bearer token is required.", 403);
+          const body = await AdjutantHTTP.readBody(req, AdjutantHTTP.CHAT_BODY_LIMIT);
+          if (Object.keys(body).some(key => !["shipIds", "orders", "turn"].includes(key)) ||
+              body.turn !== undefined && (!Number.isSafeInteger(body.turn) || body.turn < 0))
+            throw fail("Expected shipIds and optionally the original seal turn and orders.");
+          const disconnected = new AbortController();
+          res.once("close", () => { if (!res.writableFinished) disconnected.abort(); });
+          const { observation, turn, orders } = await system.request(matchId, credential, "captain-ack-orders", body,
+            { nonblockingLoad: true, signal: disconnected.signal });
+          const { createCaptainAckService, describeShips, ownShips } = require("./captain-ack.cjs");
+          ownShips(observation, body.shipIds);
+          if (!observation.captainCapabilities.acknowledgements || !orders ||
+              await require("./game-defect.cjs").stop(null, matchId, logDir) || closingCaptainAcks)
+            return send(200, { available: false, lines: [] });
+          if (body.orders !== undefined && !require("node:util").isDeepStrictEqual(orders, body.orders))
+            throw fail("Orders must match this player's accepted seal.", 409);
+          const ships = describeShips(observation, body.shipIds, orders);
+          if (!ships.length) return send(200, { available: false, lines: [] });
+          captainAcks ||= createCaptainAckService({ ...captainAck, logDir });
+          const result = await captainAcks.acknowledge({ matchId, side: observation.side, ships },
+            { turn, signal: disconnected.signal });
+          if (!disconnected.signal.aborted) return send(200, result);
+          return;
+        }
         if (req.method === "GET" && url.pathname === "/api/system") {
           const help = await system.help();
           return send(200, { ...help, commands: { ...help.commands,
             create: help.commands.create.replace("No model-opponent creation API. ", "") +
-              " AI commander: controllers:{a:'external',b:'ai'}, aiModel?:'gpt-6-luna'|'gpt-6.2-sol'|'claude-sonnet-5.5' (default Luna); returns only A's credential.",
-            opponent: "GET .../opponent with A's credential returns only model/health and public sealed readiness. POST {action:'retry'} additionally requires the current local X-Cbeams-Token and only recovers a blocked/paused original controller." },
-            aiOpponent: publicHosted && !operator ? { available: false, reason: "AI commander launch is operator-only on this server." } :
-              await opponents.capability() });
+              ` AI commander: controllers:{a:'external',b:'ai'}, aiDifficulty?:${AI.difficulties.map(({ id }) => `'${id}'`).join("|")} (default '${AI.defaultDifficulty}' when no aiModel), ` +
+              `aiModel?:${AI.models.map(({ id }) => `'${id}'`).join("|")} (must match aiDifficulty if both are supplied); returns only A's credential.`,
+            opponent: "GET .../opponent with A's credential returns only difficulty/model/health and public sealed readiness. POST {action:'retry'} additionally requires the current local X-Cbeams-Token and only recovers a blocked/paused original controller." },
+            aiOpponent: await opponents.capability() });
         }
         if (req.method === "POST" && url.pathname === "/api/system/matches") {
-          if (!canCreate) throw fail("Local operator authorization required.", 403);
+          if (!canCreate) throw publicHosted || token ? staleBrowserSession() : fail("Local operator authorization required.", 403);
           const input = await readJSON(req);
-          if (!operator && input?.controllers?.b === "ai") throw fail("AI commander launch requires operator authorization.", 403);
           if (input?.inviteMode === true && input.controllers?.b === "ai") throw fail("Invite mode requires a human Player B.");
           const createMatch = options => system.create(options,
             options.patternTest && workshop ? () => workshop.matchLibrary(req, hosts) : undefined);
@@ -293,8 +389,25 @@ function createGameServer({ root = __dirname, logDir = path.join(root, "match-lo
           if (publicHosted) delete made.logPath;
           return send(201, made);
         }
-        const match = url.pathname.match(/^\/api\/system\/matches\/([a-f0-9-]{36})(?:\/([a-z]+|claim-invite))?$/);
-        if (!match || !(req.method === "GET" && (!match[2] || ["opponent", "history", "invite"].includes(match[2])) || req.method === "POST" && match[2] && match[2] !== "history")) throw fail("Unknown system endpoint.", 404);
+        const playback = req.method === "GET" && url.pathname.match(/^\/api\/system\/matches\/([a-f0-9-]{36})\/playback(?:\/chunks\/(\d+))?$/);
+        if (playback) {
+          const [, id, number] = playback;
+          const side = await system.playbackSide(id, req.headers.authorization?.match(/^Bearer (\S+)$/i)?.[1]);
+          const access = { operator: true };
+          if (number !== undefined) {
+            const data = await replays.chunk(id, side, Number(number), access);
+            res.setHeader("Content-Encoding", "gzip");
+            return send(200, null, "application/json", data);
+          }
+          const { status, index } = await replays.status(id, access);
+          return send(200, { status, side, index: {
+            chunks: (index?.chunks || []).map(({ start, end, count }) => ({ start, end, count })),
+            effectsVersion: index?.effectsVersion ?? null, effects: { [side]: index?.effects?.[side] || [] },
+          } });
+        }
+        const match = url.pathname.match(/^\/api\/system\/matches\/([a-f0-9-]{36})(?:\/([a-z]+|claim-invite|planning-world|order-history|watch-review(?:-cancel)?))?$/);
+        if (!match || !(req.method === "GET" && (!match[2] || ["opponent", "history", "invite", "planning-world", "order-history"].includes(match[2])) ||
+          req.method === "POST" && match[2] && !["history", "planning-world", "order-history"].includes(match[2]))) throw fail("Unknown system endpoint.", 404);
         if (match[2] === "claim-invite") {
           const body = await readJSON(req);
           return send(200, await system.claimInvite(match[1], body?.inviteToken));
@@ -305,10 +418,15 @@ function createGameServer({ root = __dirname, logDir = path.join(root, "match-lo
             system.regenerateInvite(match[1], credential)));
         }
         const credential = req.headers.authorization?.replace(/^Bearer /, "");
+        if (match[2] === "order-history") {
+          const disconnected = new AbortController();
+          res.once("close", () => { if (!res.writableFinished) disconnected.abort(); });
+          return send(200, await system.orderHistory(match[1], AdjutantHTTP.bearer(req.headers.authorization), disconnected.signal));
+        }
         if (!["opponent", "history", "receipt"].includes(match[2]) &&
             await require("./game-defect.cjs").stop(null, match[1], logDir)) {
           // Authenticate without delivering another observation or applying an action.
-          await system.request(match[1], credential, "", {}, { nonblockingLoad: true });
+          await system.stopWatchReviews(match[1], credential);
           throw Object.assign(fail("Gameplay stopped; this match is unfinished.", 409), {
             code: "MATCH_STOPPED", recovery: "Preserve the match archive. Open its unfinished replay or start a new game after repair.",
           });
@@ -317,7 +435,7 @@ function createGameServer({ root = __dirname, logDir = path.join(root, "match-lo
           const observation = await system.request(match[1], credential, "", {}, { nonblockingLoad: true });
           if (observation.side !== "a") throw fail("Opponent health is available to the human side A only.", 403);
           if (req.method === "POST") {
-            if (!operator) throw fail("Local operator authorization required.", 403);
+            if (!operator) throw !publicHosted && token ? staleBrowserSession() : fail("Local operator authorization required.", 403);
             const body = await readJSON(req);
             if (body.action !== "retry" || Object.keys(body).length !== 1) throw fail("Use action retry for opponent recovery.");
             await opponents.retry(match[1]);
@@ -342,6 +460,12 @@ function createGameServer({ root = __dirname, logDir = path.join(root, "match-lo
               ...(workshop && ["pattern", "deploy", "validate"].includes(match[2]) ?
                 { patternLibrary: () => workshop.matchLibrary(req, hosts) } : {}) });
         } catch (error) {
+          if (match[2] === "planning-world" &&
+              ["TURN_RESOLVING", "PLANNING_BOUNDARY_UNAVAILABLE", "PLANNING_WORKER_UNSUPPORTED"].includes(error.code)) {
+            const outcome = req.headers.prefer === "cbeams-outcome";
+            return send(outcome ? 200 : 409, { ...(outcome ? { ok: false } : {}), code: error.code, error: error.message,
+              ...(error.recovery ? { recovery: error.recovery } : {}) });
+          }
           if (req.method === "POST" && match[2] === "validate" && input?.phase === "deployment" &&
               req.headers.prefer === "cbeams-outcome" && error.code === "INVALID_COMMAND" && error.issues?.length)
             return send(200, { ok: false, code: error.code, error: error.message, issues: error.issues });
@@ -392,13 +516,14 @@ function createGameServer({ root = __dirname, logDir = path.join(root, "match-lo
         if (bytes === undefined) throw fail("This build is no longer loaded; reload the page.", 409);
         const css = asset[2].endsWith(".css");
         return send(200, css && basePath ? bytes.replaceAll('url("/fonts/', `url("${basePath}/fonts/`) : bytes,
-          css ? "text/css" : "text/javascript");
+          css ? "text/css" : "text/javascript", undefined, "public, max-age=31536000, immutable");
       }
       if (req.method === "POST" && url.pathname.startsWith("/api/matches")) {
         const create = url.pathname === "/api/matches", id = url.pathname.slice("/api/matches/".length);
         if (requestOrigin && !sameOrigin ||
-            !(operator || publicHosted && (create ? canCreate : validMatch(id) && token === recordingToken(id))))
+            !create && !(operator || publicHosted && validMatch(id) && token === recordingToken(id)))
           throw fail("Local game authorization failed; reload the game tab.", 403);
+        if (create && !canCreate) throw publicHosted || token ? staleBrowserSession() : fail("Local operator authorization required.", 403);
         const body = await readJSON(req);
         if (create) {
           if (!validId(body.buildId)) throw fail("Invalid build ID.");
@@ -442,7 +567,8 @@ function createGameServer({ root = __dirname, logDir = path.join(root, "match-lo
           ...(error.supportedVersion !== undefined ? { foundVersion: error.foundVersion, supportedVersion: error.supportedVersion,
             recovery: "Use a build that supports the saved version. Retained replay is separate from resume." } :
             { recovery: "Preserve the accepted save and previous revision. Repair or restore storage before retrying." }) } : {}),
-        ...(error.code === "TURN_RESOLVING" || /^(?:CAPTAIN_|HISTORY_)/.test(String(error.code || "")) ? { code: error.code } : {}) });
+        ...(["TURN_RESOLVING", "STALE_SESSION_TOKEN"].includes(error.code) ||
+          /^(?:CAPTAIN_|HISTORY_)/.test(String(error.code || "")) ? { code: error.code } : {}) });
     }
   });
   const listen = server.listen;
@@ -515,9 +641,9 @@ function createGameServer({ root = __dirname, logDir = path.join(root, "match-lo
   });
   const closeHTTP = server.close;
   server.close = function (callback) {
-    const adjutantDone = closeAdjutant();
+    const adjutantDone = closeAdjutant(), captainAcksDone = closeCaptainAcks();
     closeHTTP.call(this, error => {
-      Promise.all([closeCaptains(), closeOpponents(), closeWorkshop(), server.resourceMonitorClosed, adjutantDone]).then(
+      Promise.all([closeCaptains(), closeOpponents(), closeWorkshop(), server.resourceMonitorClosed, adjutantDone, captainAcksDone]).then(
         () => callback?.call(this, error),
         failure => callback ? callback.call(this, failure) : console.error("Server close failed:", failure.code || "CLOSE_FAILED"));
     });
@@ -532,7 +658,7 @@ if (require.main === module) {
       console.log("node game-server.cjs [--port 8787] [--dev-checks] [--dev-proof] [--dev-replay] [--dev-metrics] [--dev-experiment]\n--port overrides PORT (default8787). CBEAMS_LOG_DIR selects local match logs. All five developer flags default off; library hosts pass devFlags:{checks,proof,replay,metrics,experiment}.");
       console.log("Reverse proxy: --public-origin (CBEAMS_PUBLIC_ORIGIN) selects public Relic Run mode, --base-path (CBEAMS_BASE_PATH) sets the URL mount, and --host (CBEAMS_HOST) sets the bind address (default 127.0.0.1). Flags override environment variables.");
       console.log("Adjutant uses Copilot with CBEAMS_ADJUTANT_MODEL (default gpt-6.2-sol). CBEAMS_ADJUTANT=0 disables it; public hosts require CBEAMS_ADJUTANT=1. Hosted TTS requires the player's Authorization Bearer token and matchId in the JSON body. Speech uses Edge TTS when its CLI is installed, then OPENAI_API_KEY when configured, then macOS say; all require ffmpeg. Only speech text goes to an enabled cloud speech provider. Set CBEAMS_ADJUTANT_EDGE_TTS=0 to skip Edge.");
-      console.log("AI captains use gpt-6-luna when the SDK and Copilot credentials are available, otherwise built-in captains. CBEAMS_CAPTAINS=0 opts out. A configured CBEAMS_OFFICERS=decision1+luna overrides the SDK default.");
+      console.log("Captains use JS reflexes, Decision-1 and gpt-6-luna. Set CBEAMS_DECISION1_ENDPOINT or ~/.cbeams/decision1.json. CBEAMS_DECISION1_AUTH (or auth in that file) defaults to az; use managed-identity on an Azure VM. Optional tenant and authRoot apply to Azure CLI auth. Luna uses COPILOT_GITHUB_TOKEN or falls back to gh auth token. If the model providers are unavailable, JS remains active. CBEAMS_CAPTAIN_ACK_MODEL overrides the Luna model for order acknowledgements only.");
       console.log("Ordinary hosts save the complete accepted SYSTEM/native boundary in <logDir>/saves/<matchId>/, retaining latest and previous. Commands/receipts and provider results persist before execution/application. Restart using the same log directory; only an interrupted window is re-executed. Old archive formats are explicitly unsupported and remain unchanged. No source copying, delta journal, periodic checkpoint set or duplicate runtime cache.");
       console.log("Live render replay stays enabled by default (CBEAMS_LIVE_REPLAY=0 disables capture). Only accepted revisions publish; missing captures retain available prefixes and label gaps. Display never requires physics reconstruction or state proofs. --dev-replay enables legacy developer reconstruction only; boundary-save archives (schema 6+) have no reconstruction path.");
       console.log("--dev-proof adds boundary state hashes. --dev-metrics enables operator resources and truth logging; CBEAMS_RESOURCE_OUTPUT_DIR, CBEAMS_RESOURCE_PROFILE, CBEAMS_TRUTH_LEDGER and CBEAMS_TRUTH_SAMPLE_SECONDS configure those optional outputs. Metrics failures never stop games. --dev-experiment enables configured experimental officer budgets.");
@@ -593,7 +719,7 @@ if (require.main === module) {
       console.log(`cbeams: ${publicOrigin ? `${publicOrigin}${basePath}/` : `http://127.0.0.1:${server.address().port}${basePath}/game.html`}`);
       console.log(`Automatic logs: ${path.join(logDir, "matches")}`);
       console.log(`AI captains: ${configuration?.mode === "decision1+luna" ? configuration.mode :
-        configuration?.captainModel || "builtin-fallback"}${reason ? ` (${reason})` : ""}`);
+        configuration?.mode || "builtin-fallback"}${reason ? ` (${reason})` : ""}`);
     });
   })().catch(error => {
     console.error(JSON.stringify({ type: "game-server-configuration", code: error.code || "INVALID_CONFIGURATION" }));

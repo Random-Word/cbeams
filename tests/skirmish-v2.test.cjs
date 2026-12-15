@@ -411,7 +411,7 @@ for (const [caseName, eligibilityStatus] of [
     for (const module of attacker.inventory.filter(m => m.type === "capture")) module.hp = 0;
   } else {
     const body = w.bodies.find(b => b.id === w.skirmish.bodyId), pose = S.bodyPose(w.bodies, body.id, w.time);
-    Object.assign(attacker, { layer: 0, x: pose.x + body.radius + 6000, y: pose.y,
+    Object.assign(attacker, { layer: 0, x: pose.x + body.radius + 100000, y: pose.y,
       vx: pose.vx + 1, vy: pose.vy });
   }
   const view = Play.commander(S.observe(w, attacker.side));

@@ -70,7 +70,7 @@ test("survey caches immutable delivered-ray geometry, with exact epochs and sepa
     "a public surface rules out the star behind it, without consulting hidden relic placement");
 });
 
-function beaconFixture(rulesVersion = 20, offsets = [0]) {
+function beaconFixture(rulesVersion = 21, offsets = [0]) {
   const w = S.create(1573, 73, { rulesVersion }), ship = { id: "receiver", side: "a",
     x: 1000000, y: 0, vx: 0, vy: 0, layer: 0, alive: true, inventory: [] };
   const task = { id: "survey", moduleIds: [], count: 1, width: Math.PI * 2, heading: 0, active: false,
@@ -89,7 +89,7 @@ function receiveBeacon(f) {
 test("v20 beacon pooling uses the receiver's 3-sigma single-link resolution, without hidden membership", () => {
   const sigma = C.sensorResponse({ range: 1, strength: 50, count: 1, width: Math.PI * 2 }, S.SENSOR).sigma;
   for (const [factor, expected] of [[2.999, 1], [3.001, 2]]) {
-    const f = beaconFixture(20, [-factor * sigma / 2, factor * sigma / 2]), rows = receiveBeacon(f);
+    const f = beaconFixture(21, [-factor * sigma / 2, factor * sigma / 2]), rows = receiveBeacon(f);
     assert.equal(rows.length, expected);
     for (const r of rows) {
       assert.equal(r.angularResolution, 3 * sigma);
@@ -97,8 +97,7 @@ test("v20 beacon pooling uses the receiver's 3-sigma single-link resolution, wit
       for (const key of ["bodyId", "carrierId", "moduleId", "members", "sourceKey", "count"]) assert.equal(key in r, false);
     }
   }
-  assert.equal(receiveBeacon(beaconFixture(20, [-2.5 * sigma, 0, 2.5 * sigma])).length, 1);
-  assert.equal(receiveBeacon(beaconFixture(19, [-2.5 * sigma, 0, 2.5 * sigma])).length, 3);
+  assert.equal(receiveBeacon(beaconFixture(21, [-2.5 * sigma, 0, 2.5 * sigma])).length, 1);
 });
 test("production v20 beacon centroid and spectrum are Gaussian at their published sigmas", () => {
   const f = beaconFixture(), values = [], spectra = [], widths = [];
@@ -118,7 +117,7 @@ test("unresolved beacon formations retain member coverage and down-range separat
   const sigma = C.sensorResponse({ range: 1, strength: 50, count: 1, width: Math.PI * 2 }, S.SENSOR).sigma;
   for (const count of [3, 8, 13]) {
     const offsets = Array.from({ length: count }, (_, i) => (i - (count - 1) / 2) * .8 * sigma);
-    const f = beaconFixture(20, offsets);
+    const f = beaconFixture(21, offsets);
     let covered = 0, nees = 0;
     for (let i = 0; i < 500; i++) {
       f.w.seed = 910000 + i;
@@ -131,12 +130,12 @@ test("unresolved beacon formations retain member coverage and down-range separat
     assert.ok(nees / 500 > .8 && nees / 500 < 1.2);
     assert.ok(covered / (500 * count) >= .95, `members ${count}: ${covered / (500 * count)}`);
   }
-  const f = beaconFixture(20, [0, 0]);
+  const f = beaconFixture(21, [0, 0]);
   for (const p of f.w.relics[1].history) p.x += 1000;
   assert.equal(receiveBeacon(f).length, 1);
 });
 test("one pooled beacon cannot independently qualify two unresolved public sites", () => {
-  const f = beaconFixture(20, [-.002, .002]), { w, ship } = f, rays = [];
+  const f = beaconFixture(21, [-.002, .002]), { w, ship } = f, rays = [];
   w.bodies = [{ id: "root", radius: 1 }, ...[-.002, .002].map((angle, i) =>
     ({ id: `site-${i}`, parentId: "root", radius: 1, orbitRadius: Math.hypot(ship.x + 1000 * Math.cos(angle), 1000 * Math.sin(angle)),
       phase: Math.atan2(1000 * Math.sin(angle), ship.x + 1000 * Math.cos(angle)), period: 1e30, direction: 1 }))];
@@ -183,7 +182,7 @@ test("pooled mobile fix retains formation extent rather than treating repeated c
 
 test("one noisy unresolved site cannot qualify just because its partner has not crossed the dwell gate", () => {
   const sigma = C.sensorResponse({ range: 1, strength: 50, count: 1, width: Math.PI * 2 }, S.SENSOR).sigma;
-  const angles = [-sigma / 2, sigma / 2], f = beaconFixture(20, angles), { w, ship } = f;
+  const angles = [-sigma / 2, sigma / 2], f = beaconFixture(21, angles), { w, ship } = f;
   w.seed = 920025;
   w.bodies = [{ id: "root", radius: 1 }, ...angles.map((angle, i) => ({
     id: `site-${i}`, parentId: "root", radius: 1,

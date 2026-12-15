@@ -60,7 +60,7 @@ test("friendly projection cache rechecks each beam heading and expires at a new 
   assert.equal(constructions, 2);
 });
 test("exact allied fixes invalidate a same-epoch navigation cache after a pose or ended change", () => {
-  const config = { ...rules, rulesVersion: 19 }, cache = new Map();
+  const config = { ...rules, rulesVersion: 21 }, cache = new Map();
   const fix = { id: "friend", layer: 0, x: 300, y: 100, vx: 0, vy: 0, radius: 1.2,
     epoch: 5, accelerationBound: 0, ended: false };
   const blocked = () => C.friendlyBeamObstructions(origin, 0,
@@ -193,8 +193,6 @@ async function fixture({ second = false, friendly = false, envelopeOnly = false,
     Object.assign(source,{x:-5244748.480875265,y:1287028.131498386});
     Object.assign(target,{x:-5246424.837944693,y:1287425.54882061});
   }
-  for(const team of ["friendly","enemy"])cfg.friendlyKnowledgeByTeam[team]=cfg.bodies.filter(b=>b.team===team)
-    .map(b=>({id:b.id,layer:0,x:b.x,y:b.y,vx:0,vy:0,radius:b.radius,epoch:0}));
   let active = null, publicGeometry = true;
   const createRun = runtime => C.createInteractiveRun(cfg, runtime);
   const runtime = {retainContacts:true,beamRange:2000, onTruthEvent,
@@ -243,35 +241,15 @@ test("swept friendly envelope retains blocker geometry in receipts, counters and
     const api = { ...S, SENSOR: { ...S.SENSOR, ...f.cfg } };
     const forecast = I.engagement(ship, f.contact, f.out.frame.time, api, {
       contacts: f.out.frame.contacts.filter(c => c.ownerId === "gun"),
-      friendlies: f.cfg.friendlyKnowledgeByTeam.friendly, bodies: [] });
+      friendlies: f.cfg.bodies.filter(b => b.team === "friendly").map(b => ({ ...b, epoch: 0 })), bodies: [] });
     assert.equal(forecast.modules[0].eligible, false);
     assert.equal(forecast.modules[0].expectedDose, 0);
     assert.equal(forecast.modules[0].friendlyObstruction.blocker.id, "friend");
     assert.ok(!forecast.unchecked.some(r => r.includes("friendly swept")));
   } finally { f.run.close(); }
 });
-test("destroyed own hull stops blocking fire once its causal loss telemetry is delivered", async () => {
-  // Ordinary topology replacement is the available fixture seam for an all-hardware loss.
-  const f = await fixture({ friendly: true, envelopeOnly: true });
-  try {
-    let out = await f.run.advance(ordersFor(f.bodies), .5, f.bodies);
-    assert.equal(out.events.find(e => e.type === "fire-withheld")?.reason, "friendly-beam-obstruction");
-    const bodies = clone(out.frame.bodies), friend = bodies.find(b => b.id === "friend");
-    for (const m of friend.modules) m.hp = 0;
-    friend.alive = false;
-    const events = [];
-    out = await f.run.advance(ordersFor(bodies), .5, bodies); events.push(...out.events);
-    for (let i = 0; i < 4 && !events.some(e => e.type === "fire"); i++) {
-      out = await f.run.advance(ordersFor(bodies), .5); events.push(...out.events);
-    }
-    const ended = events.findIndex(e => e.type === "friendly-navigation-ended" && e.actorId === "gun" && e.friendlyId === "friend");
-    assert.ok(ended >= 0, JSON.stringify(events.map(e => [e.type, e.reason])));
-    assert.ok(!events.slice(ended).some(e => e.type === "fire-withheld" && e.reason === "friendly-beam-obstruction"));
-    assert.ok(events.slice(ended).some(e => e.type === "fire"));
-  } finally { f.run.close(); }
-});
-test("v19 friendly fire uses current maneuvered positions and ends obstruction at own loss without a beacon", async t => {
-  const f = await fixture({ friendly: true, rulesVersion: 19 });
+test("friendly fire uses current maneuvered positions and ends obstruction at own loss without a beacon", async t => {
+  const f = await fixture({ friendly: true, rulesVersion: 21 });
   t.after(() => f.run.close());
   let out = await f.run.advance(ordersFor(f.bodies), .05, f.bodies);
   assert.ok(out.events.some(e => e.type === "fire-withheld" &&
@@ -635,7 +613,7 @@ test("forecast shares fixed-epoch pointing across aim candidates but picks up ch
 });
 
 test("scoped bubble frames defer hull views while retaining exact old-frame evidence", async () => {
-  const f = await fixture({ friendly: true, rulesVersion: 20 });
+  const f = await fixture({ friendly: true, rulesVersion: 21 });
   const reference = f.createRun({ retainContacts: true, publishDiagnostics: false, frameHistory: false });
   const scoped = f.createRun({ retainContacts: true, publishDiagnostics: false, frameHistory: false, scopedFrames: true });
   try {

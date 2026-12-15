@@ -2,9 +2,10 @@
 const test = require("node:test"), assert = require("node:assert/strict");
 const S = require("../system-model.js"), B = require("../system-battle.js");
 const { hash } = require("../system-service.cjs");
+const restoreBoundary = require("./helpers/native-boundary.cjs");
 
 function world(captures = 2) {
-  const w = S.create(1573, 12, { arrivalScenario: "legacy-normal" });
+  const w = S.create(1573, 12, { arrivalScenario: "fold-arrival" });
   for (const side of ["a", "b"]) {
     const p = S.initialPlan(side, w.entryBearings[side], w.arrival);
     p.ships = [p.ships[0]];
@@ -15,7 +16,7 @@ function world(captures = 2) {
 }
 function orbit(w, ship, bodyId) {
   const body = w.bodies.find(b => b.id === bodyId), pose = S.bodyPose(w.bodies, bodyId, w.time);
-  Object.assign(ship, { x: pose.x + body.radius + 80, y: pose.y, vx: pose.vx, vy: pose.vy });
+  Object.assign(ship, { layer: 0, x: pose.x + body.radius + 80, y: pose.y, vx: pose.vx, vy: pose.vy });
   (w.intel[ship.side].bodyEvidence ||= {})[bodyId] = { bodyId, status: "surveyed", epoch: w.time };
   const picture = require("../fleet-intelligence.js").ensure(ship);
   ((picture.survey ||= {}).bodyEvidence ||= {})[bodyId] = w.intel[ship.side].bodyEvidence[bodyId];
@@ -71,7 +72,7 @@ test("one hull crossing scores each loaded capture module once and clears all sl
     const w = world(count), ship = w.ships[0], slots = ship.inventory.filter(m => m.type === "capture");
     slots.forEach((slot, i) => load(w, i, ship, slot));
     const inventory = S.clone(ship.inventory);
-    Object.assign(ship, { x: S.RULES.outerRadius - 20, y: 0, vx: 100, vy: 0 });
+    Object.assign(ship, { layer: 0, x: S.RULES.outerRadius - 20, y: 0, vx: 100, vy: 0 });
     await S.advance(w, 60);
     assert.equal(w.objectives.score.a, count);
     assert.equal(w.winner, "a");
@@ -109,14 +110,15 @@ test("cargo ownership and pose follow stable module identity, never the cached c
   S.capture(w, 0);
   assert.equal(w.relics[0].carrierId, b.id, "cached compatibility alias is repaired from the module owner");
 });
-test("tactical multi-cargo crossing retains exact source-pinned journal reconstruction", async () => {
+test("tactical multi-cargo crossing resumes exactly from a native boundary", async () => {
   const w = world(), ship = w.ships[0], slots = ship.inventory.filter(m => m.type === "capture");
   slots.forEach((slot, i) => load(w, i, ship, slot));
-  Object.assign(ship, { x: S.RULES.outerRadius - 20, y: 0, vx: 100, vy: 0 });
+  Object.assign(ship, { layer: 0, x: S.RULES.outerRadius - 20, y: 0, vx: 100, vy: 0 });
+  Object.assign(w.ships[1], { layer: 0, x: ship.x - 1000, y: ship.y, vx: 0, vy: 0 });
   await B.enter(w, S, [[ship.id, w.ships[1].id]]);
-  const saved = S.clone(w);
+  const restored = await restoreBoundary(w);
   await S.advance(w, 60);
-  const restored = S.clone(saved); await S.advance(restored, 60);
+  await S.advance(restored, 60);
   assert.equal(hash(w), hash(restored));
   assert.equal(w.objectives.score.a, 2);
   assert.equal(w.winner, "a");

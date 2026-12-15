@@ -26,8 +26,6 @@ function config({ receivers = 4, targets = 4, radialSeparation = 0 } = {}) {
     P.allocate(b.modules);
     Object.assign(b, { hullMass: P.structureMass(b.modules), radius: P.radius(b.modules), signature: P.signature(b.modules) });
   }
-  for (const team of ["friendly", "enemy"]) c.friendlyKnowledgeByTeam[team] = c.bodies.filter(b => b.team === team)
-    .map(b => ({ id: b.id, x: b.x, y: b.y, vx: b.vx, vy: b.vy, radius: b.radius, epoch: 0 }));
   return c;
 }
 module.exports = { config };

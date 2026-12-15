@@ -279,7 +279,8 @@ test("centralized parity inhibits unsafe lines without friendly hit or private k
   assert.equal(result.events.filter(e => ["hit", "beam-tail"].includes(e.type) && e.bodyId.startsWith("patrol")).length, 0);
   assert.ok(result.events.some(e => e.type === "fire-inhibited"));
   assert.ok(result.events.filter(e => e.type === "fire-inhibited").every(e =>
-    e.obstructions.every(o => o.knowledgeEpoch <= e.time && /declared/i.test(o.reason))));
+    e.obstructions.every(o => o.knowledgeEpoch <= e.time &&
+      result.scenario.bodies.some(b => b.id === o.friendlyId && b.team === "friendly"))));
 });
 
 test("friendly swept-path gate predicts motion, not just static line occupancy", () => {

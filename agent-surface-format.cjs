@@ -97,6 +97,10 @@ function validationView(result) {
     if (result.commitment.next) { result.next = result.commitment.next; delete result.commitment.next; }
   }
   validationWarnings(result, true);
+  // Each terminal row already carries the hull ID in review.terminalReadiness.
+  for (const ship of review.ships)
+    if (ship.terminalReadiness && review.terminalReadiness?.some(row => equal(row, ship.terminalReadiness)))
+      delete ship.terminalReadiness;
   const legend = {};
   for (const [field, key] of [["effectiveOrders", "meaning"], ["stationCapture", "assumptions"], ["shieldTimeline", "basis"]]) {
     const values = review.ships.map(ship => ship[field]?.[key]).filter(v => v !== undefined);
@@ -219,12 +223,13 @@ function expand(value) {
 function project(name, value) {
   if (!value || typeof value !== "object") return value;
   if (name === "inspect_preview" && value.facet === "assumptions") return value;
-  if (name === "inspect" && (value.facet === "full" || value.kind === "fleet")) return value;
+  if (name === "inspect" && (value.facet === "full" || ["fleet", "squadron"].includes(value.kind))) return value;
   let result = cloneJSON(value);
-  if (name === "ballistic_aim") {
+  if (name === "ballistic_aim" || name === "coordinate_salvo") {
     (function round(v) {
       if (!v || typeof v !== "object") return;
       for (const [key, child] of Object.entries(v)) {
+        if (v === result && ["flight", "proposal", "candidate", "command", "target", "arriveAt", "suggestedArriveAt", "window"].includes(key)) continue;
         if (typeof child === "number" && Number.isFinite(child)) v[key] = Number(child.toFixed(
           /heading|power|angle|bearing/i.test(key) ? 6 : 3));
         else round(child);
@@ -471,5 +476,44 @@ function project(name, value) {
   }
   return name === "inspect" && result.kind === "map" ? result : programs(result);
 }
-const names = new Set(["inspect", "read_draft", "draft_edit", "continue_orders", "set_captain_orders", "validate_draft", "preview_draft", "inspect_preview", "ballistic_aim"]);
-module.exports = { project, table, groupedRows, expandRows, expand, names, assumptionCatalogue, situation };
+const names = new Set(["inspect", "read_draft", "draft_edit", "continue_orders", "set_captain_orders", "validate_draft", "preview_draft", "inspect_preview", "ballistic_aim", "coordinate_salvo"]);
+function ballisticPlotSummary(result) {
+  const keys = ["snapshotId", "solved", "status", "shipId", "arriveAt", "suggestedArriveAt", "arrivalMissKm", "blockedBodyId",
+    "limitingConstraint", "limitingHull", "staged", "draftId", "revision", "hash", "validationRequired", "sealed", "next", "ordersIssued",
+    "unstagedPattern", "terminalEvidence"];
+  const failures = result.timing?.filter(row => !row.solved) ?? [];
+  const evidence = result.timing?.filter(row => row.terminalEvidence) ?? [];
+  return { ...Object.fromEntries(keys.filter(k => result[k] !== undefined).map(k => [k, result[k]])),
+    ...(evidence.length ? { timing: evidence.slice(0, 3).map(({ shipId, terminalEvidence }) => ({ shipId, terminalEvidence })),
+      ...(evidence.length > 3 && { omittedTerminalEvidence: evidence.length - 3 }) } : {}),
+    ...(failures.length ? { deficits: failures.slice(0, 3).map(row => ({ shipId: row.shipId, arrivalMissKm: row.arrivalMissKm,
+      blockedBodyId: row.blockedBodyId, limitingConstraint: row.limitingConstraint, code: row.issues?.[0]?.code })),
+    ...(failures.length > 3 && { omittedDeficits: failures.length - 3 }) } : {}) };
+}
+function receiverHullRow(ship) {
+  const row = { ...ship };
+  if (Array.isArray(row.hardware) && row.hardware.length > 2) row.hardware = table(row.hardware);
+  if (row.progress === null) delete row.progress;
+  if (row.capture?.length === 0) delete row.capture;
+  return row;
+}
+// The provider view omits duplicate handles; receipts and recovery summaries
+// keep their ordinary shapes.
+function wireResult(name, value) {
+  if (!value || typeof value !== "object") return value;
+  if (name === "orders" && value.draftId && value.commitment) {
+    const commitment = { ...value.commitment };
+    for (const k of ["snapshotId", "draftId", "revision", "hash"])
+      if (value[k] !== undefined && value[k] === commitment[k]) delete commitment[k];
+    if (value.snapshotId === commitment.draftSnapshotId) delete commitment.draftSnapshotId;
+    return { ...value, commitment };
+  }
+  if (name === "situation" && value.scope === "receiver" && value.ships) {
+    const result = { ...value, ships: value.ships.map(receiverHullRow) };
+    for (const key of ["contacts", "survey"]) if (result[key]?.length === 0) delete result[key];
+    return result;
+  }
+  return value;
+}
+module.exports = { project, table, groupedRows, expandRows, expand, names, assumptionCatalogue, situation, receiverHullRow, wireResult,
+  ballisticPlotSummary };

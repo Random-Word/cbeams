@@ -78,7 +78,8 @@ test("closed shared schema admits a nested four-corner bundle and browser parsin
   const bundle = corners();
   assert.deepEqual(Schema.parse(JSON.stringify(bundle)), bundle);
   const browser = vm.createContext({ TextEncoder });
-  vm.runInContext(await fs.readFile(require.resolve("../pattern-schema.js"), "utf8"), browser);
+  for (const file of ["module-physics.js", "pattern-schema.js"])
+    vm.runInContext(await fs.readFile(require.resolve(`../${file}`), "utf8"), browser);
   browser.raw = JSON.stringify(bundle);
   assert.equal(vm.runInContext("JSON.stringify(PatternSchema.parse(raw))", browser), browser.raw);
   const schema = Schema.jsonSchema;
@@ -173,14 +174,25 @@ test("the lowered doctrine exercises delivered evidence without granting fire au
 test("expanded spectral pattern writes advertise v21 compatibility and retain automatic allocation", () => {
   const bundle = corners(), { program } = bundle.roles[1];
   const write = program.rows[0].writes.find(row => row.system === "deceiver");
-  assert.equal(lower(bundle).rulesVersion, 20);
   Object.assign(write, { concealBands: ["drive", "sensor", "laser", "shield"], projectBands: ["deceiver", "capture", "warhead"] });
   assert.equal(lower(bundle).rulesVersion, 21);
   delete write.concealBands; delete write.projectBands;
   write.allocation = "hide-identity";
   const compiled = lower(bundle);
-  assert.equal(compiled.roles[1].minimumRulesVersion, 21);
+  assert.equal(compiled.rulesVersion, 21);
   assert.equal(runFixture(bundle, "picket", "no-cue").doctrines[0].patch.systems.deceiver.allocation, "hide-identity");
+});
+
+test("rounded pattern arcs are clamped when lowering a beam write", () => {
+  const bundle = corners(), { program } = bundle.roles[1];
+  const sensor = program.rows[0].writes.find(row => row.system === "sensor");
+  Object.assign(sensor, { width: 6.2832, focusWidth: 6.29 });
+  const patch = runFixture(bundle, "picket", "no-cue").doctrines[0].patch.systems.sensor;
+  assert.equal(patch.width, 2 * Math.PI);
+  assert.equal(patch.focusWidth, 2 * Math.PI);
+  assert.equal(sensor.width, 6.2832);
+  sensor.width = 6.5;
+  assert.throws(() => Schema.validate(bundle), diagnostic("PATTERN_INVALID", "width"));
 });
 
 test("first drive-loss fixture offers a damage burn and hold-fire while pruning dead-system writes", () => {

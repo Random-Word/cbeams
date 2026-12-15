@@ -1,5 +1,5 @@
 "use strict";
-const { launch } = require("./helpers/browser.cjs");
+const { launch, findMapObject, openShipTask } = require("./helpers/browser.cjs");
 const { acceptedReplay } = require("./helpers/accepted-replay.cjs");
 const test = require("node:test"), assert = require("node:assert/strict");
 const fs = require("node:fs/promises"), path = require("node:path");
@@ -36,13 +36,13 @@ test("actual browser topology seal waits for opposing seal, commits through HTTP
     const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } }), errors = [];
     page.on("pageerror", e => errors.push(e.message));
     await page.addInitScript(player => localStorage.setItem("cbeams-system-player", JSON.stringify(player)),
-      { matchId: made.matchId, token: made.players.a.token, url });
+      { matchId: made.matchId, side: "a", token: made.players.a.token, url });
     await page.goto(url + "/system.html");
     await page.waitForFunction(() => window.__systemUI.state.view?.phase === "planning");
-    await page.selectOption("#mapObject", "a-1"); await page.click("#fitSelection");
-    await page.click("#moduleTopology > summary");
-    await page.locator('[data-module-id="a-1:drive-1"]').press("Space");
-    await page.keyboard.press("Enter");
+    await findMapObject(page, "a-1"); await page.click("#fitSelection");
+    await openShipTask(page, "regroup");
+    await page.locator('[data-physical-id="a-1:drive-1"]').press("Space");
+    await page.locator("#regroupClusters .new-cluster").press("Enter");
     await page.waitForFunction(() => !window.__systemUI.state.previewing);
     const command = await page.evaluate(() => window.__systemUI.state.reconfigure);
     assert.equal(command[0].kind, "separate");

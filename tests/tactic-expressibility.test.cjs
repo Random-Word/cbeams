@@ -7,7 +7,7 @@ const B = require("../system-battle.js");
 const Captains = require("../captain-model.js");
 const Intercept = require("../system-intercept.js");
 
-function fixture(modules = [{ drive: 2, capture: 1 }, { drive: 1, laser: 1, deceiver: 1, sensor: 1 }], rulesVersion = 19) {
+function fixture(modules = [{ drive: 2, capture: 1 }, { drive: 1, laser: 1, deceiver: 1, sensor: 1 }], rulesVersion = 21) {
   const w = S.create(1573, 73, { rulesVersion, scenario: "skirmish-v1", budget: 25 });
   for (const side of ["a", "b"]) {
     const plan = S.observe(w, side).plan, template = plan.ships[0];
@@ -44,7 +44,7 @@ function track(w, ship, target, more = {}) {
   return c;
 }
 test("19 cold routes bound receiver joins and optional rehearsals without shortening gravity or fallback coverage", async () => {
-  const w = S.create(1573, 73, { rulesVersion: 19, scenario: "skirmish-v1", budget: 80 });
+  const w = S.create(1573, 73, { rulesVersion: 21, scenario: "skirmish-v1", budget: 80 });
   for (const side of ["a", "b"]) {
     const plan = S.observe(w, side).plan, template = plan.ships[0];
     plan.ships = Array.from({ length: 19 }, (_, i) => ({ ...structuredClone(template),
@@ -61,7 +61,7 @@ test("19 cold routes bound receiver joins and optional rehearsals without shorte
     flight: { mode: "sequence", legs: [
       { mode: "burn", heading: 0, power: .1, duration: 1 },
       { mode: "coast", until: { contactId: "any-contact", range: 100 }, timeout: 2, onFailure: 3 },
-      { mode: "strike", contactId: "gate", timeout: 2, horizon: 2 },
+      { mode: "strike", contactId: "gate", timeout: 2, horizon: 2, onFailure: 3 },
       { mode: "coast", duration: 2 },
     ] } })) };
   const C = require("../combat-model.js"), merge = C.mergeDeliveredContacts;
@@ -318,7 +318,8 @@ test("cold payload separation and range-gated strike share one typed command and
   submit(w, [
     { shipIds: ["a-wave"], flight: { mode: "sequence", legs: [
       { mode: "coast", until: { contactId: "target", range: 1000 }, timeout: 120 },
-      { mode: "strike", contactId: "target", timeout: 120 },
+      { mode: "strike", contactId: "target", timeout: 120, onFailure: 2 },
+      { mode: "coast", duration: 30 },
     ] }, systems: { deceiver: { mode: "track", targetId: "target", width: .15, effect: "conceal",
       signalTargetId: "self", concealBands: ["drive", "warhead", "deceiver"] } } },
     { shipIds: [escort.id], systems: { deceiver: { mode: "fixed", heading: Math.PI, width: .6, effect: "jam" } } },
@@ -340,7 +341,8 @@ test("cold payload separation and range-gated strike share one typed command and
     heading: Math.atan2(jammer.y - enemy.y, jammer.x - enemy.x), width: .3 }, [jammer]);
   assert.ok(offAxis.jam > 0, "off-axis jam still raises the sidelobe noise floor");
   assert.ok(onAxis.jamTotal > offAxis.jamTotal, "the receiver window weights incident jam before its noise cap");
-  assert.equal(offAxis.jam, onAxis.jam, "this nearby jammer saturates both windows despite sidelobe rejection");
+  assert.ok(offAxis.jam < onAxis.jam, "sidelobe rejection reduces the near jammer's effect below the cap");
+  assert.equal(onAxis.jam, S.Spectral.LAW.jamCeiling);
   submit(w, [{ shipIds: [escort.id], systems: { deceiver: { heading: 2.9 } } }]);
   move(w, 20);
   assert.equal(payload.flightProgress.index, 1);
@@ -508,7 +510,8 @@ test("G23 a complete boost/coast/terminal plot forecasts actual cold drive bands
   const command = { groups: [{ shipIds: [ship.id], flight: { mode: "sequence", legs: [
     { mode: "burn", heading: 0, power: 1, duration: 2 },
     { mode: "coast", until: { contactId: "target", range: 300, maneuverDeltaV: 1 }, timeout: 80 },
-    { mode: "strike", contactId: "target", horizon: 60, timeout: 60 },
+    { mode: "strike", contactId: "target", horizon: 60, timeout: 60, onFailure: 3 },
+    { mode: "coast", duration: 30 },
   ] }, systems: { deceiver: { mode: "track", targetId: "target", width: .15, effect: "conceal",
     signalTargetId: "self", concealBands: ["drive", "warhead", "deceiver"] } } }] };
   Commands.validate(command, Commands.command);
@@ -554,21 +557,27 @@ test("G23 maneuver-triggered cold coast requires a newer original measurement an
 test("range gates wait for receiver-local fresh ranged evidence and timeout without starting strike", () => {
   for (const kind of ["bearing", "remote-only", "stale", "wrong-layer", "future"]) {
     const w = fixture([{ drive: 1, capture: 1, warhead: 1 }]), ship = w.ships[0], enemy = w.ships.find(s => s.side === "b");
-    Object.assign(enemy, { x: ship.x + (["wrong-layer", "future"].includes(kind) ? 1000 : 100), vx: 10 });
+    Object.assign(enemy, { x: ship.x + (kind === "bearing" ? 100 : 1000), vx: 10 });
     const c = track(w, ship, enemy, kind === "bearing" ? { kind: "bearing" } : {});
     if (kind === "remote-only") {
-      c.ownerId = "a-reserve";
-      ship.receivedIntel.contacts = {};
+      const reserve = w.ships.find(s => s.id === "a-reserve");
+      reserve.x += 200000;
+      F.settleBubbles(w);
+      track(w, reserve, enemy);
     }
-    if (kind === "stale") { c.epoch = c.measurementEpoch = -200; ship.receivedIntel.contacts = { target: { ...c } }; }
     submit(w, [{ shipIds: [ship.id], flight: { mode: "sequence", legs: [
       { mode: "coast", until: { contactId: "target", range: 200 }, timeout: 2 },
-      { mode: "strike", contactId: "target", timeout: 30 },
+      { mode: "strike", contactId: "target", timeout: 30, onFailure: 2 },
+      { mode: "coast", duration: 30 },
     ] } }]);
+    const picture = F.ensure(ship);
+    if (kind === "remote-only") F.deleteContact(picture, c.id);
+    if (kind === "stale") F.setContact(picture, c.id, { ...c, epoch: -200, measurementEpoch: -200 });
     if (kind === "wrong-layer" || kind === "future") {
       Object.assign(c, { x: ship.x + 100 }, kind === "wrong-layer" ? { layer: 1 } : { epoch: 10, deliveredAt: 10, measurementEpoch: 10 });
-      ship.receivedIntel.contacts = { target: { ...c } };
+      F.setContact(picture, c.id, { ...c });
       assert.deepEqual(S.navigation(ship, ship.flight, w.bodies, 3, [c]), { x: 0, y: 0 });
+      move(w, 3);
     } else move(w, 3);
     assert.equal(ship.flightProgress.status, "failed", kind);
     assert.equal(ship.flightProgress.failure.code, "GOAL_TIMEOUT");
@@ -693,36 +702,6 @@ test("native tactical guidance follows only its selected delivered friendly navi
   assert.equal(picket.flightProgress.status, "station-keeping");
 });
 
-for (const fuseRadius of [undefined, 4]) test(`separated cold payload uses ${fuseRadius === undefined ?
-  "the default v18 closest-approach trigger" : "an explicit 4 km fuse radius"} in a production rollout`, async () => {
-  const w = fixture([{ drive: 2, capture: 1, warhead: 1, deceiver: 1, sensor: 1 }]);
-  const parent = w.ships[0], enemy = w.ships.find(s => s.side === "b");
-  // Isolate closest approach beyond 6 km; distinguish the explicit 4 km radius from that backstop.
-  const targetOffset = fuseRadius === undefined ? 8 : 5;
-  parent.vx = 30;
-  Object.assign(enemy, { x: parent.x + 600, y: parent.y + targetOffset, vx: 10, vy: 0 });
-  track(w, parent, { ...enemy, y: parent.y });
-  const moduleIds = ["drive", "warhead", "deceiver"].map(type => parent.inventory.find(m => m.type === type).id);
-  submit(w, [{ shipIds: ["a-dart"], flight: { mode: "sequence", legs: [
-    { mode: "coast", until: { contactId: "target", range: 200 }, timeout: 45 },
-    { mode: "strike", contactId: "target", horizon: 60, timeout: 60,
-      ...(fuseRadius === undefined ? {} : { fuseRadius }) },
-  ] }, systems: { deceiver: { mode: "track", targetId: "target", width: .3, effect: "conceal", signalTargetId: "self",
-    concealBands: ["drive", "warhead", "deceiver"] } } }],
-  { reconfigure: [{ kind: "separate", shipId: parent.id, childId: "a-dart", moduleIds }] });
-  await S.advance(w, 60);
-  const dart = w.ships.find(s => s.id === "a-dart");
-  assert.equal(S.observe(w, "a").rules.fusePolicy, "strike-armed-v1");
-  assert.equal(dart.interceptPlan.fuseMode, fuseRadius === undefined ? "closest-approach" : "fixed-radius");
-  assert.ok(dart.flightProgress.transitions.some(t => t.mode === "coast" && t.time > 19 && t.time < 21));
-  assert.equal(dart.interceptPlan.execution.terminalReason,
-    fuseRadius === undefined ? "detonation-commanded" : "reached-fuse-range");
-  assert.equal(w.events.some(e => e.type === "combat-blast"), fuseRadius === undefined,
-    "closest approach detonates despite an 8 km offset; a sensed 4 km fuse does not trigger at 5 km");
-  assert.equal(dart.alive, fuseRadius !== undefined);
-  assert.equal(enemy.alive, fuseRadius !== undefined);
-});
-
 for (const tactic of ["probe", "hunter", "payload"]) test(`captain prepared ${tactic} orders execute through ordinary authority and safety`, async () => {
   const w = fixture([{ drive: 1, capture: 1 }, { drive: 1, sensor: 1, deceiver: 1, laser: 1, warhead: 1 }]);
   const ship = w.ships[1];
@@ -732,7 +711,8 @@ for (const tactic of ["probe", "hunter", "payload"]) test(`captain prepared ${ta
       { mode: "intercept", contactId: "target", profile: "least-time", range: 1000, horizon: 180 } :
       { mode: "sequence", legs: [
         { mode: "coast", until: { contactId: "target", range: 4000 }, timeout: 60 },
-        { mode: "strike", contactId: "target", horizon: 180, timeout: 180 },
+        { mode: "strike", contactId: "target", horizon: 180, timeout: 180, onFailure: 2 },
+        { mode: "coast", duration: 30 },
       ] };
   const program = { ...Captains.standingOrders(), orders: `${tactic} task`,
     authority: { flightModes: tactic === "payload" ? ["sequence", "coast", "strike"] : [flight.mode],

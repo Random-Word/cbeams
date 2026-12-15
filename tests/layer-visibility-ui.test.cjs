@@ -1,6 +1,6 @@
 "use strict";
-const { launch } = require("./helpers/browser.cjs");
-const test = require("node:test"), assert = require("node:assert/strict"), fs = require("node:fs/promises"), path = require("node:path");
+const { launch, findMapObject, activeLayer, clearMapSelection, systemFixtureAssets } = require("./helpers/browser.cjs");
+const test = require("node:test"), assert = require("node:assert/strict");
 const S = require("../system-model.js"), UI = require("../tactical-ui.js");
 let chromium;
 try { ({ chromium } = require(process.env.PLAYWRIGHT || "playwright")); }
@@ -11,7 +11,8 @@ test("layer-local map, faded choices and selected route context", { skip: !chrom
   for (const side of ["a", "b"]) S.deploy(w, side, S.initialPlan(side, w.entryBearings[side], w.arrival));
   const browser = await launch({ chromium }), page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
   const errors = [];
-  page.on("pageerror", e => errors.push(e.message));
+  page.on("pageerror", e => errors.push(e.stack));
+  const assets = await systemFixtureAssets("layer-visibility");
   try {
     await page.route("http://layers.test/**", async route => {
       if (await require("./ux/font-route.cjs")(route)) return;
@@ -22,12 +23,7 @@ test("layer-local map, faded choices and selected route context", { skip: !chrom
           { ...S.observe(w, "a"), matchId: "fixture", submitted: false };
         return route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
       }
-      const name = path.basename(url.pathname);
-      if (!["system.html", "system.js", "system.css", "fleet-catalogue.js", "ordinary-parameters.js", "tactical-ui.js", "tactical-ui.css", "module-physics.js", "play-commands.js", "play-state.js", "system-formation.js"].includes(name))
-        return route.fulfill({ status: 404, body: "" });
-      let body = await fs.readFile(path.join(__dirname, "..", name), "utf8");
-      if (name === "system.html") body = body.replace('<script src="system.js">', '<script>window.CBEAMS_BUILD={id:"fixture"};</script><script src="system.js">');
-      await route.fulfill({ contentType: name.endsWith(".js") ? "text/javascript" : name.endsWith(".css") ? "text/css" : "text/html", body });
+      return assets(route);
     });
     await page.addInitScript(() => localStorage.setItem("cbeams-system-player", JSON.stringify({ matchId: "fixture", side: "a", token: "fixture", url: location.origin })));
     await page.goto("http://layers.test/system.html");
@@ -45,7 +41,9 @@ test("layer-local map, faded choices and selected route context", { skip: !chrom
       assert.equal(await page.getAttribute('[data-faded-layer="2"]', "aria-disabled"), "true");
     });
     await t.test("L0 faded is unlabelled, unglowed and persistent", async () => {
+      if (!await page.locator('#fleetPopover').isVisible()) await page.click("#openLayerDetails");
       await page.click('[data-faded-layer="0"]');
+      await page.click("#closeFleetPopover");
       let d = await drawing();
       assert.ok(d.bodies.length > 1); assert.ok(d.orbits.length > 1);
       assert.ok(d.bodies.every(b => b.layer === 0 && b.alpha >= .35 && b.alpha <= .45 &&
@@ -63,13 +61,15 @@ test("layer-local map, faded choices and selected route context", { skip: !chrom
         window.__systemUI.draw(); ctx.stroke = stroke;
         return strokes.filter(s => s.alpha < .75);
       });
-      assert.ok(alpha.length); assert.ok(alpha.every(s => s.glow === 0));
-      assert.ok(alpha.some(s => s.alpha >= .35 && s.alpha <= .45 && s.color === "#ffbd38" && s.dash.join() === "5,6"),
+      const fadedOrbits = alpha.filter(s => s.color === "#ffbd38" && s.dash.join() === "5,6");
+      assert.ok(fadedOrbits.length); assert.ok(fadedOrbits.every(s => s.glow === 0));
+      assert.ok(fadedOrbits.some(s => s.alpha >= .35 && s.alpha <= .45),
         "faded orbital references do not compound transparent stroke colours with the layer alpha");
       const glyphs = await page.evaluate(() => {
         const ui = window.TacticalUI, glyph = ui.mapGlyph, calls = [];
         ui.mapGlyph = (ctx, body, point, radius, options) => {
-          calls.push({ kind: ui.mapGlyphKind(body), alpha: ctx.globalAlpha, glow: options?.glow });
+          if (body.parentId || body.id === "star")
+            calls.push({ alpha: ctx.globalAlpha, glow: options?.glow });
           return glyph(ctx, body, point, radius, options);
         };
         try { window.__systemUI.draw(); } finally { ui.mapGlyph = glyph; }
@@ -106,7 +106,7 @@ test("layer-local map, faded choices and selected route context", { skip: !chrom
       await page.evaluate(() => {
         const s = window.__systemUI.state;
         s.selected.add(s.view.own[0].id);
-        s.plot = { shipId: s.view.own[0].id, index: 0, legs: [
+        s.plot = { shipId: s.view.own[0].id, shipIds: [s.view.own[0].id], index: 0, legs: [
           { mode: "orbit", bodyId: "planet-1", altitude: 80, timeout: 21600 },
           { mode: "waypoint", point: { x: 100000, y: 100000, layer: 1 }, timeout: 21600 },
         ] };
@@ -148,7 +148,9 @@ test("layer-local map, faded choices and selected route context", { skip: !chrom
       assert.deepEqual(await choices(), remembered);
     });
     await t.test("faded objects pass clicks through and show their layer only on hover", async () => {
+      if (!await page.locator('#fleetPopover').isVisible()) await page.click("#openLayerDetails");
       await page.click('[data-faded-layer="0"]');
+      await page.click("#closeFleetPopover");
       const q = await page.evaluate(() => {
         const ui = window.__systemUI, s = ui.state, body = s.view.bodies.find(b => b.id === "planet-1");
         const k = s.view.rules.layerScales[s.layer];
@@ -158,12 +160,12 @@ test("layer-local map, faded choices and selected route context", { skip: !chrom
       await page.mouse.click(q.x, q.y);
       assert.ok(await page.evaluate(() => window.__systemUI.state.selected.has(window.__systemUI.state.view.own[0].id)));
       assert.equal(await page.evaluate(() => window.__systemUI.state.picked), "a-1");
-      await page.click("#clearSelection");
+      await clearMapSelection(page);
       const moon = await page.evaluate(() => window.__systemUI.state.fadedMarkers.find(m => m.kind === "body" && m.id === "planet-4"));
       await page.mouse.move(moon.x, moon.y);
       assert.ok((await drawing()).labels.some(l => / · L0$/.test(l)));
       await page.mouse.click(moon.x, moon.y);
-      assert.equal(await page.inputValue("#layerSelect"), "2");
+      assert.equal(await activeLayer(page), "2");
       assert.equal(await page.evaluate(() => window.__systemUI.state.selected.size), 0);
       await page.mouse.move(20, 20); assert.equal((await drawing()).labels.some(l => / · L0$/.test(l)), false);
     });
@@ -199,39 +201,37 @@ test("layer-local map, faded choices and selected route context", { skip: !chrom
       await page.locator("#map").focus(); await page.keyboard.press("2");
       const marker = await page.evaluate(() => {
         const s = window.__systemUI.state;
-        s.plot = { shipId: s.view.own[0].id, index: 0, legs: [{ mode: "coast" }] };
+        s.plot = { shipId: s.view.own[0].id, shipIds: [s.view.own[0].id], index: 0, legs: [{ mode: "coast" }] };
         window.__systemUI.draw();
-        return s.markers.find(m => m.kind === "gateway" && !s.markers.some(other =>
+        const map = document.querySelector("#map");
+        return s.markers.find(m => m.kind === "gateway" && document.elementFromPoint(m.x, m.y) === map && !s.markers.some(other =>
           other.kind !== "gateway" && Math.hypot(other.x - m.x, other.y - m.y) < 25));
       });
       await page.mouse.move(marker.x, marker.y);
       assert.ok((await drawing()).labels.includes("L2 → L1"));
       await page.mouse.move(20, 20);
       assert.equal((await drawing()).labels.includes("L2 → L1"), false);
-      await page.keyboard.press("0");
+      await page.locator('#layerStrips button[data-layer="0"]').click();
       const d = await drawing();
       assert.ok(d.bodies.length); assert.ok(d.orbits.length);
       assert.ok(d.gateways.every(g => g.layer === 0));
       assert.ok(await page.evaluate(() => window.__systemUI.state.markers.every(m => !m.otherLayer)));
     });
-    await t.test("Objects retains the considered public body while clearing ship selection hides route controls", async () => {
+    await t.test("Quick-find compares public body routes without issuing commands or changing layer", async () => {
       await page.evaluate(() => {
         const s = window.__systemUI.state;
         s.plot = null; s.view.own[0].flight = { mode: "coast" };
       });
       await page.locator("#map").focus(); await page.keyboard.press("2");
-      await page.selectOption("#mapObject", "a-1");
-      await page.locator("#map").focus(); await page.keyboard.press("0");
-      await page.selectOption("#mapObject", "planet-1");
+      await findMapObject(page, "a-1");
+      await findMapObject(page, "planet-1");
+      assert.equal(await activeLayer(page), "2");
+      assert.equal(await page.evaluate(() => window.__systemUI.state.picked), "planet-1");
       await page.locator("#map").focus(); await page.keyboard.press("2");
-      assert.equal(await page.inputValue("#mapObject"), "planet-1");
-      assert.equal(await page.textContent("#mapObject-combobox"), w.bodies.find(b => b.id === "planet-1").name + " · L0");
-      assert.equal(await page.inputValue("#layerSelect"), "2");
-      assert.equal(await page.isVisible("#publicRoutes"), true);
-      await page.click("#clearSelection"); await page.locator("#map").focus(); await page.keyboard.press("0");
-      assert.equal(await page.inputValue("#mapObject"), "planet-1");
-      assert.equal(await page.textContent("#mapObject-combobox"), w.bodies.find(b => b.id === "planet-1").name + " · L0");
-      assert.equal(await page.isVisible("#publicRoutes"), false);
+      assert.equal(await activeLayer(page), "2");
+      await clearMapSelection(page);
+      assert.equal(await page.isVisible("#planning"), false);
+      assert.equal(await page.evaluate(() => window.__systemUI.state.groups.length), 0);
     });
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }

@@ -1,4 +1,5 @@
 "use strict";
+const { findMapObject, openShipTask } = require("../../helpers/browser.cjs");
 const { openMatch, deploy } = require("./common.cjs");
 async function setup(c) {
   await openMatch(c);
@@ -22,20 +23,23 @@ async function setup(c) {
   // The legal 5 km normal-space separation is 0.3125 local km in layer 2.
   await c.page.selectOption("#duration", "60");
   const own = await c.api("a");
-  await c.click("#continueRemaining");
-  await c.click("#roll");
   await c.api("b", "orders", { turn: own.turn, command: { duration: 60, groups: [] } });
-  await c.page.waitForFunction(() => { const s = window.__systemUI.state; return s.view.time >= 10 && !s.view.submitted && !s.busy; });
-  await c.page.selectOption("#mapObject", "a-1");
+  await c.click("#continueRemaining");
+  await c.page.locator('#roll[aria-disabled="false"]').click();
+  await c.page.waitForFunction(() => { const s = window.__systemUI.state;
+    return s.view.time >= 10 && !s.view.submitted && !s.busy && s.view.saved !== false; });
+  await c.page.locator("#map").press("End");
+  await findMapObject(c.page, "a-1");
   const status = await c.page.evaluate(() => window.__systemUI.state.view.own.map(s => ({ id: s.id, x: s.x, y: s.y, vx: s.vx, vy: s.vy, fleet: s.localFleet })));
   c.assert.ok(status[0].fleet?.members.some(m => m.shipId === "a-2" && m.ready), JSON.stringify(status));
+  await openShipTask(c.page, "regroup");
   await c.page.waitForSelector('#regroupClusters [data-cluster="a-2"]');
 }
 const source = '#regroupClusters [data-source="a-1"]';
-const target = '#regroupClusters [data-cluster="a-2"]';
+const target = '#regroupClusters [data-vessel="a-2"]';
 async function presentation(c) {
   const result = await c.page.evaluate(() => {
-    const banner = document.querySelector("#regroupDraft"), clock = document.querySelector("#status").getBoundingClientRect();
+    const banner = document.querySelector("#shipCommandStrip"), clock = document.querySelector("#status").getBoundingClientRect();
     const r = banner.getBoundingClientRect(), readout = document.querySelector('[data-regroup-link="a-2"]');
     const split = document.querySelector("#regroupClusters .new-cluster").getBoundingClientRect(), map = document.querySelector("#map").getBoundingClientRect();
     return { clock: !banner.hidden && r.left < clock.right && r.right > clock.left && r.top < clock.bottom && r.bottom > clock.top,
@@ -48,11 +52,11 @@ async function presentation(c) {
   c.assert.deepEqual(result, { clock: false, names: true, localReadout: true, hints: false, splitLabel: false });
 }
 const ready = async c => { await c.page.waitForFunction(() => !window.__systemUI.state.previewing); await presentation(c); };
-const undo = async c => { await c.click("#undoRegroup"); await ready(c); };
+const undo = async c => { await c.page.locator("#undoRegroup").click(); await ready(c); };
 const kind = c => c.page.evaluate(() => window.__systemUI.state.reconfigure.at(-1)?.kind);
 async function seal(c) {
   await ready(c); await c.click("#roll");
   await c.page.waitForFunction(() => window.__systemUI.state.view.submitted);
-  c.assert.match(await c.page.textContent("#regroupSummary"), /SEALED/);
+  c.assert.match(await c.page.textContent("#commitRegroupSummary"), /SEALED/);
 }
 module.exports = { setup, source, target, ready, undo, kind, seal, presentation };

@@ -1,14 +1,17 @@
 "use strict";
 // Physics owns a separate heap: a fatal V8 exit must not take its supervisor
 // and the original players' offline closeout path with it.
-async function main({ dir, logDir, port, requireCaptainOrders = false, patternWorkshop = false }, runtime = {}) {
+async function main({ dir, logDir, port, requireCaptainOrders = false, patternWorkshop = false, options }, runtime = {}) {
   const path = require("node:path"), { lock } = require("./durable-store.cjs");
   const release = await lock(path.join(dir, "host-lock"));
   let composition, server, gate;
   try {
     const officers = require("./skirmish-officers.cjs");
-    composition = officers.compose(runtime.env || process.env, runtime.factories, { logDir });
-    if (patternWorkshop && !composition.captainStrategy) composition = officers.composePatternCaptains(dir, logDir);
+    const env = runtime.env || process.env;
+    composition = officers.testCaptainsDisabled(env, options?.disableDefaultCaptains) ? { configuration: null } :
+      runtime.factories && env.CBEAMS_OFFICERS ? officers.compose(env, runtime.factories, { logDir }) :
+        await officers.composeDefaultCaptains({ env, logDir, ...(runtime.factories ? { factories: runtime.factories } : {}) });
+    if (composition.reason) console.warn(`Captain providers unavailable: ${composition.reason}`);
     const patterns = runtime.patterns || (patternWorkshop ? await require("./skirmish-patterns.cjs").hostProfiles(dir) : undefined);
     server = (runtime.createGameServer || require("./game-server.cjs").createGameServer)({
       ...(composition.captainStrategy ? { captainStrategy: composition.captainStrategy,

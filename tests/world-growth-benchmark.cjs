@@ -1,17 +1,18 @@
 "use strict";
 // node tests/world-growth-benchmark.cjs .test-work/growth-run 600
-// SOURCE_ROOT=<archived source directory> selects an unchanged comparison engine.
-// RULES_VERSION=17 (default) or 18 selects the explicitly named rules variant.
+// SOURCE_ROOT=<checkout> selects another build of the current rules for comparison.
 // node tests/world-growth-benchmark.cjs --compare BEFORE_DIR AFTER_DIR
 const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto");
 const assert = require("node:assert/strict");
 const { hashJSON } = require("../json-hash.cjs");
+const { DEFAULT_VERSION } = require("../ordinary-rules.js");
 const bytes = value => Buffer.byteLength(JSON.stringify(value));
 const read = (dir, file) => JSON.parse(fs.readFileSync(path.join(dir, file), "utf8"));
 function compare(beforeDir, afterDir) {
   const rows = dir => fs.readFileSync(path.join(dir, "boundaries.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
   const before = rows(beforeDir), after = rows(afterDir);
-  const rules = dir => read(dir, "fixture.json").rulesVersion ?? 17;
+  const rules = dir => read(dir, "fixture.json").rulesVersion;
+  assert.equal(rules(beforeDir), DEFAULT_VERSION, "comparison requires current-rules fixtures");
   assert.equal(rules(afterDir), rules(beforeDir), "parity comparison requires the same rules version");
   assert.equal(after.length, before.length);
   before.forEach((row, i) => {
@@ -38,8 +39,7 @@ async function run(out, horizon) {
   if (!out || !Number.isSafeInteger(horizon) || horizon < 1)
     throw new Error("Provide an unused output directory and a positive whole-second horizon.");
   const source = path.resolve(process.env.SOURCE_ROOT || ".");
-  const rulesVersion = Number(process.env.RULES_VERSION || 17);
-  if (![17, 18, 19].includes(rulesVersion)) throw new Error("RULES_VERSION must be 17, 18 or 19.");
+  const rulesVersion = DEFAULT_VERSION;
   if (process.env.AUDIT_RECEIVERS && horizon > 60) throw new Error("The readout audit is bounded to 60 simulated seconds.");
   const audit = process.env.AUDIT_RECEIVERS ? require("./helpers/world-growth-audit.cjs")(source) : null;
   const S = require(path.join(source, "system-model.js")), B = require(path.join(source, "system-battle.js"));

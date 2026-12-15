@@ -25,46 +25,44 @@ async function playerEnvironment({ signal, env = process.env } = {}) {
   return { COPILOT_GITHUB_TOKEN: token };
 }
 const PlanningClock = require("./planning-clock.cjs");
-const COMMANDER_TOOL_CALLS = 80;
-// Truthful, neutral commander timing from the own private planning clock. The experiment play deadline is
-// mentioned only when it is the nearer limit; the controller's own watchdogs are infrastructure, never pressure.
-function planningTiming({ clock, observedAt, now = Date.now, playDeadline = null, phase }) {
-  const deadline = Number.isFinite(playDeadline) ? playDeadline : null;
+const COMMANDER_TOOL_CALLS = null;
+const incrementBoundary = cadence => cadence === "fixed-planning" ? "each 600 s sync boundary" : "each planning boundary";
+function planningTiming({ clock, observedAt, now = Date.now, playDeadline = null, clockGraceMs = 0,
+  phase, decisionCadence = "fixed-planning" }) {
   const valid = !!clock && typeof clock === "object" && Number.isFinite(clock.remainingSeconds);
   const running = valid && clock.state === "running";
   const bankAt = running ? observedAt + clock.remainingSeconds * 1000 : null;
-  const limitAt = Math.min(bankAt ?? Infinity, deadline ?? Infinity);
-  const limit = !Number.isFinite(limitAt) ? null : deadline !== null && deadline < (bankAt ?? Infinity) ? "experiment-deadline" : "planning-clock";
-  const seconds = at => Math.max(0, Math.floor((at - now()) / 1000));
-  const remaining = () => Number.isFinite(limitAt) ? seconds(limitAt) : null;
-  const bank = () => running ? seconds(bankAt) : valid ? clock.remainingSeconds : null;
+  // Host timeouts can end an invocation but do not change the player's bank or its warnings.
+  const limitAt = Math.min(running ? bankAt + clockGraceMs : Infinity, Number.isFinite(playDeadline) ? playDeadline : Infinity);
+  const bank = () => running ? Math.max(0, Math.floor((bankAt - now()) / 1000)) : valid ? clock.remainingSeconds : null;
   const lowSeconds = valid && Number.isFinite(clock.lowBankSeconds) ? clock.lowBankSeconds : valid ? PlanningClock.lowBankSeconds(clock) : 600;
-  const isLow = () => { const left = remaining(); return left !== null && left <= lowSeconds && (running || limit === "experiment-deadline"); };
-  const f = PlanningClock.format, increment = valid ? `+${f(clock.incrementSeconds)} at each new planning boundary` : "";
-  const zero = "At 0 the server seals continue-standing-orders for every hull and discards unsealed drafts; it is not a loss, and the next boundary adds only the increment.";
+  const isLow = (left = bank()) => running && left <= lowSeconds;
+  const f = PlanningClock.format, increment = valid ? `+${f(clock.incrementSeconds)} at ${incrementBoundary(decisionCadence)}` : "";
+  const zero = "At 0 the server seals continue-standing-orders for every hull and discards unsealed drafts; it is not a loss, and the bank stays at 0 until the next increment.";
   const text = () => {
-    let line = !valid ? "Untimed match: no planning clock." :
-      phase === "deployment" || clock.state === "deployment-untimed" ?
-        `Deployment is untimed. Planning clock: ${f(clock.remainingSeconds)} bank, ${increment}; it runs only while a planning decision is unsealed.` :
-        `Planning clock: ${f(bank())} in your bank, ${increment}.`;
-    if (limit === "experiment-deadline" && (valid || isLow()))
-      line += ` This experiment's gameplay ends in ${f(remaining())}${valid ? ", before your bank runs out" : ""}; an unsealed decision then does not apply.`;
-    else if (isLow()) line += " " + zero;
-    return line;
+    if (!valid) return "Untimed match: no planning clock.";
+    if (phase === "deployment" || clock.state === "deployment-untimed")
+      return `Deployment is untimed. Planning clock: ${f(clock.remainingSeconds)} bank, ${increment}; it runs only while a planning decision is unsealed.`;
+    const left = bank(), trend = PlanningClock.formatSigned(left - clock.initialSeconds);
+    const lastTurn = clock.lastTurnSpentSeconds == null ? "" : `last turn used ${f(clock.lastTurnSpentSeconds)}; `;
+    return `Planning clock: ${f(left)} in your bank (${trend} vs start; ${lastTurn}${increment}).${isLow(left) ? " " + zero : ""}`;
   };
-  const fields = () => valid ? { planningClock: { state: clock.state, bankSecondsRemaining: bank(), incrementSeconds: clock.incrementSeconds,
-    ...(limit === "experiment-deadline" ? { experimentSecondsRemaining: remaining() } : {}),
-    ...(isLow() && limit === "planning-clock" ? { atZero: zero } : {}) } } :
-    limit && isLow() ? { planningClock: null, experimentSecondsRemaining: remaining() } : { planningClock: null };
-  return { running, bankAt, limitAt: Number.isFinite(limitAt) ? limitAt : null, limit, lowSeconds, zero,
-    remaining, bank, isLow, text, fields, clock: valid ? clock : null };
+  const fields = () => {
+    if (!valid) return { planningClock: null };
+    const left = bank();
+    return { planningClock: { state: clock.state, bankSecondsRemaining: left, incrementSeconds: clock.incrementSeconds,
+      netDeltaSeconds: left - clock.initialSeconds,
+      ...(clock.lastTurnSpentSeconds == null ? {} : { lastTurnSpentSeconds: clock.lastTurnSpentSeconds }),
+      ...(isLow(left) ? { atZero: zero } : {}) } };
+  };
+  return { running, limitAt: Number.isFinite(limitAt) ? limitAt : null, zero, bank, isLow, text, fields };
 }
-function clockBriefing(clock) {
+function clockBriefing(clock, decisionCadence = "fixed-planning") {
   if (!clock || !Number.isFinite(clock.initialSeconds)) return "";
   const f = PlanningClock.format;
-  return `\nPlanning clock (Fischer timing, private to you): a thinking bank of ${f(clock.initialSeconds)} plus ${f(clock.incrementSeconds)} added at each new planning boundary. ` +
-    "It runs only while you have an unsealed planning decision; deployment, execution, pauses and server downtime do not use it, and unused time carries forward. " +
-    "At 0, the server retains standing orders and discards drafts; this is not a loss.";
+  return `\nPrivate thinking bank of ${f(clock.initialSeconds)}, +${f(clock.incrementSeconds)} at ${incrementBoundary(decisionCadence)}. ` +
+    (decisionCadence === "fixed-planning" ? "Mid-window wakes add no increment. " : "") +
+    "Spend only during unsealed planning; keep unused time. At 0, drafts expire and orders stand; not a loss.";
 }
 const Play = require("./play-state.js");
 const Commands = require("./play-commands.js");
@@ -76,15 +74,18 @@ const CommanderMap = require("./commander-map.cjs");
 const Typed = require("./closed-tool-schema.cjs");
 const OrderTools = require("./order-tool-registry.cjs");
 const ToolContract = require("./commander-tool-contract.cjs");
+const Squadrons = require("./squadron-engine.js").create(require("./captain-doctrine.cjs"));
 const gameplayToolNames = Object.freeze(["situation", "inspect", "map", "get_rules", "open_program_editor", "validate_draft", "seal_draft",
-  "continue_orders", "ballistic_aim", "preview_draft", "inspect_preview", "recovery_status", "read_draft", "orders", "concede", "report_game_defect"]);
+  "continue_orders", "ballistic_aim", "coordinate_salvo", "preview_draft", "inspect_preview", "recovery_status", "read_draft", "orders",
+  "configure_squadron", "list_squadron_playbooks", "concede", "report_game_defect"]);
 const deploymentToolNames = Object.freeze([...gameplayToolNames.filter(name =>
-  !["continue_orders", "ballistic_aim", "preview_draft", "inspect_preview", "orders", "open_program_editor"].includes(name)), "assemble", "deployment_strategy"]);
+  !["continue_orders", "ballistic_aim", "coordinate_salvo", "preview_draft", "inspect_preview", "orders", "open_program_editor",
+    "configure_squadron", "list_squadron_playbooks"].includes(name)), "assemble", "deployment_strategy"]);
 const gameplayToolNamesFor = phase => phase === "deployment" ? deploymentToolNames : gameplayToolNames;
 // Decision work (draft edits, forecasts, validation, commits) is operator liveness evidence in
 // planning; situation/inspect/map/rules/recovery reads are observation polls and never count.
 const decisionWorkTools = new Set(["assemble", "edit_actions", "edit_program", "validate_draft", "seal_draft", "continue_orders",
-  "ballistic_aim", "preview_draft", "inspect_preview", "preview_pattern", "stage_pattern", "orders", "concede", "deployment_strategy"]);
+  "ballistic_aim", "coordinate_salvo", "preview_draft", "inspect_preview", "preview_pattern", "stage_pattern", "orders", "configure_squadron", "concede", "deployment_strategy"]);
 const decisionWork = (name, args) => decisionWorkTools.has(name) && !(name === "deployment_strategy" && args?.stage === "status");
 const deploymentStrategyContract = Object.freeze({
   protocol: "deployment-strategy-v2",
@@ -98,7 +99,7 @@ const correctable = (code, message) => Object.assign(fail(code, message), { corr
 const preflight = fn => {
   try { return fn(); }
   catch (error) {
-    if (["INVALID_COMMAND", "DEBRIEF_INVALID", "CAPTAIN_PROGRAM", "CAPTAIN_AUTHORITY"].includes(error.code))
+    if (["INVALID_COMMAND", "DEBRIEF_INVALID", "CAPTAIN_PROGRAM", "CAPTAIN_AUTHORITY", "CAPTAIN_DOCTRINE_COMPILE"].includes(error.code))
       error.correctable = true;
     throw error;
   }
@@ -116,10 +117,7 @@ const {
   defaultRolloutDuration,
   openStrikeDraft,
   unstageStrikeCall,
-  strikeBriefCall,
-  strikeOrderRepair,
   strikeHulls,
-  strikeDraftEdit,
   missileStrikeRules,
   quickStrikePropulsionRecovery,
   missileStrikeCue,
@@ -137,9 +135,30 @@ const {
   quickStrikeLaserReview,
   quickStrikeCheckpoint,
   quickStrikeReadiness,
-  fitStrikeLock,
+  fitStrikeHandoff,
   strikePreviewSummary,
 } = require("./system-acp-strike.cjs");
+const patternActors = draft => draft?.input.command?.patternStrike ? draft.strikeShipIds :
+  draft?.input.command?.patternDetach ? draft.sortieShipIds : undefined;
+const patternMetadata = (draft, input, patternInstances, acknowledged = []) => {
+  const command = draft?.input.command, next = input.command;
+  const { patternProposal, sortieShipIds, strikeCheckpoint, strikeSupportShipId, strikeShipIds, strikeSensorWarnings } = draft || {};
+  const participants = [...(patternActors(draft) || []), ...(strikeSupportShipId ? [strikeSupportShipId] : [])];
+  const changed = ids => Commands.patternParticipantConflict(command, next, ids, { patternInstances });
+  if ((command?.patternStrike || command?.patternDetach) && (!next ||
+      command.patternStrike !== next.patternStrike || command.patternDetach !== next.patternDetach ||
+      acknowledged.some(id => participants.includes(id)) || changed(participants))) {
+    const { patternStrike, patternDetach, ...physical } = next || {};
+    return { input: next ? { ...input, command: physical } : input, unstagedPattern: {
+      kind: command.patternStrike ? "strike" : "sortie", recovery: "Preview and stage the pattern again if still intended.",
+    } };
+  }
+  return { input, metadata: {
+    ...(command?.patternStrike ? { strikeCheckpoint, strikeSupportShipId, strikeShipIds, strikeSensorWarnings } : {}),
+    ...(command?.patternDetach ? { sortieShipIds } : {}),
+    ...(patternProposal && next && !changed(patternProposal.shipIds || []) ? { patternProposal } : {}),
+  } };
+};
 // valid:false on an edited draft means "not yet validated", not a failed validation.
 const validationState = draft => draft.valid ? "passed" : draft.rejected ? "failed: validate_draft lists the blockers" :
   `required: revision ${draft.revision ?? 1} is not validated since its edit (valid:false is not a failure); validate_draft or seal_draft validate:true checks it`;
@@ -174,10 +193,12 @@ function draftSummary(result, budget = 2800) {
   const commitment = result.commitment ? Play.compactCommitment(result.commitment) : null;
   const pendingDesignations = result.designations?.pendingVerification ?
     { designations: { pendingVerification: result.designations.pendingVerification } } : {};
-  const strike = result.strikeLock ? { strikeLock: result.strikeLock, next: result.next } : {};
+  const strike = result.strikeReview ? { strikeReview: result.strikeReview, next: result.next } : {};
+  const unstaged = result.unstagedPattern ? { unstagedPattern: result.unstagedPattern } : {};
   const summary = { draftId: result.draftId, revision: result.revision, snapshotId: result.snapshotId, hash: result.hash,
-    ...pendingDesignations,
+    ...pendingDesignations, ...unstaged,
     ...(result.firstBlocker ? { firstBlocker: result.firstBlocker } : {}),
+    ...(result.recovery ? { recovery: result.recovery } : {}),
     valid: result.valid, ...(typeof result.validation === "string" ? { validation: result.validation } :
       typeof result.valid === "boolean" ? { validation: result.valid ? "passed" : "failed" } : {}),
     ...strike,
@@ -208,8 +229,8 @@ function draftSummary(result, budget = 2800) {
       preview: commitment.preview, next: commitment.next, details: commitment.details }; }];
   for (const step of shrink) if (utf8(summary) > budget) step();
   if (utf8(summary) <= budget) return summary;
-  return fitStrikeLock({ ...Object.fromEntries(["draftId", "revision", "snapshotId", "hash", "valid", "validation"].map(k => [k, summary[k]])),
-    ...pendingDesignations, ...strike,
+  return fitStrikeHandoff({ ...Object.fromEntries(["draftId", "revision", "snapshotId", "hash", "valid", "validation"].map(k => [k, summary[k]])),
+    ...pendingDesignations, ...strike, ...unstaged,
     ...(summary.firstBlocker ? { firstBlocker: summary.firstBlocker } : {}),
     ...(summary.sealReview ? { sealReview: summary.sealReview } : {}),
     ...(blockers.length ? { blockers: blockers.slice(0, 12).map(({ code, count, path }) => ({ code, count, path })) } : {}),
@@ -237,6 +258,15 @@ function fleetRoles(ids, committed = []) {
   const assigned = new Set(committed);
   return { committed: ids.filter(id => assigned.has(id)), unassigned: ids.filter(id => !assigned.has(id)) };
 }
+function planningIntent(state) {
+  const strategy = state.deploymentStrategy?.strategy, last = state.planNotes?.at(-1);
+  if (!strategy && !last) return;
+  const excerpt = text => text && [...text].length > 144 ? [...text].slice(0, 141).join("") + "..." : text;
+  return { strategyId: strategy?.id, openingObjective: excerpt(strategy?.objectivesAndDenial),
+    openingReserve: excerpt(strategy?.reservePurpose),
+    ...(last ? { lastNote: { turn: last.turn, text: excerpt(last.text) } } : {}),
+    read: { tool: "recovery_status", field: "deploymentPlan" } };
+}
 const decisionReason = { type: "string", minLength: 1, maxLength: 240 };
 const decisionNotesFrom = args => ({
   ...Object.fromEntries(["retainReason", "briefingDeferral"].filter(key => args[key]?.trim()).map(key => [key, args[key].trim()])),
@@ -244,15 +274,23 @@ const decisionNotesFrom = args => ({
 });
 const withHypotheses = (command, args) => args.hypotheses === undefined ? command : { ...command, hypotheses: args.hypotheses };
 const { description: _briefingDescription, ...briefAllField } = Commands.captainOrderFields.briefing;
+const briefingDeferralRule = "Omit briefingDeferral if any surviving hull has a conversation-backed captain, even if already briefed. " +
+  "At the first AI seal, use briefAll or individual briefs for any unbriefed conversation-backed captains. Otherwise no new brief is required.";
 function modelRollout(observation) {
-  const { duration, continueWindows, hold } = Commands.forObservation(observation).command.properties;
+  const { duration, continueWindows } = Commands.forObservation(observation).command.properties;
   return { duration: { ...duration, description: "Requested simulation window, not a flight-leg duration." +
     (continueWindows ? " The short window requires delivered flyby eligibility." : ""),
-  ...(continueWindows ? { enum: [...new Set([duration.minimum, duration.default])] } : {}) }, continueWindows, hold };
+  ...(continueWindows ? { enum: [...new Set([duration.minimum, duration.default])] } : {}) }, continueWindows };
 }
-const commitFields = { briefAll: briefAllField, briefingDeferral: decisionReason,
-  retainReason: { type: "string", maxLength: 1000, description: "Optional decision note. No required wording." },
-  hypotheses: Commands.hypotheses, hypothesesStill: { const: true } };
+const commitFields = { briefAll: { ...briefAllField, description: "Fill missing briefs." },
+  briefingDeferral: { ...decisionReason, description: "Only if no surviving hull has a conversation-backed captain." },
+  retainReason: { type: "string", maxLength: 1000, description: "Private plan note. Latest follows you across turns." },
+  hypotheses: { ...Typed.syntaxOnly(Commands.hypotheses), description: "Opponent hypotheses. Omit to keep; [] clears." },
+  hypothesesStill: { const: true } };
+const reserve = { ...Typed.syntaxOnly(Commands.command.properties.hold),
+  description: "Keep orders and clocks. Review after 3600s by default or at untilTurn." };
+const ballisticFields = Typed.syntaxOnly(Commands.ballisticAim.properties);
+const salvoFields = Typed.syntaxOnly(Commands.coordinateSalvo.properties);
 function composeActions(input, batch, context, time, report) {
   for (const step of batch.steps) input = Commands.compose(input, step.reconfigure ?
     { ...step, reconfigure: [...(input.command.reconfigure || []), ...step.reconfigure] } : step, context);
@@ -282,7 +320,7 @@ function composeActions(input, batch, context, time, report) {
           policy: { kind: "officers", id: shipId, facet: "policy" } });
       }
     } catch (error) {
-      if (!["CAPTAIN_PROGRAM", "CAPTAIN_AUTHORITY"].includes(error.code)) throw error;
+      if (!["CAPTAIN_PROGRAM", "CAPTAIN_AUTHORITY", "CAPTAIN_DOCTRINE_COMPILE"].includes(error.code)) throw error;
       const issues = (error.issues || [{ path: error.field, message: error.message, recovery: error.recovery }])
         .map(issue => ({ code: error.code, shipId, ...issue, path: issue.path || "captain",
           ...(error.missingHardware ? { missingHardware: error.missingHardware } : {}),
@@ -303,6 +341,7 @@ function errorDetails(error) {
     ...Object.fromEntries(["serverError", "issues", "fields", "firstBlocker"].filter(k => error[k] !== undefined).map(k => [k, error[k]])),
     ...(error.diagnostic && ["authentication", "configuration", "dns", "timeout", "connectivity", "provider", "unknown", "cancelled"]
       .includes(error.diagnostic.category) ? { diagnostic: { category: error.diagnostic.category,
+        ...(error.diagnostic.reason === "sdk-idle-timeout" ? { reason: error.diagnostic.reason } : {}),
         ...(typeof error.diagnostic.rootCode === "string" && /^[A-Z_]{1,40}$/.test(error.diagnostic.rootCode) ?
           { rootCode: error.diagnostic.rootCode } : {}) } } : {}),
     ...(error.httpStatus ? { httpStatus: error.httpStatus } : {}),
@@ -403,9 +442,10 @@ function acceptedReceipt(receipt) {
 }
 function commandBrief(observation, receipt = null, context = {}) {
   const view = Play.commander(observation), accepted = acceptedReceipt(receipt);
+  const playProcess = debrief.commanderProcess(observation.phase);
   if (observation.phase === "planning") return { ...Play.decisionTurnBrief(view, context),
-    ...(accepted ? { acceptedReceipt: accepted } : {}) };
-  return { ...(accepted ? { acceptedReceipt: accepted } : {}),
+    playProcess, ...(accepted ? { acceptedReceipt: accepted } : {}) };
+  return { ...(playProcess ? { playProcess } : {}), ...(accepted ? { acceptedReceipt: accepted } : {}),
     ...Play.situation(view, context), orderStatus: Play.orderStatus(view, observation.ownPending || {}),
     evidence: { contacts: observation.contacts?.length || 0, qualifiedRelicBodies: observation.relic?.anchored?.fixes || [] } };
 }
@@ -443,13 +483,14 @@ async function prepareCloseout(options) {
     await readJSON(path.join(path.dirname(options.playerFile), strikeHistoryFile), true) : undefined;
   return debrief.prepare({ ...options, strikeReceiptHistory });
 }
-async function initialize({ dir, playerFile, model, provider = "acp", playDeadline = null, debriefDeadline = null,
+async function initialize({ dir, playerFile, model, provider = "acp", reasoningEffort, playDeadline = null, debriefDeadline = null,
   briefing = "", debriefBriefing = "", notebook = "", campaign = false, stopDirectory = dir, logDir = null,
   experiment = devFlags.experiment || playDeadline !== null || campaign, allowRemoteOrigin = null }) {
   if (experiment) setDevFlags({ experiment: true });
   if (typeof dir !== "string" || typeof playerFile !== "string" || typeof model !== "string" || !model.trim())
     throw fail("PLAYER_CONFIGURATION", "Choose a private directory, own credential and explicit player model.");
   if (!["acp", "sdk"].includes(provider)) throw fail("PLAYER_CONFIGURATION", "Choose provider sdk or acp explicitly; existing sessions cannot migrate.");
+  debrief.commanderReasoningEffort(reasoningEffort, provider);
   if (typeof briefing !== "string" || briefing.length > 4000) throw fail("PLAYER_CONFIGURATION", "Player briefing must be at most 4000 characters.");
   if (typeof debriefBriefing !== "string" || debriefBriefing.length > 4000)
     throw fail("PLAYER_CONFIGURATION", "Debrief briefing must be at most 4000 characters.");
@@ -473,7 +514,8 @@ async function initialize({ dir, playerFile, model, provider = "acp", playDeadli
     const persona = await fs.readFile(path.join(__dirname, ".github/agents/cbeams-player.md"));
     await fs.writeFile(path.join(dir, "commander-persona.md"), persona, { mode: 0o600 });
     await atomicJSON(path.join(dir, "state.json"), { version: 1, matchId: player.matchId, side: player.side,
-      model, provider, briefing, experiment, ...(experiment ? { debriefBriefing, notebook, campaign } : {}),
+      model, provider, ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+      briefing, experiment, ...(experiment ? { debriefBriefing, notebook, campaign } : {}),
       ...(allowRemoteOrigin ? { allowRemoteOrigin } : {}),
       stopDirectory: path.resolve(stopDirectory),
       personaFile: "commander-persona.md", personaSha256: crypto.createHash("sha256").update(persona).digest("hex"),
@@ -636,7 +678,7 @@ async function continueExperiment({ dir, id, playDeadline, debriefDeadline, reas
 }
 // promptTimeoutMs bounds closeout/debrief invocations. Gameplay invocations follow the own planning clock (plus a
 // transport grace) or, when untimed, a liveness watchdog that only restarts the invocation; both obey playDeadline.
-function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptTimeoutMs = 300000,
+function playerRuntime(dir, { provider, maxToolCalls = COMMANDER_TOOL_CALLS, request = fetch, now = Date.now, promptTimeoutMs = 300000,
   untimedTimeoutMs = 1800000, clockGraceMs = 30000 } = {}) {
   dir = path.resolve(dir);
   const file = name => path.join(dir, name), stateFile = file("state.json");
@@ -725,7 +767,7 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
           await storage(Defect.stop)(state.stopDirectory, player.matchId, state.logDir)))
         throw correctable("PLAYER_PLAY_ENDED", "Gameplay stopped unfinished; return control for same-session debrief.");
       if (gameplay && latest.playDeadline && now() >= parseDeadline(latest.playDeadline))
-        throw correctable("PLAYER_BUDGET", "Experiment gameplay budget expired; no further game requests.");
+        throw correctable("CAPTAIN_ABORTED", "This tool invocation has ended.");
       if (!gameplay && latest.debriefDeadline && now() >= parseDeadline(latest.debriefDeadline))
         throw correctable("PLAYER_BUDGET", "Experiment debrief budget expired; reflection remains pending.");
     };
@@ -737,7 +779,7 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
       const requestId = uxSubmission ? crypto.randomUUID() : null;
       if (uxSubmission) await require("./combat-ux.cjs").append(dir,
         { type: "submission-attempt", action, requestId, turn: current.turn, time: current.time });
-      const readOnly = body === undefined || ["receipt", "inspect", "history", "validate", "preview", "compile", "ballistic", "pattern"].includes(action);
+      const readOnly = body === undefined || ["receipt", "inspect", "history", "validate", "preview", "compile", "ballistic", "salvo", "pattern"].includes(action);
       const { response, data: received } = await require("./player-transport.cjs").requestJSON({
         request, timeout, readOnly, action, check: () => check(gameplay),
         url: player.url.replace(/\/$/, "") + "/api/system" +
@@ -847,6 +889,8 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
           state.lastReceipt?.action !== pending.action) {
         const key = pending.action === "deploy" ? "deployments" : pending.action === "concede" ? "concessions" : "decisions";
         state.metrics[key] = (state.metrics[key] || 0) + 1; state.lastProgressAt = now();
+        if (pending.action === "orders" && pending.decisionNotes?.retainReason)
+          state.planNotes = [...(state.planNotes || []).slice(-2), { turn: pending.body.turn, text: pending.decisionNotes.retainReason }];
       }
       state.lastReceipt = { action: pending.action, turn: pending.body.turn ?? null, hash: pending.hash,
         ...(pending.decisionNotes ? { decisionNotes: pending.decisionNotes } : {}),
@@ -983,29 +1027,45 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
       return { tool: "orders", arguments: { repairId: id } };
     };
     const firstOrdersDecision = () => !(state.metrics.decisions > 0);
-    const inlineContext = () => ({ own: current.own, bodies: current.bodies, gateways: current.gateways || [], rules: current.rules });
+    const inlineContext = () => ({ own: current.own, bodies: current.bodies, gateways: current.gateways || [],
+      rules: current.rules, wakeRules: current.wakeRules });
+    const continueRemaining = (input, patternShipIds) => {
+      const { command } = input;
+      const { unaddressed } = Commands.orderCoverage(current.own, command, current.time, patternShipIds);
+      return unaddressed.length ? { ...input, command: { ...command,
+        continue: [...(command.continue || []), ...unaddressed.map(s => s.shipId)] } } : input;
+    };
+    const draftCoverageRecovery = "If you intend to retain unaddressed hulls' standing orders, call seal_draft with continueRest:true; it validates before committing.";
+    const reviewIssue = issue => issue.code === "SHIP_UNADDRESSED" ?
+      { ...issue, recovery: draftCoverageRecovery } : Commands.forecastDiagnostics(issue, current.time);
+    const onlyMissingCoverage = issues => issues?.length > 0 && issues.every(issue => issue.code === "SHIP_UNADDRESSED");
+    const validateHoldHulls = (args, ids) => {
+      const hold = Commands.holdIds(args), unknown = hold.filter(id => !ids.includes(id));
+      if (unknown.length) throw Object.assign(correctable("INVALID_COMMAND", "hold names a hull that is not commandable at this boundary."),
+        { issues: [{ code: "INVALID_OWN_SHIP", path: "hold", shipIds: unknown, alternatives: ids,
+          message: "Only commandable own hulls can be held.", recovery: "Use listed commandable own hull IDs, or omit hold." }] });
+      return hold;
+    };
     const compileInlineOrders = args => {
       const view = Play.commander(current), at = Play.snapshot(view);
       if (current.phase !== "planning" || current.submitted || current.resolving || at !== args.snapshotId) throw changedBoundary();
       const live = state.draft?.snapshotId === at && state.draft.input.phase === "orders" && state.draft;
       if (live && !args.replaceDraft) throw Object.assign(correctable("INVALID_COMMAND", "A draft is already staged here."), {
         issues: [{ code: "DRAFT_HAS_EDITS", path: "replaceDraft" }],
-        recovery: "Seal the staged draft, or set replaceDraft:true to replace it on acceptance." });
+        recovery: `Keep the staged edits with seal_draft (use continueRest:true for any untouched hulls), or use orders with replaceDraft:true to replace them on acceptance and continueRest:true to retain unaddressed hulls' orders.` });
       const limits = Commands.forObservation(current).command.properties;
       let input = { phase: "orders", turn: current.turn, command: {
         duration: args.duration ?? limits.duration.default, groups: [],
         ...(args.continueWindows !== undefined ? { continueWindows: args.continueWindows } : {}) } };
-      const context = inlineContext(), own = new Map(current.own.filter(s => s.alive &&
-        (!s.inventory || s.inventory.some(m => m.hp > 0))).map(s => [s.id, s]));
+      const context = inlineContext();
       if (args.batch) input = preflight(() => composeActions(input, args.batch, context, current.time));
       if (args.hold?.length || args.continue?.length)
         input = preflight(() => Commands.compose(input, { hold: args.hold, continue: args.continue }, context));
-      if (args.continueRest) input.command.continue = [...(input.command.continue || []),
-        ...Commands.orderCoverage([...own.values()], input.command, current.time).unaddressed.map(s => s.shipId)];
+      if (args.continueRest) input = continueRemaining(input);
       const designations = commanderDesignations(view, input.command);
       return { turn: input.turn, command: withHypotheses(designations.command, args) };
     };
-    const briefFleet = (command, briefAll, stagedStrike) => {
+    const briefFleet = (command, briefAll) => {
       if (!briefAll) return command;
       const CaptainOrders = require("./captain-orders.js");
       const index = new Map((command.groups || []).flatMap((group, i) => group.shipIds.map(id => [id, i])));
@@ -1018,8 +1078,6 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
         briefed.add(ship.id);
       }
       if (!briefed.size) return command;
-      if (stagedStrike) throw strikeDraftEdit(stagedStrike, "briefAll", "Adding captain briefs would change the reviewed strike draft.",
-        strikeBriefCall(stagedStrike, [...briefed], briefAll));
       const extras = [];
       const groups = (command.groups || []).map((group, i) => {
         const shipIds = group.shipIds.filter(id => briefed.has(id) && index.get(id) === i);
@@ -1038,8 +1096,11 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
       if (current.phase !== "planning") return;
       const first = firstOrdersDecision();
       if (!first && !args.briefingDeferral) return;
-      const strike = command.patternStrike && command.patternStrike === state.draft?.input.command?.patternStrike ? state.draft : null;
-      const { requiresBrief, unbriefed, untasked: idle } = Play.firstPlanningGaps(planningFleet(), command, strike?.strikeShipIds);
+      const staged = state.draft, physical = staged?.input.command;
+      const active = command.patternStrike && command.patternStrike === physical?.patternStrike ||
+        command.patternDetach && command.patternDetach === physical?.patternDetach;
+      const { requiresBrief, unbriefed, untasked: idle } = Play.firstPlanningGaps(planningFleet(), command,
+        active ? patternActors(staged) : undefined);
       const untasked = first ? idle : [];
       const invalidDeferral = requiresBrief.length > 0 && !!args.briefingDeferral?.trim();
       const missingBrief = first && unbriefed.length > 0;
@@ -1067,9 +1128,7 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
       if (pending.size) hold.push({ shipIds: [...pending], purpose, untilTurn });
       const briefingDeferral = invalidDeferral ? undefined : args.briefingDeferral?.trim();
       let repair;
-      const strikeEdits = strike && (hold.length || missingBrief);
-      if (strikeEdits) repair = unstageStrikeCall(strike);
-      else if (tool === "orders") {
+      if (tool === "orders") {
         const amended = hold.length ? Commands.compose({ phase: "orders", turn: args.turn, command }, { hold }).command : structuredClone(command);
         repair = rememberOrdersRepair({ turn: args.turn, command: amended },
           decisionNotesFrom({ ...args, briefingDeferral }), origin);
@@ -1077,44 +1136,48 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
         const { briefingDeferral: _, turn: _turn, ...rest } = args;
         const retry = { ...rest, ...(briefingDeferral ? { briefingDeferral } : {}),
           ...(hold.length ? { hold: [...Commands.withoutHeld(args.hold || [], replacing), ...hold] } : {}) };
-        repair = rememberOrdersRepair(null, null, origin, (updates, revision) =>
-          completionHandlers[tool]({ ...retry, ...updates }, revision), [tool, retry]);
+        repair = rememberOrdersRepair(null, null, origin, ({ hold: extraHold, ...updates }, revision) => {
+          if (!extraHold?.length) return completionHandlers[tool]({ ...retry, ...updates }, revision);
+          const held = new Set(Commands.holdIds(retry));
+          const added = extraHold.filter(entry => typeof entry !== "string" || !held.has(entry));
+          const replaced = new Set(Commands.holdIds({ hold: added }));
+          return completionHandlers[tool]({ ...retry, ...updates,
+            hold: [...Commands.withoutHeld(retry.hold || [], replaced), ...added] }, revision);
+        }, [tool, retry]);
       }
       throw Object.assign(correctable("INVALID_COMMAND", "Seal needs the listed hypothesis, captain briefing or reserve inputs."),
         { issues: [
           ...(missingHypotheses ? [{ code: "FIRST_SEAL_HYPOTHESES", path: "hypotheses",
             recovery: "Include hypotheses:[{claim,test?}] with one to three current claims." }] : []),
-          ...(invalidDeferral ? [issue("BRIEFING_DEFERRAL_UNAVAILABLE", "briefingDeferral", requiresBrief, { omit: "briefingDeferral" })] : []),
-          ...(missingBrief ? [{ code: "FIRST_SEAL_BRIEFING", path: strike ? "orders.changes" : "briefAll", ...summarizeHulls(unbriefed),
-            recovery: strike ? "After unstaging, use orders with stage:true and action:brief for these hulls before previewing again." :
-              "Include briefAll with intent, awareness, rules of engagement and withdrawal guidance." }] : []),
+          ...(invalidDeferral ? [{ ...issue("BRIEFING_DEFERRAL_UNAVAILABLE", "briefingDeferral", requiresBrief, { omit: "briefingDeferral" }),
+            recovery: briefingDeferralRule }] : []),
+          ...(missingBrief ? [{ code: "FIRST_SEAL_BRIEFING", path: "briefAll", ...summarizeHulls(unbriefed),
+            recovery: "Include briefAll with intent, awareness, rules of engagement and withdrawal guidance." }] : []),
           ...(untasked.length ? [issue("FIRST_SEAL_IDLE_TASK", tool === "orders" ? "command.hold" : "hold", untasked, {
             untilTurn, ...(pending.size ? { purpose, ...(pending.size < untasked.length ? { purposeFor: summarizeHulls([...pending]) } : {}) } : {}),
           })] : []),
-        ], recovery: strikeEdits ? strikeOrderRepair :
-          "Include the listed missing fields alongside repairId in one orders call. Nothing was installed.",
+        ], recovery: "Include the listed missing fields alongside repairId in one orders call. Nothing was installed.",
         correctiveCall: repair });
     };
-    const strikeHandoff = (draft, sensorWarnings = []) => {
+    const strikeHandoff = (draft, sensorWarnings = draft.strikeSensorWarnings || []) => {
       const binding = { draftId: draft.id, snapshotId: draft.snapshotId };
       const first = firstOrdersDecision();
       const { requiresBrief, unbriefed, untasked } = Play.firstPlanningGaps(planningFleet(),
         draft.input.command, draft.strikeShipIds);
-      const needsEdits = first && (unbriefed.length > 0 || untasked.length > 0);
       const unstage = unstageStrikeCall(draft);
       const material = boundaryReview?.snapshotId === draft.snapshotId && boundaryReview.notice;
       const sealNotes = (first ? "Supply hypotheses:[{claim,test?}] with 1–3 current claims of your own. " :
         material ? `Send revised hypotheses or hypotheses:[] to retire them${current.hypotheses?.length ? ", or affirm with hypothesesStill:true" : ""}. ` : "") +
-        (requiresBrief.length ? `Omit briefingDeferral; required captain briefings ${first ? "are already in place" : "still apply"}.` :
+        (requiresBrief.length ? `Omit briefingDeferral.${first && unbriefed.length ? " Use briefAll for missing captain briefs." : ""}` :
           "No captain requires a brief; briefingDeferral is optional. Supply your own reason if deferring.");
-      const seal = needsEdits ? null : { tool: "seal_draft",
+      const seal = { tool: "seal_draft",
         arguments: { ...binding, hash: draft.hash, ...(!draft.valid ? { validate: true } : {}) } };
       return {
-        strikeLock: {
-          locked: true, unstage,
+        strikeReview: {
+          unstage,
           ...(draft.strikeCheckpoint ? { decisionCheckpoint: draft.strikeCheckpoint } : {}),
-          edit: "No briefAll, hold or order edits. To edit, unstage, stage the changes, then preview and stage again." +
-            (draft.strikeCheckpoint?.support?.status === "selected" || draft.strikeCheckpoint?.supportRetask ?
+          edit: "Unrelated hull edits preserve the strike. Edits to strike or retasked support hulls remove it; preview again if intended." +
+            (draft.strikeSupportShipId ?
               " Unstage removes the strike; the track retask stays in the draft." : ""),
           ...(sensorWarnings.length ? { sensorRefresh: {
             code: sensorWarnings[0].code, message: sensorWarnings[0].message, recovery: sensorWarnings[0].recovery,
@@ -1124,9 +1187,9 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
           } } : {}),
           ...(first && unbriefed.length ? { requiredCaptainBriefs: strikeHulls(unbriefed) } : {}),
           ...(first && untasked.length ? { hullsNeedingPurpose: strikeHulls(untasked) } : {}),
-          ...(seal ? { seal, sealNotes } : {}),
+          seal, sealNotes,
         },
-        next: needsEdits ? unstage : draft.valid ? seal : { tool: "validate_draft", arguments: binding },
+        next: draft.valid ? seal : { tool: "validate_draft", arguments: binding },
       };
     };
     const materialPreflight = (args, command) => {
@@ -1143,8 +1206,7 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
       if (command.hypotheses?.some(row => !row.claim.trim()) || args.briefAll !== undefined && !args.briefAll.trim())
         throw Object.assign(correctable("INVALID_COMMAND", "Hypothesis claims and submitted briefings must not be blank."),
           { recovery: "Retry the same commit with your own claim and/or briefAll text." });
-      const strike = command.patternStrike && state.draft?.input.command?.patternStrike === command.patternStrike ? state.draft : null;
-      const briefed = briefFleet(command, args.briefAll?.trim(), strike);
+      const briefed = briefFleet(command, args.briefAll?.trim());
       openingPreflight(tool, { ...args, turn: body.turn }, briefed, revision);
       materialPreflight(args, briefed);
       return { turn: body.turn, command: briefed };
@@ -1284,7 +1346,11 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
           finally { if (!sameOrdersRevision(retained)) ordersRepairs.delete(retained.id); }
         }
         const args = { ...retained.decisionNotes, ...updates };
-        body = prepareCommit("orders", args, retained.body, retained);
+        body = retained.body;
+        if (updates.hold?.length) {
+          body = preflight(() => Commands.compose({ phase: "orders", ...body }, { hold: updates.hold }, inlineContext()));
+        }
+        body = prepareCommit("orders", args, body, retained);
         decisionNotes = decisionNotesFrom(args);
       }
       const allowed = action === "deploy" ? ["plan"] : action === "concede" ? ["phase", "turn"] : ["turn", "command"];
@@ -1422,10 +1488,10 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
             error.acceptance = "not-accepted";
           }
           const unaddressed = error.issues?.filter(issue => issue.code === "SHIP_UNADDRESSED").map(issue => issue.shipId);
-          if (inlineOrders && unaddressed?.length) {
+          if (action === "orders" && unaddressed?.length) {
             error.fields = { ...error.fields, unaddressedHullIds: unaddressed };
             const onlyCoverage = unaddressed.length === error.issues.length;
-            error.recovery = onlyCoverage ?
+            error.recovery = !inlineOrders ? draftCoverageRecovery : onlyCoverage ?
               "Resubmit the same orders with continueRest:true to keep all unaddressed hulls' standing orders." :
               "Correct the other listed issues and add continueRest:true to that same orders call to keep every unaddressed hull's standing orders.";
           }
@@ -1528,20 +1594,22 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
       state.phase = closing ? "debriefing" : "playing"; await save();
       const view = async () => Play.commander(committed ? current : await api());
       const strikePlanning = !closing && current?.phase === "planning" && Array.isArray(current.strikePlans);
-      const strikeDeployment = !closing && current?.phase === "deployment" &&
-        require("./ordinary-rules.js").forVersion(current.rules?.version)?.strikePlans === true;
+      const strikeDeployment = !closing && current?.phase === "deployment";
       const patternPlanning = !closing && current?.phase === "planning" && (current.patternSorties === true || strikePlanning);
       const patternLibrary = !closing && current?.patternSorties === true && player.patternReadCapability ? ToolContract.libraryPatterns({
         validateInCall: false,
         library: { list: args => libraryRequest("", args), get: (id, revision) => libraryRequest("/get", { id, revision }) },
       }) : {};
+      const activeInspectSchemas = Object.fromEntries(Object.entries(inspectSchemas).map(([phase, definition]) =>
+        [phase, Typed.wire(ToolContract.inspection(definition, false, phase === "planning" && patternPlanning,
+          phase === "planning" && strikePlanning))]));
       const snapshotId = () => Play.snapshot(Play.commander(current));
       const forecastBranches = new Map();
       const ledger = draft => Play.commitmentLedger(Play.commander(current), draft,
         { pendingMutation: !!state.pending, savedPreview: state.savedPreview });
-      const draftReport = (draft, coverageCommand = Play.strikeCoverageCommand(draft)) => ({
+      const draftReport = (draft, coverageCommand = draft.input.command) => ({
         draftId: draft.id, revision: draft.revision ?? 1, snapshotId: draft.snapshotId, hash: draft.hash,
-        ...(draft.strikeCheckpoint && !state.pending && !committed && !current.submitted && !current.resolving && draft.snapshotId === snapshotId() ?
+        ...(draft.input.command?.patternStrike && !state.pending && !committed && !current.submitted && !current.resolving && draft.snapshotId === snapshotId() ?
           strikeHandoff(draft) : { next: { tool: "read_draft", draftId: draft.id, facet: "input" } }),
         ...(draft.input.phase === "orders" ? { commitment: ledger(draft) } : {}),
         valid: draft.valid && draft.snapshotId === snapshotId(), stale: draft.snapshotId !== snapshotId(),
@@ -1551,14 +1619,36 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
         ...(draft.input.command ? { rollout: { duration: draft.input.command.duration,
           ...(current.decisionCadence === "fixed-planning" ? { continueWindows: draft.input.command.continueWindows ?? 1 } : {}) },
           edits: (draft.input.command.groups || []).map(g => ({ shipIds: g.shipIds, fields: Object.keys(g).filter(k => k !== "shipIds") })),
+          ...(draft.input.command.squadrons?.length ? { squadrons: draft.input.command.squadrons.map(row =>
+            ({ id: row.createId ?? row.id, op: row.op, ...(row.name ? { name: row.name } : {}),
+              ...(row.phase || row.activePhase ? { phase: row.phase ?? row.activePhase } : {}) })) } : {}),
           warnings: Play.shieldFireWarnings(Play.commander(current), draft.input.command),
           continue: coverageCommand.continue || [], hold: draft.input.command.hold || [],
           coverage: Commands.orderCoverage(current.own, coverageCommand, current.time,
-            draft.input.command.patternStrike ? draft.strikeShipIds : undefined),
+            patternActors(draft), current),
           reconfigureCount: draft.input.command.reconfigure?.length || 0 } :
           { deployment: { ...Play.assemblyBudget(Play.commander(current), draft.input.plan),
             ships: draft.input.plan?.ships?.map(s => ({ id: s.id, modules: s.modules,
               ...(s.deployFormed ? { deployFormed: s.deployFormed } : {}) })) || [] } }) });
+      const stageBallisticPlot = async (result, groups, origin) => {
+        if (!sameOrdersRevision(origin)) throw changedBoundary();
+        const live = state.draft?.snapshotId === origin.snapshotId ? state.draft : null, standing = live?.input.command ?? {};
+        const addressed = new Set(groups.flatMap(g => g.shipIds));
+        if (standing.reconfigure?.some(op => [op.shipId, op.targetId, op.childId].some(id => addressed.has(id))))
+          throw Object.assign(correctable("INVALID_COMMAND", "The plot uses boundary hardware, but the draft reconfigures a plotted hull."),
+              { recovery: "Review the staged topology and plot after the hull reconfiguration is installed." });
+        const steps = groups.flatMap(({ shipIds, ...patch }) => shipIds.map(shipId => ({ shipId, patch })));
+        const eligible = new Set(result.command?.continue ?? current.own.map(s => s.id));
+        const unaddressed = Commands.orderCoverage(current.own, standing, current.time, live ? patternActors(live) : []).unaddressed;
+        const retain = unaddressed.map(s => s.shipId).filter(id => !addressed.has(id) && eligible.has(id));
+        if (retain.length) steps.push({ continue: retain });
+        if (!steps.length) return { staged: false };
+        const { draftId, revision, hash: draftHash, unstagedPattern } = await tools.draft_edit.call({ snapshotId: origin.snapshotId,
+          ...(live && { draftId: live.id }) }, null, { steps, programs: [], draftHash: live?.hash ?? null });
+        return { staged: true, draftId, revision, hash: draftHash, validationRequired: true, sealed: false,
+          ...(unstagedPattern && { unstagedPattern }),
+          next: checkedCall(tools, "validate_draft", { draftId, snapshotId: origin.snapshotId }) };
+      };
       // A flight edit never sets captain orders; state each hull's actual captain tier beside it.
       const flightOnlyReport = (command, shipIds) => {
         const Orders = require("./captain-orders.js");
@@ -1608,8 +1698,10 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
           const call = (tool, extra = {}) => `${tool}(${JSON.stringify({ ...ids, ...extra })})`;
           const editTool = draft.input.phase === "deployment" ? "assemble" : "orders with stage:true";
           const start = draft.rejected ? `Read the issues with read_draft({"facet":"validation"}) and correct them with ${editTool}; then call` : "Call";
+          const missingCoverage = draft.latestValidation?.blockers?.some(i => i.code === "SHIP_UNADDRESSED");
           const recovery = draft.input.phase === "deployment" ?
             `${start} ${call("validate_draft")}, then deployment_strategy stage:fleet_fit, then ${call("seal_draft")}.` :
+            missingCoverage ? draftCoverageRecovery :
             `${start} ${call("seal_draft", { validate: true })} to validate and seal only if valid, or ${call("validate_draft")} first to review.`;
           throw Object.assign(refuse(message, recovery, "DRAFT_NOT_VALIDATED"),
             edit ? { lastEdit: { revision, ...edit } } : {});
@@ -1630,7 +1722,9 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
               continue;
             }
             if (!ship?.officerRouting?.available) continue;
-            const result = await api("compile", { turn: current.turn, shipId, program });
+            const { flight, systems, moduleMissions, resetModuleMissions } = group;
+            const result = await api("compile", { turn: current.turn, boundaryRevision: current.boundaryRevision,
+              shipId, program, context: { flight, systems, moduleMissions, resetModuleMissions } });
             if (!sameDraft(draft) || draft.snapshotId !== snapshotId())
               throw Object.assign(correctable("INVALID_COMMAND", "The draft changed during compilation; no result was installed."),
                 { recovery: "Validate the current draftId and snapshotId again." });
@@ -1641,7 +1735,6 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
                 { phase: current.phase, own: current.own, bodies: current.bodies, rules: current.rules, adoptCompilation: true }));
               draft.revision = (draft.revision ?? 1) + 1;
               draft.hash = hash(draft.input);
-              delete draft.strikeCheckpoint;
             }
           }
         }
@@ -1665,7 +1758,7 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
           if (compilation.some(c => c.status !== "compiled")) {
             const full = { valid: false, commitOccurred: false, draftId: draft.id, revision: draft.revision,
               snapshotId: draft.snapshotId, hash: draft.hash, captainCompilation: compilation,
-              warnings: Play.reflexWarnings(Play.commander(current), draft.input.command),
+              warnings: Play.reflexWarnings(Play.commander(current), draft.input.command, undefined, { draftId: draft.id }),
               issues: compilation.filter(c => c.status !== "compiled").map(c => ({
                 code: c.status === "compiling" ? "CAPTAIN_COMPILING" : c.error?.code || "CAPTAIN_COMPILE_FAILED",
                 shipId: c.shipId, path: "captain", message: c.status === "compiling" ?
@@ -1678,6 +1771,7 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
               blockers: full.issues.map(i => ({ code: i.code, shipId: i.shipId, path: i.path, recovery: i.recovery })) };
             await save();
             return { ...(detail ? full : Play.validationSummary(full)),
+              ...(draft.input.command?.patternStrike ? { strikeReview: strikeHandoff(draft).strikeReview } : {}),
               ...(draft.input.phase === "orders" ? { commitment: ledger(draft) } : {}) };
           }
           const input = draft.input;
@@ -1693,7 +1787,7 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
           if (draft.input.phase === "deployment" && draft.defaults?.length)
             result.defaults = [...draft.defaults, ...(result.defaults || [])];
           if (compilation.length) result.captainCompilation = compilation;
-          if (result.issues) result.issues = result.issues.map(i => Commands.forecastDiagnostics(i, current.time));
+          if (result.issues) result.issues = result.issues.map(reviewIssue);
           if (result.valid === true) {
             draft.valid = true; draft.hash = hash(draft.input);
             draft.validation = { hash: draft.hash, snapshotId: draft.snapshotId };
@@ -1711,8 +1805,7 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
           await save();
           if (!sameOrdersRevision(origin)) throw stale();
           const review = draft.input.phase === "orders" ? Play.decisionReview(Play.commander(current),
-            Play.strikeCoverageCommand(draft), result.issues, result,
-            draft.input.command.patternStrike ? draft.strikeShipIds : undefined) : null;
+            draft.input.command, result.issues, result, patternActors(draft), draft.id) : null;
           const sensorWarnings = (result.warnings || []).filter(w => w.scheduledSensor);
           if (review && sensorWarnings.length) {
             review.warnings = review.warnings.filter(w => !sensorWarnings.some(s => s.code === w.code &&
@@ -1720,24 +1813,24 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
               .concat(sensorWarnings);
           }
           if (review) draft.review = review;
+          if (draft.input.command?.patternStrike && result.valid === true) draft.strikeSensorWarnings = sensorWarnings;
           await save();
           if (!sameOrdersRevision(origin)) throw stale();
           const firstBlocker = review && draftRouteBlocker(result.issues?.[0], draft);
+          const next = draft.input.phase === "deployment" ?
+            result.valid === true ? { tool: "deployment_strategy", stage: "fleet_fit" } : { tool: "assemble" } :
+            result.valid === true ? { tool: "seal_draft" } :
+              onlyMissingCoverage(result.issues) ? { tool: "seal_draft", continueRest: true } : { tool: "orders", stage: true };
           const full = { ...result, ...(firstBlocker ? { firstBlocker } : {}), ...(review ? { review,
             warnings: [...(result.warnings || []).filter(w => !w.scheduledSensor), ...review.warnings] } : {}), commitOccurred: false,
             draftId: draft.id, revision: draft.revision ?? 1, snapshotId: draft.snapshotId, hash: draft.hash,
-            next: { tool: result.valid === true ? draft.input.phase === "deployment" ? "deployment_strategy" : "seal_draft" :
-              draft.input.phase === "deployment" ? "assemble" : "orders",
-              ...(result.valid === true && draft.input.phase === "deployment" ? { stage: "fleet_fit" } : {}),
-              ...(result.valid !== true && draft.input.phase === "orders" ? { stage: true } : {}),
-              draftId: draft.id, snapshotId: draft.snapshotId } };
-          // Only a genuinely low own bank (or a nearer experiment end) earns this notice; a healthy clock adds no pressure.
-          if (result.valid === true && invocationTiming?.isLow()) {
-            const left = invocationTiming.remaining(), atClock = invocationTiming.limit === "planning-clock";
-            full.mustSee = { code: "SEAL_DEADLINE", blocking: false, validated: true, limit: invocationTiming.limit, secondsRemaining: left,
-              message: `Validated, not sealed. ${atClock ? `Your planning clock has ${PlanningClock.format(left)} left. ${invocationTiming.zero}` :
-                `This experiment's gameplay ends in ${PlanningClock.format(left)}; an unsealed decision then does not apply.`} ` +
-                `${draft.input.phase === "deployment" ? "Complete fleet-fit review, then seal" : "Seal"} when this is your intended decision; validation alone applies nothing.`,
+            ...(result.issues?.some(i => i.code === "SHIP_UNADDRESSED") ? { recovery: draftCoverageRecovery } : {}),
+            next: { ...next, draftId: draft.id, snapshotId: draft.snapshotId } };
+          const left = result.valid === true ? invocationTiming?.bank() : null;
+          if (left != null && invocationTiming.isLow(left)) {
+            full.mustSee = { code: "SEAL_DEADLINE", blocking: false, validated: true, limit: "planning-clock", secondsRemaining: left,
+              message: `Validated, not sealed. Your planning clock has ${PlanningClock.format(left)} left. ${invocationTiming.zero} ` +
+                "Seal when this is your intended decision; validation alone applies nothing.",
               correctiveCall: full.next };
           }
           if (draft.input.phase === "orders") {
@@ -1745,21 +1838,22 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
             if (hazards) full.hazards = hazards;
           }
           const publication = detail ? full : Play.validationSummary(full);
-          const handoff = result.valid === true && (draft.strikeCheckpoint || sensorWarnings.length) ?
-            strikeHandoff(draft, sensorWarnings) : undefined;
-          return { ...(handoff ? { strikeLock: handoff.strikeLock } : {}), ...publication,
+          const handoff = draft.input.command?.patternStrike ? strikeHandoff(draft) : undefined;
+          return { ...(handoff ? { strikeReview: handoff.strikeReview } : {}), ...publication,
             ...(draft.input.phase === "orders" ? { commitment: ledger(draft) } : {}),
-            ...(handoff ? { next: handoff.next } : {}) };
+            ...(handoff && result.valid === true ? { next: handoff.next } : {}) };
         } catch (error) {
           if (origin ? !sameOrdersRevision(origin) : !sameDraft(draft) || draft.snapshotId !== snapshotId()) throw stale();
           if (error.code === "INVALID_COMMAND") {
-            if (error.issues) error.issues = error.issues.map(i => ({ ...Commands.forecastDiagnostics(i, current.time),
+            if (onlyMissingCoverage(error.issues)) error.recovery = draftCoverageRecovery;
+            if (error.issues) error.issues = error.issues.map(i => ({ ...reviewIssue(i),
               ...(i.correctiveCall ? { correctiveCall: { ...i.correctiveCall,
                 snapshotId: draft.snapshotId, draftId: draft.id } } : {}) }));
             if (draft.input.phase === "orders") {
               error.firstBlocker = draftRouteBlocker(error.issues?.[0], draft);
-              draft.review = Play.decisionReview(Play.commander(current), draft.input.command, error.issues);
+              draft.review = Play.decisionReview(Play.commander(current), draft.input.command, error.issues, undefined, patternActors(draft), draft.id);
               error.warnings = draft.review.warnings;
+              if (draft.input.command?.patternStrike) error.strikeReview = strikeHandoff(draft).strikeReview;
             }
             draft.rejected = true;
             draft.latestValidation = { hash: draft.hash, snapshotId: draft.snapshotId, revision: draft.revision ?? 1, valid: false,
@@ -1850,9 +1944,11 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
               const { decisionBrief, ...body } = Play.decisionSituation(currentView, {
                 ...context, coalesceWarnings: true, ...(command ? { command } : {}) });
               if (!decisionBrief) return body;
-              const { activeStrikeReview } = decisionBrief;
+              const { activeStrikeReview, watchReviews, squadrons } = decisionBrief;
               const result = { mustSee: decisionBrief.mustSee ?? null, exceptions: decisionBrief.alsoMustSee || [],
-                ...(activeStrikeReview ? { activeStrikeReview } : {}), ...body };
+                ...(squadrons ? { squadrons } : {}),
+                ...(activeStrikeReview ? { activeStrikeReview } : {}),
+                ...(watchReviews ? { watchReviews } : {}), ...body };
               if (deliveredTurnPrompt?.snapshotId === result.snapshotId) {
                 result.sameAsTurnPrompt = result.snapshotId;
                 for (const key of ["phase", "turn", "epoch"]) delete result[key];
@@ -1890,12 +1986,12 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
           } },
         inspect: { mutating: false, get description() {
           if (current?.phase === "deployment") return "Read public map/body geometry, assembly catalogue, budgets and editable fleet proposal. No deployed hulls yet. Omit id for indexes; follow next for pages. Map facet:deployment or catalogue provides assembly data.";
-          return "Own state and delivered evidence. Use id for the subject (e.g. own hull for modules or orders). Omit id for indexes; follow next for pages. Board threats lists public sites; add id for a site's evidence. Contact id means a delivered contact; shipId selects an own contact receiver or filters events. Evidence operations supports since/until (receipt epoch). Ship crisis joins capability, threats and objective slack. Contact addresses lists receiver-qualified target IDs. Orders effective-orders separates standing, staged and captain edits. Flight full separates accepted own strike receipts from standing terminal risk. Draft, proposed and sealed-pending flight are not installed in the observed boundary. Preview is not execution." +
-            (strikePlanning ? " Ship missile-designation checks one live missile's installed track cues and receiver-local range; give id and snapshotId. Active strike reviews and outcome notices link to exact pattern/slots; pattern/state lists retained own IDs. Historical terminal entry preserves the accepted start epoch, not current activity, arming or detonation." :
+          return "Own state and delivered evidence. Use id for the subject; shipId selects an own contact receiver or filters events. Follow next for pages. Ship cues: pins, ages and fallback; crisis: capability and slack. Board threats: site evidence. Contact addresses: receiver IDs. Evidence operations: since/until receipt. Orders effective-orders: standing vs staged vs captain. Flight strikes: active timeline; full: receipts and risks. Pending flight is not installed." +
+            (strikePlanning ? " Ship missile-designation needs id and snapshotId. Pattern state lists own IDs. Historical entry does not imply current activity." :
               patternPlanning ? " Pattern state lists active own instance IDs." : "");
         },
           resultBytes: 16384,
-          inputSchema: inspectSchemas[current?.phase === "deployment" ? "deployment" : "planning"],
+          get inputSchema() { return activeInspectSchemas[current?.phase === "deployment" ? "deployment" : "planning"]; },
           call: async args => {
             const currentView = await view();
             if (args.facet === missileDesignationFacet) {
@@ -2025,7 +2121,7 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
         draft_edit: { mutating: true, get description() { return current.phase === "deployment" ?
           "After deployment_strategy stage:strategy, stage assembly at situation.snapshotId. Omit plan to adopt the editable proposal; plan replaces the WHOLE fleet. Or use doctrineId (not with plan); inspect map catalogue lists designs. Spend rules.budget exactly for exact-v1. reset:true discards the draft. Validate and record fresh fleet_fit before seal_draft." :
           "Use shipIds instead of shipId to apply a shared patch to an explicit selection. Formation flight: shared id, objective point/bodyId/contactId, pattern line/column/wedge/custom, spacing, approachBearing and timeout; optional arrivalAfter, echelonSeconds, maintainStation. Preview group timing and individual costs before seal. " +
-          "Compose per-ship patches, continue:[explicit hull IDs], hold:[deliberate reserve IDs], rollout or ordered topology at situation.snapshotId. Every commandable hull, including separation children, needs a patch or acknowledgement before sealing. continue preserves exact standing clocks; idle continuations warn without blocking. hold preserves the same clocks and deliberately acknowledges reserve for this decision. Hulls with a staged patch need no acknowledgement: continue/hold naming them is refused (nothing changes) unless replaceStaged:true deliberately discards their staged patches; a patch replaces its acknowledgement. No wildcard. reset:true discards the prior draft. set_captain_orders drafts text orders, action templates and wake conditions; patch.captain edits the compiled program. get_rules officers explains routing. flight.emergencyPower:true gives 1.5× thrust with burnout risk; patch.flightPreset {kind:'terminal',contactId}, {kind:'evasive',duration?} or {kind:'capture-approach',bodyId} replaces flight only (captain orders are separate: set_captain_orders); capture-approach from layer 1/2 prepends explicit public gateway translate legs. draftId stays stable at this snapshot (reset:true or a new boundary starts another); each edit bumps revision/hash and invalidates validation. Edits apply in call order."; },
+          "Compose per-ship patches, continue:[explicit hull IDs], hold:[deliberate reserve IDs], rollout or ordered topology at situation.snapshotId. Every commandable hull, including separation children, needs a patch or acknowledgement before sealing. continue preserves exact standing clocks; idle continuations warn without blocking. hold preserves the same clocks and deliberately acknowledges reserve for this decision. Hulls with a staged patch need no acknowledgement unless replaceStaged:true discards their staged patches. No wildcard. reset:true discards the prior draft. set_captain_orders authors captain policy. flight.emergencyPower:true gives 1.5× thrust with burnout risk. Omit escape heading for a body-clear departure. Optional strike coastSeconds and station brakeFirst add staging. Only capture-approach and ftl-transit are flight presets. Preview the expanded flight. draftId stays stable at this snapshot; edits apply in call order and invalidate validation."; },
           resultBytes: 16384, summary: result => draftSummary(result), get inputSchema() { return Commands.wireSchema(Commands.editForPhase(current)); },
           validate: args => {
             preflight(() => {
@@ -2058,8 +2154,6 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
                   correctiveCall: { tool: live ? "read_draft" : "situation",
                     arguments: live ? { draftId: live.id, facet: "input" } : {} } });
             const old = !args.reset ? live : null;
-            if (old?.input.command?.patternStrike)
-              throw strikeDraftEdit(old, batch ? "input.changes" : "input", "This edit would change the reviewed strike draft.");
             const editedIds = batch ? batch.steps.flatMap(step => step.shipId ? [step.shipId] : []) :
               args.shipIds || (args.shipId ? [args.shipId] : []);
             if (editedIds.some(id => !current.own.some(s => s.id === id && s.alive) &&
@@ -2092,7 +2186,8 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
               { phase: "orders", turn: current.turn, command: { duration: current.commandLimits?.defaultDuration || 600, groups: [] } });
             const compositionContext = { side: current.side, costs: current.costs,
               budget: current.rules.budget, phase: current.phase, submitted: current.submitted,
-              bodies: current.bodies, rules: current.rules, own: current.own, gateways: current.gateways || [],
+              time: current.time, bodies: current.bodies, rules: current.rules, own: current.own, gateways: current.gateways || [],
+              wakeRules: current.wakeRules,
               systemDefaults: Game.defaultOrders(), filledDefaults: [] };
             let next;
             const programReport = batch?.programs.length ? { applied: [], ineligible: [], captainEffect: [] } : undefined;
@@ -2129,10 +2224,14 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
             // the stored draft holds the resolved ID, so validation and sealing see exactly what applies.
             const designations = next.command ? commanderDesignations(Play.commander(current), next.command) : null;
             if (designations?.resolutions.length) next = { ...next, command: designations.command };
+            const acknowledged = (batch?.steps || [args]).flatMap(step => [...step.continue || [], ...Commands.holdIds(step)]);
+            const patternEdit = patternMetadata(old ?? live, next, current.patternInstances, acknowledged);
+            next = patternEdit.input;
             const touched = [...new Set([...editedIds, ...(captainPrograms || []).map(([id]) => id),
-              ...programReport?.applied || [], ...(batch?.steps || [args]).flatMap(step => [...step.continue || [], ...Commands.holdIds(step)])])];
+              ...programReport?.applied || [], ...acknowledged])];
             const draft = { id: old?.id || crypto.randomUUID(), revision: (old?.revision ?? (old ? 1 : 0)) + 1,
               snapshotId: snapshotId(), input: next, valid: false, hash: hash(next),
+              ...patternEdit.metadata,
               ...(old?.latestValidation ? { latestValidation: old.latestValidation } : {}),
               lastEdit: { tool: captainPrograms ? "edit_program" : batch ? "orders" : "assemble",
                 fields: captainPrograms ? ["captain"] : [...new Set([...(programReport?.applied.length ? ["captain"] : []),
@@ -2150,12 +2249,24 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
               state.deploymentStrategy.fleetFit = null;
             }
             state.draft = draft; state.lastRejection = null; await save();
+            if (next.command && Number.isSafeInteger(current.boundaryRevision)) for (const ship of current.own) {
+              const review = ship.captain?.watchReview;
+              if (!["reviewing", "proposal"].includes(review?.status)) continue;
+              const prior = old?.input?.command?.groups.find(g => g.shipIds.includes(ship.id));
+              const edited = next.command.groups.find(g => g.shipIds.includes(ship.id));
+              if (["captain", "briefing"].every(field => JSON.stringify(prior?.[field]) === JSON.stringify(edited?.[field]))) continue;
+              const body = { shipId: ship.id, boundaryRevision: current.boundaryRevision };
+              if (review.status === "proposal" && JSON.stringify(edited?.captain) === JSON.stringify(review.program))
+                void api("watch-review", { ...body, decision: "applied" }).catch(() => {});
+              else void api("watch-review-cancel", body).catch(() => {});
+            }
             if (captainPrograms) await compileDraft(draft);
             const flightEdit = !captainPrograms && (batch?.steps || [args]).some(step => step.patch &&
               ["flightPreset", "flight"].some(k => step.patch[k] !== undefined));
             const ids = { draftId: draft.id, snapshotId: draft.snapshotId };
             const pendingShipIds = designations?.pendingShipIds || [];
             return { ...draftReport(draft), ...(flightEdit ? { flightOnly: flightOnlyReport(next.command, editedIds) } : {}),
+              ...(patternEdit.unstagedPattern ? { unstagedPattern: patternEdit.unstagedPattern } : {}),
               ...(programReport ? { ...programReport, captainEffect: programReport.captainEffect.slice(0, 16),
                 ...(programReport.applied.length > 16 ? { omittedEffects: programReport.applied.length - 16 } : {}),
                 ...(programReport.ineligible.length ? { warning: "Some presets could not apply; inspect ineligible for each hull and its compatible presets." } : {}),
@@ -2176,8 +2287,8 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
           } },
         validate_draft: { mutating: false, get description() { return current?.phase === "deployment" ?
           "Read-only fleet draft validation. Correct blockers, record deployment_strategy stage:fleet_fit, then explicitly seal_draft. Installs nothing; detail:true expands diagnostics." :
-          "Read-only whole-decision review of exact draft: blockers, coverage/unsealed state and conditional risks. detail:true expands the decision summary. Exact per-hull reviews and timelines: read_draft({draftId,facet:\"validation\"}). Zero blockers does not certify safety. Installs nothing: explicitly seal_draft after review. Forecast exhaustion is not an ETA."; },
-          resultBytes: 16384, summary: (result, budget = 16384) => draftSummary(result, result.strikeLock ? budget - 1024 : undefined),
+          "Read-only whole-decision review of exact draft: blockers, coverage/unsealed state and conditional risks. detail:true expands the decision summary. Exact per-hull reviews and timelines: read_draft({draftId,facet:\"validation\"}). Zero blockers does not certify safety. Installs nothing: to retain untouched hulls, pass continueRest:true to seal_draft. Forecast exhaustion is not an ETA."; },
+          resultBytes: 16384, summary: (result, budget = 16384) => draftSummary(result, result.strikeReview ? budget - 1024 : undefined),
           inputSchema: schema({ draftId: { type: "string" }, snapshotId: { type: "string" }, detail: { type: "boolean" } }, ["draftId", "snapshotId"]),
           call: async args => { Commands.validate(args, tools.validate_draft.inputSchema);
             const draft = await requireDraft(args);
@@ -2231,44 +2342,55 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
             return entry.receipt;
           } },
         seal_draft: { mutating: true, completion: true,
-          summary: Play.situationSummary,
+          summary: (result, budget) => result.draftId ? draftSummary(result, budget) : Play.situationSummary(result),
           get description() {
             if (current.phase === "deployment")
               return "Commit the exact validated fleet draftId/snapshotId after strategy/fleet_fit. validate:true validates first; optional hash pins the revision. Rejection installs nothing; acceptance ends deployment.";
-            const draft = state.draft;
-            if (strikePlanning && draft?.input.command?.patternStrike && draft.snapshotId === Play.snapshot(planningFleet())) {
-              const { next, strikeLock } = strikeHandoff(draft);
-              const describe = call => `${call.tool}(${JSON.stringify(call.arguments)})`;
-              if (!strikeLock.seal) {
-                const missing = [strikeLock.requiredCaptainBriefs && "required captain briefs",
-                  strikeLock.hullsNeedingPurpose && "orders or reserve purposes"].filter(Boolean).join(" and ");
-                return `Reviewed strike locked. Before first seal, stage missing ${missing}: ${describe(next)}. Stage the edits, then preview and stage again. No briefAll, hold or deferral bypass. First seal still needs 1–3 current hypotheses.`;
-              }
-              return `Reviewed strike locked. ${draft.valid ? "Validated. " : `Review without sealing: ${describe(next)}. `}When ready, explicitly ${draft.valid ? "seal" : "validate and seal only if valid"} with ${describe(strikeLock.seal)} plus these decision inputs: ${strikeLock.sealNotes} No briefAll or hold. To edit: ${describe(strikeLock.unstage)}, then stage edits and review again.`;
-            }
-            return "Seal the exact draft; validate:true checks first. First AI seal even after clock expiry: {draftId,snapshotId,validate:true,briefAll,hypotheses:[{claim,test?}],hold?}. Brief conversation-backed captains; defer only if no brief is required. After material change revise hypotheses or affirm hypothesesStill:true.";
+            return "Seal draft; validate:true checks first. hold adds reserves; continueRest:true retains unaddressed hulls. First seal: briefAll or individual briefs and hypotheses. After material change revise or affirm hypothesesStill:true." +
+              (patternPlanning ? " Briefs and unrelated holds preserve patterns. Participant holds can unstage without sealing." : "");
           },
           get inputSchema() { return Commands.wireSchema(schema({ draftId: { type: "string" }, snapshotId: { type: "string" }, hash: { type: "string" },
             validate: { type: "boolean" }, ...(current.phase === "planning" ? { ...commitFields,
-              hold: Commands.forObservation(current).command.properties.hold } : {}) },
+              hold: reserve, continueRest: { const: true } } : {}) },
             ["draftId", "snapshotId"])); },
           call: async (args, revision) => {
             preflight(() => Commands.validate(args, tools.seal_draft.inputSchema));
             if (current.phase === "deployment") requireDeploymentStrategy();
-            const amendHold = !!args.hold?.length, validate = args.validate === true || amendHold;
+            const amendHold = !!args.hold?.length,
+              validate = args.validate === true || amendHold || args.continueRest === true || args.briefAll !== undefined;
             let draft = await requireDraft(args, !validate);
             if (revision && !sameOrdersRevision(revision)) throw changedBoundary();
-            let commit;
+            let commit, input = draft.input;
+            let hold = [];
             if (amendHold) {
-              if (draft.input.command?.patternStrike)
-                throw strikeDraftEdit(draft, "hold", "Hold amendments would change the reviewed strike draft.");
-              if (!firstOrdersDecision()) throw Object.assign(correctable("INVALID_COMMAND", "A seal-time hold amendment is only for first-seal repair."),
-                { recovery: "Stage the hold action with orders stage:true at this snapshot, then explicitly seal the amended draft." });
-              const input = preflight(() => Commands.compose(draft.input, { hold: args.hold }));
-              commit = prepareCommit("seal_draft", { ...args, hash: draft.hash }, input, revision);
+              const { unaddressed } = Commands.orderCoverage(current.own, { reconfigure: input.command.reconfigure }, current.time);
+              hold = validateHoldHulls(args, unaddressed.map(s => s.shipId));
+              input = preflight(() => Commands.compose(input, { hold: args.hold }));
+            }
+            const patternEdit = patternMetadata(draft, input, current.patternInstances, hold);
+            input = patternEdit.input;
+            const beforeContinue = input;
+            if (args.continueRest) input = continueRemaining(input, patternEdit.unstagedPattern ? undefined : patternActors(draft));
+            const addedContinue = input !== beforeContinue;
+            const briefed = input.command && briefFleet(input.command, args.briefAll?.trim());
+            const addedBrief = briefed !== input.command;
+            if (addedBrief) input = { ...input, command: briefed };
+            const amended = input !== draft.input;
+            if (amended) {
+              if (!patternEdit.unstagedPattern) commit = prepareCommit("seal_draft", { ...args, hash: draft.hash }, input, revision);
+              const shipIds = [...hold,
+                ...(addedContinue ? (input.command.continue || []).filter(id => !beforeContinue.command.continue?.includes(id)) : []),
+                ...(addedBrief ? briefed.groups.filter(group => group.briefing === args.briefAll.trim()).flatMap(group => group.shipIds) : [])];
               draft = { id: draft.id, revision: (draft.revision ?? 1) + 1, snapshotId: draft.snapshotId, input, hash: hash(input), valid: false,
-                lastEdit: { tool: "seal_draft", fields: ["hold"], shipIds: Commands.holdIds(args).slice(0, 8) } };
+                ...patternEdit.metadata,
+                lastEdit: { tool: "seal_draft", fields: [...(amendHold ? ["hold"] : []), ...(addedContinue ? ["continue"] : []),
+                  ...(addedBrief ? ["briefing"] : [])],
+                  shipIds: shipIds.slice(0, 8), omittedShips: Math.max(0, shipIds.length - 8) } };
               state.draft = draft; state.lastRejection = null;
+              if (patternEdit.unstagedPattern) {
+                await save();
+                return { ...draftReport(draft), unstagedPattern: patternEdit.unstagedPattern, accepted: false, commitOccurred: false, sealed: false };
+              }
             }
             if (draft.input.phase === "orders" && !commit)
               commit = prepareCommit("seal_draft", { ...args, hash: draft.hash }, draft.input, revision);
@@ -2286,10 +2408,11 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
                 }
                 if (checked.valid !== true) return { ...checked, accepted: false, commitOccurred: false, sealed: false,
                   recovery: current.phase === "deployment" ? "Nothing was deployed. Correct the fleet with assemble at this snapshot, then seal_draft validate:true again." :
-                    "Nothing was sealed or installed. Correct the reported hulls with orders stage:true at this draftId, then seal_draft validate:true again." };
+                    checked.byCode?.some(i => i.code === "SHIP_UNADDRESSED") ? `Nothing was sealed or installed. ${draftCoverageRecovery}` :
+                      "Nothing was sealed or installed. Correct the reported hulls with orders stage:true at this draftId, then seal_draft validate:true again." };
               }
               const verified = ordersRevision(draft.snapshotId);
-              draft = await requireDraft(amendHold ? { ...args, hash: draft.hash } : args, true);
+              draft = await requireDraft(amended ? { ...args, hash: draft.hash } : args, true);
               if (!sameOrdersRevision(verified)) throw changedBoundary();
             }
             if (draft.input.phase === "deployment") return mutate("deploy", { plan: draft.input.plan });
@@ -2297,30 +2420,56 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
             if (validate) commit = prepareCommit("seal_draft", { ...args, hash: draft.hash }, draft.input);
             return mutate("orders", commit, decisionNotesFrom(args), { expectedRevision: ordersRevision(draft.snapshotId) });
           } },
-        ballistic_aim: { mutating: false, description: Commands.ballisticAim.description,
+        ballistic_aim: { mutating: false, mutatingWhen: args => args?.stage === true,
+          description: "Layer 0 boost/coast to a ranged contact, body offset or point. Choose arriveAt or coastSeconds. Terminal steering needs own range. stage:true drafts a solved flight without sealing.",
+          summary: require("./agent-surface-format.cjs").ballisticPlotSummary,
           get inputSchema() { return Commands.wireSchema(schema({ snapshotId: { type: "string" },
-            ...Commands.ballisticAim.properties }, ["snapshotId", "shipId"])); },
+            ...ballisticFields, stage: { type: "boolean" },
+            lockCaptainFlight: { type: "boolean", description: "Lock through staged pass (default true)." } }, ["snapshotId", "shipId"])); },
           call: async args => {
             Commands.validate(args, tools.ballistic_aim.inputSchema);
             await api(); rejectTerminal();
-            if (current.phase !== "planning" || current.submitted || args.snapshotId !== snapshotId())
+            if (current.phase !== "planning" || current.submitted || current.resolving || args.snapshotId !== snapshotId())
               throw Object.assign(correctable("INVALID_COMMAND", "ballistic_aim needs the current unsealed planning snapshot."),
                 { recovery: "Read situation; use its snapshotId and an own layer-0 shipId." });
-            const { snapshotId: requestedSnapshot, ...request } = args;
+            const { snapshotId: requestedSnapshot, stage, lockCaptainFlight = true, ...request } = args, origin = ordersRevision(requestedSnapshot);
             const result = await api("ballistic", { turn: current.turn, request });
             if (snapshotId() !== requestedSnapshot)
               throw correctable("STALE_PREVIEW", "The planning boundary changed; plot again from situation's current snapshotId.");
-            return { snapshotId: requestedSnapshot, ...result, ordersIssued: false };
+            if (stage && result.solved && lockCaptainFlight) result.flight.captainFlightLock = "until-pass";
+            const staging = stage ? result.solved ?
+              await stageBallisticPlot(result, [{ shipIds: [request.shipId], flight: result.flight }], origin) : { staged: false } : {};
+            return { snapshotId: requestedSnapshot, ...result, ...staging, ordersIssued: false };
+          } },
+        coordinate_salvo: { mutating: false, mutatingWhen: args => args?.stage === true, resultBytes: 16384,
+          description: "Coordinate arrival offsets and support. Omit arriveAt and coastSeconds to search within window. Breach: layer 1 to 0. Support keeps flight unless plotted. stage:true drafts a solved salvo without sealing.",
+          summary: require("./agent-surface-format.cjs").ballisticPlotSummary,
+          get inputSchema() { return Commands.wireSchema(schema({ snapshotId: { type: "string" },
+            ...salvoFields, stage: { type: "boolean" },
+            lockCaptainFlight: { type: "boolean", description: "Lock through staged passes (default true)." } }, ["snapshotId", ...Commands.coordinateSalvo.required])); },
+          call: async args => {
+            Commands.validate(args, tools.coordinate_salvo.inputSchema);
+            await api(); rejectTerminal();
+            if (current.phase !== "planning" || current.submitted || current.resolving || args.snapshotId !== snapshotId())
+              throw Object.assign(correctable("INVALID_COMMAND", "coordinate_salvo needs the current unsealed planning snapshot."),
+                { recovery: "Read situation and retry with its snapshotId, a delivered or public target, and own layer-0 or layer-1 breach hulls." });
+            const { snapshotId: requestedSnapshot, stage, lockCaptainFlight = true, ...request } = args, origin = ordersRevision(requestedSnapshot);
+            const result = await api("salvo", { turn: current.turn, request });
+            if (snapshotId() !== requestedSnapshot)
+              throw correctable("STALE_PREVIEW", "The planning boundary changed; coordinate again from the current situation.");
+            if (stage && result.solved && lockCaptainFlight) for (const group of result.command.groups)
+              if (group.flight) group.flight.captainFlightLock = "until-pass";
+            const staging = stage ? result.solved ? await stageBallisticPlot(result, result.command.groups, origin) : { staged: false } : {};
+            return { snapshotId: requestedSnapshot, ...result, ...staging, ordersIssued: false };
           } },
         continue_orders: { mutating: true, completion: true,
           summary: Play.situationSummary, resultBytes: 16384,
-          description: 'Continue flight and systems for all surviving hulls. First AI seal even after clock expiry: {snapshotId,briefAll,hypotheses:[{claim,test?}],hold?}; brief conversation-backed captains; defer only if no brief is required. After material change revise hypotheses or affirm hypothesesStill:true. Use seal_draft for staged edits.',
+          description: "Retain standing orders fleetwide. First seal requires hypotheses and captain briefs even after clock expiry. After changes revise or affirm hypothesesStill:true. Use seal_draft for edits.",
           get inputSchema() {
             const rollout = modelRollout(current);
             return Commands.wireSchema(schema({ snapshotId: { type: "string" }, duration: rollout.duration,
               ...(rollout.continueWindows ? { continueWindows: rollout.continueWindows } : {}),
-              ...commitFields,
-              hold: { ...rollout.hold, description: "Optional explicit reserve: hull IDs or {shipIds,purpose,reviewAfterSeconds?|untilTurn?}; each must be a commandable own hull." } },
+              ...commitFields, hold: reserve },
             ["snapshotId"])); },
           call: async (args, revision) => {
             preflight(() => Commands.validate(args, tools.continue_orders.inputSchema));
@@ -2340,14 +2489,10 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
                 { issues: [{ code: "DRAFT_HAS_EDITS", path: "draftId", current: { draftId: live.id, revision: live.revision ?? 1 },
                   edits: (staged.groups || []).map(g => g.shipIds), reconfigureCount: staged.reconfigure?.length || 0,
                   message: "Explicit staged edits are never silently replaced.",
-                  recovery: "Stage continue actions for the remaining hulls with orders stage:true, then validate_draft and seal_draft. A staged fleet reset action discards the draft." }],
-                  recovery: "Seal the existing draft with explicit continue IDs, or reset it before continue_orders." });
+                  recovery: draftCoverageRecovery }],
+                  recovery: `${draftCoverageRecovery} To discard the draft instead, use a staged fleet reset before continue_orders.` });
             const coverage = Commands.orderCoverage(current.own || [], {}, current.time);
-            const ids = coverage.unaddressed.map(s => s.shipId), hold = Commands.holdIds(args);
-            const unknown = hold.filter(id => !ids.includes(id));
-            if (unknown.length) throw Object.assign(correctable("INVALID_COMMAND", "hold names a hull that is not commandable at this boundary."),
-              { issues: [{ code: "INVALID_OWN_SHIP", path: "hold", shipIds: unknown, alternatives: ids,
-                message: "Only commandable own hulls can be held.", recovery: "Use listed commandable own hull IDs, or omit hold." }] });
+            const ids = coverage.unaddressed.map(s => s.shipId), hold = validateHoldHulls(args, ids);
             if (!ids.length) throw Object.assign(correctable("INVALID_COMMAND", "No commandable own hull remains to continue."),
               { recovery: "Read situation; concede or return control if the match has ended for this fleet." });
             const input = { phase: "orders", turn: current.turn, command: { duration: args.duration ??
@@ -2371,7 +2516,7 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
                 warnings: Play.reflexWarnings(Play.commander(current)).map(({ code, shipIds }) => ({ code, shipIds })) } } : {}),
               ...(checked.warnings?.length ? { advisoryWarnings: checked.warnings.slice(0, 3).map(w => ({ code: w.code, shipIds: w.shipIds, message: w.message })) } : {}) } };
           } },
-        preview_draft: { mutating: false, description: "Forecast the draft or 1–4 named branches for the requested horizon. routeReview separates forecast blockers from warnings; this does not validate sealing. Uses delivered references; forecasts do not prove survival or impossibility. propulsionLoss assumes zero thrust from the chosen epoch, not predicted damage. inspect_preview expands paths.",
+        preview_draft: { mutating: false, description: "Forecast the draft or 1–4 named branches for the requested horizon. captureClockComparison compares live and draft pickup estimates when editing an active capture. routeReview separates forecast blockers from warnings; this does not validate sealing. Uses delivered references; forecasts do not prove survival or impossibility. propulsionLoss assumes zero thrust from the chosen epoch, not predicted damage. inspect_preview expands paths.",
           resultBytes: 16384,
           summary: Play.previewSummary,
           get inputSchema() { return Typed.wire(schema({ draftId: { type: "string" }, snapshotId: { type: "string" },
@@ -2597,7 +2742,7 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
               const rows = (result.rescueReadiness || []).filter(row => row.shipId === args.shipId &&
                 (!args.targetId || row.targetId === args.targetId));
               if (!rows.length) throw Object.assign(correctable("INVALID_COMMAND", "This hull has no friendly rescue request in this preview."),
-                { recovery: "Preview an authored friendly rendezvous, dock or transfer, then inspect facet:rescue." });
+                { recovery: "Preview an authored friendly rendezvous or dock, then inspect facet:rescue." });
               const displayed = rows.slice(0, 4), offset = args.cursor || 0,
                 history = (p?.dockingHistory || []).filter(row => !args.targetId || row.targetId === args.targetId), samples = [];
               for (const sample of history.slice(offset, offset + 12)) {
@@ -2617,7 +2762,7 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
             if (args.targetId) throw correctable("INVALID_COMMAND", "targetId applies only to facet:rescue.");
             if (args.facet === "emissions") {
               const emissions = p.payloadEmissions, offset = args.cursor || 0;
-              if (!emissions) throw correctable("INVALID_COMMAND", "No v18 own emission forecast for this hull; preview an own live hull under rules18.");
+              if (!emissions) throw correctable("INVALID_COMMAND", "No own emission forecast for this hull; preview a surviving own hull.");
               return { shipId: args.shipId, snapshotId: saved.snapshotId,
                 ...Object.fromEntries(Object.entries(emissions).filter(([key]) => key !== "rows")),
                 rows: emissions.rows.slice(offset, offset + 1),
@@ -2675,14 +2820,15 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
               { mustSee: Play.unsealedDecision(Play.commander(current), { draft: state.draft,
                 decisionEnded: ["PLAYER_INCOMPLETE", "PROVIDER_REFUSAL"].includes(state.lastError?.code), acceptedTurn: state.lastReceipt?.turn, pendingMutation: !!state.pending }) } : {}),
             ...(current.phase === "deployment" ? { deploymentStrategy: strategyReport() } : {}),
-            ...(current.phase !== "deployment" && state.deploymentStrategy?.strategy ? { deploymentPlan: {
-              strategy: state.deploymentStrategy.strategy, fleetFit: state.deploymentStrategy.fleetFit } } : {}),
+            ...(current.phase !== "deployment" && (state.deploymentStrategy?.strategy || state.planNotes) ? { deploymentPlan: {
+              strategy: state.deploymentStrategy?.strategy, fleetFit: state.deploymentStrategy?.fleetFit,
+              ...(state.planNotes ? { recentNotes: state.planNotes } : {}) } } : {}),
             draft: state.draft ? { id: state.draft.id, revision: state.draft.revision ?? 1, snapshotId: state.draft.snapshotId, hash: state.draft.hash,
               valid: state.draft.valid, phase: state.draft.input.phase, turn: state.draft.input.turn } : null }) },
         read_draft: { mutating: false, description: current.phase === "deployment" ?
           "Read durable draft summary, exact input/plan or validation diagnostics by draftId and optional stable shipId. Corrected edits and errors survive compaction/reconnect." :
           "Read durable draft by draftId/shipId. effective-orders requires shipId: paged module owners/missions, retained overrides, exact reflex writes, resume behaviour and standing-to-draft changes. Follow next; revision fences edits. Errors survive reconnect.",
-          summary: (result, budget = 16384) => result.strikeLock ? draftSummary(result, budget - 1024) : {},
+          summary: (result, budget = 16384) => result.strikeReview ? draftSummary(result, budget - 1024) : {},
           resultBytes: 16384, inputSchema: schema({ draftId: { type: "string" }, shipId: { type: "string" },
             facet: { type: "string", enum: current.phase === "deployment" ? ["summary", "input", "validation", "plan"] :
               ["summary", "input", "validation", "plan", "effective-orders"] },
@@ -2721,7 +2867,7 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
                   message: "An unknown hull is not an unchanged own ship.", recovery: "Use a listed own/proposal ship ID, or omit shipId to inspect the exact draft." }] });
               const selected = draft.input.phase === "deployment" ? draft.input.plan?.ships?.find(s => s.id === args.shipId) :
                 draft.input.command?.groups?.find(g => g.shipIds.includes(args.shipId));
-              const continued = Play.strikeCoverageCommand(draft).continue?.includes(args.shipId) || false;
+              const continued = draft.input.command?.continue?.includes(args.shipId) || false;
               const held = draft.input.command?.hold?.includes(args.shipId) || false;
               return { draftId: draft.id, snapshotId: draft.snapshotId, shipId: args.shipId, patch: selected ?? null,
                 continued, held, meaning: selected ? "Exact staged fields; omitted fields retain standing orders." :
@@ -2740,16 +2886,16 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
             "Text orders: verbatim prose for explicit own ships. Minimal: {ships,orders,snapshotId}; start asynchronous planning compilation (150s wall budget, zero simulated time). validate_draft reports progress or adopts the recorded compiled program. Pending/failed prose cannot seal; installed flight/systems/reflexes remain the fallback. Default authority is full own-hull control within your intent; explicit authority narrows it. Options {id,label,chooseWhen,action:<template>} or {id,label,chooseWhen,change:<concrete orders>} are optional. " +
             "Compose 1–4 disjoint deterministic presets with preset:['hold-site','range-the-shooter'],params:{'range-the-shooter':{duration:10}}. One flight/shield/sensor writer per program; conflicts return correctiveCall. Effective/default parameters and installed/staged ownership are on inspect officers policy. " +
             "Opt-in depletion-under-fire(depletion:{windowSeconds,minReceipts,minFireSeconds,moduleLosses,shieldBelow,shieldBasis},power,duration,cooldown,maxCount,allowFlightChange,whileExtracting) uses observed own losses or shield reserve AND received-fire receipt span; no opt-in means no depletion escape. It retains finite flight authority, body/objective admission and saved-flight restore; capture departure requires explicit permission. CURRENT joins recorded delayed candidates, current owners, schema suspensions and their replacement recovery. " +
-            "Instant deterministic presets (omit orders): clear-fire-lane(power,maxSeconds,cooldown,maxCount,allowFlightChange), launch-on-threat(protectedIds,point?,rangeKm,maxAgeSeconds,horizon,fuseRadius?,fuseMaxSigma?,fuseMaxAge?,allowFlightChange), range-the-shooter(duration,duty,width,active,allowScheduleOverride,allowCueOverride,reacquire,maxWidth,cooldown,maxCount) widens/searches lost delivered cues, re-arming after cooldown (default 30s; maxCount:null is unlimited, an explicit integer caps lifetime activations), preserving independent search and explicit commander cues unless cue override is separately delegated; payload-defense(band,minConfidence,rangeKm,maxAgeSeconds,minClosingKmS,ttcaSeconds,missKm,uncertaintySigma,laser,shield,evade,power,evadeSeconds,duration,urgentThreatFallback), steady-shield(maxAgeSeconds,rangeKm,duration) for laserless hulls. payload-defense composes with hold-site/range-the-shooter; explicit laser lists are kept unless urgentThreatFallback:true appends the threat; shields stop pulses, not blast. Receiver-local only; active capture never sidesteps, bearing-only strikes wait for range, sensor schedules require explicit override permission. Pure officers rehearsal joins owners, native automation, predicates, authority and physical return proof; policy-detail retains the full audit. Removing ranging does not disable native sensor auto. " +
+            "Instant deterministic presets (omit orders): clear-fire-lane(power,maxSeconds,cooldown,maxCount,allowFlightChange), launch-on-threat(protectedIds,point?,rangeKm,maxAgeSeconds,horizon,fuseRadius?,fuseMaxSigma?,fuseMaxAge?,allowFlightChange), range-the-shooter(duration,duty,width,active,groupIds,reacquire,maxWidth,cooldown,maxCount) temporarily replaces the selected group's cue and schedule, including manual settings, without changing independent groups (default cooldown 30s; maxCount:null is unlimited); payload-defense(band,minConfidence,rangeKm,maxAgeSeconds,minClosingKmS,ttcaSeconds,missKm,uncertaintySigma,laser,shield,evade,power,evadeSeconds,duration,urgentThreatFallback), steady-shield(maxAgeSeconds,rangeKm,duration) for laserless hulls. payload-defense prioritizes qualifying threats unless urgentThreatFallback:true appends them; laser:false leaves lasers alone. Shields stop pulses, not blast. Receiver-local only; active capture never sidesteps and bearing-only strikes wait for range. Authorized captain writes can replace prior commander settings. Preserve settings by limiting delegated authority or choosing responses that do not write those settings. Rehearsal shows the proposed writes and physical gates. Removing ranging does not disable native sensor auto. " +
             "Templates bind delivered hooks at review: evade(from:nearestContact|contact:<id>|bearing:incoming), break-off(to:point:<id>|body:<id>), resume-capture(site:current|body:<id>), abandon-capture, hold-fire, weapons-free(targets:auto|contact:<id>), shield-schedule(preset:alternate-pairs|all-on|facing:incoming), sensor(mode), rejoin(ship), screen(ship,rangeKm), orbit, intercept, tail, point. Missing hooks omit options with audit reasons. " +
             "hold-station params:{bodyId|friendlyId,offset:{x,y},priority?:time-to-impact|nearest|threat-utility}: ordinary station flight, auto lasers and shields sync-open with lasers even under fire (steady without lasers); no shield-on-fire closure. Omit orders for no model compile. " +
             "Presets: excavate-under-fire(bodyId?), escort(friendlyId), strike(contactId), picket(point?|bodyId?), hold-and-defend(point?|bodyId?), withdraw(point|bodyId), sustained-cover(point?|bodyId?,shieldFraction:.3,reserveSeconds:30,clearSeconds:30,resume:false), evade-and-shield(bodyId?,shieldFraction:.3), shield-on-fire(clearSeconds:30; shield+laser), hold-site(shieldFraction:.3,shieldBasis:lowest,clearSeconds:30; shield). Both face all known-width banks toward fresh own received fire (facing:'keep' opts out), sync-open on armed hulls; quiet restores exact prior settings; no flight/capture change or model. " +
             "evade-and-shield with orders omitted is a deterministic no-model program that is ready immediately (no compile wake): shields face received beams and the hull withdraws on the first body-clear escape. Lists over several ships apply to hulls with the needed hardware and report the others as ineligible (they keep their orders). " +
             "Shield recharge resumes 30 simulated seconds after each module's last absorbed hit, then 12/s up to 130. clearSeconds/cooldownSeconds are response timers, not proof of recovered charge; inspect resources for recharge resumesAt. " +
-            "Commander entries override matching compiled IDs. wakeWhen {id,condition,authority?} wakes the captain; text conditions ask yes/no. Reviews default15s plus material triggers; Decision1 always has continue/wake-captain. " +
+            "Commander entries override matching compiled IDs. wakeWhen {id,condition,authority?} wakes the captain; text conditions ask yes/no. Set watch.decisionSeconds to 15–600s for routine reviews; material triggers can review sooner. MD-1 defaults to 10 calls per hull per own turn, with 3 protected via watch.reserveDecisions and watch.reserveSignals. Ready structured Luna wakes do not require remaining MD-1 calls. " +
             "chooseWhen is model judgment, not a hard predicate; infeasible fire options are withheld. excavate-under-fire/hold-and-defend preserve flight/capture by default. sustained-cover faces received beams and withdraws before projected reserve exhaustion, optionally resuming after clearSeconds without received fire. " +
             "responses [{id,when,shieldBelow?|secondsToEmpty?|coverageBelow?|minHpLoss?,description,orders,rearm?,revert?}] run without models. shield-low uses own shieldBelow, re-arming five percentage points above it on the same basis. rearm:{shieldAtLeast:.6,shieldBasis:'aggregate',cooldownSeconds:30} replaces that gate: shield recovery must clear then cross; all gates hold, cooldown alone permits repeats while low. Re-arming does not restore schedules. shield-draining uses measured secondsToEmpty; coverage-loss uses coverageBelow while under recent own received pressure. incoming-beams uses newly delivered beams; damage uses new own HP loss. Inspect officers policy for exact effects and orders facet:schedules for effective per-module owners, phase, trigger overrides and recovery. " +
-            "Latency: responses act at the next review (reflex); Decision1 ~2-3 s wall; captain 25-60 s wall. Simulation pauses meanwhile, so simulated delay is the review cadence plus tool rounds. Captain tools cost5 simulated seconds per round (parallel calls count once), maximum10 rounds; default per-hull rolling60s wake lanes are routine1/urgent2; planning compilation is separate. Standing orders run meanwhile; failures/suppressed wakes appear in captain-timeline. " +
+            "Latency: responses act at the next review (reflex); warm Decision-1 ~0.3–1 s wall, 0 s simulated; captain 25–60 s wall. Simulation pauses meanwhile. Captain tools cost5 simulated seconds per round (parallel calls count once), maximum10 rounds; default per-hull rolling60s wake lanes are routine1/urgent2; planning compilation is separate. Standing orders run meanwhile; failures/suppressed wakes appear in captain-timeline. " +
             "Any response may add revert:{afterSeconds,orders:{systems|moduleMissions}} applied after that many seconds without received beams; restoration and re-arming are independent. " +
             "With several ships, moduleMissions may name every listed hull's modules: each hull keeps only its own (moduleProjection reports drops). " +
             "ships may include a separation childId staged in this draft (reconfigure separate); responses/deterministic presets install at the split epoch; prose orders wait for the next boundary. " +
@@ -2835,7 +2981,7 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
                 const extra = Orders.presetPatch(args.preset, args.params || {}, ship);
                 return [[id, program.watch ? program : { ...program, watch: null }, ...(extra ? [extra] : [])]];
               } catch (error) {
-                if (!["CAPTAIN_PROGRAM", "CAPTAIN_AUTHORITY"].includes(error.code)) throw error;
+                if (!["CAPTAIN_PROGRAM", "CAPTAIN_AUTHORITY", "CAPTAIN_DOCTRINE_COMPILE"].includes(error.code)) throw error;
                 if (error.missingHardware && args.ships.length > 1) {
                   ineligible.push({ shipId: id, code: error.code, path: error.issues?.[0]?.path || error.field || "captain",
                     missingHardware: error.missingHardware, message: error.message,
@@ -2883,6 +3029,78 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
           patterns: current.patternSorties === true && !!player.patternReadCapability,
           orbitalPlacement: current.arrival?.placement?.phase === true,
         }).assemble;
+        {
+          const { configure_squadron: configure, list_squadron_playbooks: catalog } = OrderTools.planningSquadrons();
+          tools.list_squadron_playbooks = { ...catalog, mutating: false, resultBytes: 4096, call: catalog.decodeValidated };
+          tools.configure_squadron = { ...configure, mutating: true, resultBytes: 4096,
+            call: async ({ snapshotId: at, draftId, op, id, phase, shipIds, members, blocks, ...fields }) => {
+              await api();
+              rejectTerminal();
+              const invalid = (path, message, issues) => {
+                const recovery = "Read situation or inspect kind:squadron and correct the edit. Nothing was staged.";
+                throw Object.assign(correctable("INVALID_COMMAND", message), { recovery,
+                  issues: issues ?? [{ code: "SQUADRON_MUTATION", path, message, recovery }] });
+              };
+              if (current.phase !== "planning" || current.submitted || current.resolving || at !== snapshotId())
+                invalid("snapshotId", "Squadron edits require the current unsealed planning snapshot.");
+              const old = state.draft?.snapshotId === at ? state.draft : null;
+              if (draftId !== undefined && draftId !== old?.id) invalid("draftId", "Choose the current draftId.");
+              const prior = old?.input.command ?? { duration, groups: [] };
+              const mutations = [...(prior.squadrons || [])], index = id === undefined ? -1 :
+                mutations.findIndex(row => (row.createId ?? row.id) === id);
+              const staged = mutations[index];
+              const installed = current.squadrons?.find(row => row.id === id);
+              if (id !== undefined && !staged && !installed) invalid("id", "Choose an installed or staged own squadron ID.");
+              if (op === "upsert" ? phase !== undefined || shipIds && members :
+                !id || (op === "set-phase") !== (phase !== undefined) || shipIds || members || blocks || Object.keys(fields).length)
+                invalid("op", "Use shipIds or members for upsert, id for remove, and id plus phase for set-phase.");
+              const own = prior.reconfigure?.length ? Commands.projectTopology(current.own, prior) : current.own;
+              const projected = { ...current, own, side: player.side };
+              const world = Squadrons.planningWorld(projected);
+              const effectiveId = id ?? `${player.side}-squadron-${crypto.randomUUID()}`;
+              let mutation;
+              if (op === "remove") {
+                if (!staged?.createId) mutation = { op, id };
+              } else if (op === "set-phase") {
+                if (staged?.op === "remove") invalid("id", "Restage the removed squadron before setting a phase.");
+                mutation = staged?.op === "upsert" ? { ...staged, activePhase: phase } : { op, id, phase };
+              } else {
+                const base = staged?.op === "upsert" ? staged : staged?.op === "set-phase" ? { activePhase: staged.phase } : {};
+                mutation = { ...base, ...fields, op, ...(staged?.createId || !id ? { createId: effectiveId } : { id }),
+                  ...(shipIds || members ? { members: shipIds ?? members } : {}) };
+                const previousBook = Object.hasOwn(base, "playbook") ? base.playbook : installed?.playbook;
+                const changedBook = fields.playbook !== undefined && fields.playbook !== previousBook;
+                if (changedBook) delete mutation.blocks;
+                if (blocks) {
+                  const book = Object.hasOwn(mutation, "playbook") ? mutation.playbook : installed?.playbook;
+                  const previousBlocks = mutation.blocks ?? (changedBook || !installed ?
+                    (book ? Squadrons.Schema.PLAYBOOKS[book].blocks : []) : installed.blocks);
+                  try { mutation.blocks = Squadrons.Schema.patchBlocks(previousBlocks, blocks); }
+                  catch (error) {
+                    if (!error.path) throw error;
+                    invalid(error.path, error.message);
+                  }
+                }
+              }
+              if (mutation) mutation = Squadrons.Schema.copy(mutation);
+              if (index >= 0) mutations.splice(index, 1, ...(mutation ? [mutation] : []));
+              else if (mutation) mutations.push(mutation);
+              const { ok, errors, table } = Squadrons.validateMutations(world, player.side, mutations, { preview: true });
+              if (!ok) invalid(errors[0].path, errors[0].message, errors);
+              const { squadrons: _previous, ...rest } = prior;
+              const input = { phase: "orders", turn: current.turn, command: { ...rest, ...(mutations.length ? { squadrons: mutations } : {}) } };
+              const next = { ...old, id: old?.id ?? crypto.randomUUID(), snapshotId: at, input,
+                revision: (old?.revision ?? 0) + 1, hash: hash(input), valid: false,
+                lastEdit: { tool: "configure_squadron", fields: ["squadrons"], shipIds: [] } };
+              delete next.validation; delete next.rejected; delete next.review;
+              state.draft = next; state.lastRejection = null; await save();
+              const row = table.items.find(row => row.id === effectiveId);
+              return { id: effectiveId, op, draftId: next.id, snapshotId: at, revision: next.revision,
+                ...(row ? { members: row.members, leaderId: row.leaderId, activePhase: row.activePhase,
+                  blocks: row.blocks.map(({ id, type }) => ({ ...(id ? { id } : {}), type })) } : {}),
+                validationRequired: true, next: { tool: "inspect", kind: "squadron", ...(row || mutation ? { id: effectiveId } : {}) } };
+            } };
+        }
         const captainCorrection = action => (at, hullId) => {
           if (typeof hullId === "string" && current.phase === "planning" && at === snapshotId() && !committed && !current.submitted && !current.resolving)
             return core.orders.captainControl(at, hullId, state.draft?.snapshotId === at ? state.draft.id : undefined, action);
@@ -2912,8 +3130,9 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
           call: args => draftEdit(assembly.decodeValidated(args)) };
         tools.orders = { ...core.orders, mutating: true, completion: true, completionWhen: args => args.stage !== true,
           resultBytes: 16384, summary: (result, budget) => result.draftId ? draftSummary(result, budget) : Play.situationSummary(result),
-          description: "Seal typed changes or stage with stage:true. Every surviving hull needs an order, continue, or hold. Add continueRest:true to keep standing orders for all other hulls. Omit changes (or use []) when not editing. Fleet changes omit hulls. Use duration for timed legs and timeout for goals. First seal needs hypotheses and applicable briefs. Preset actions use defaults; open_program_editor for tuning. Confirm a proposed repair with repairId." +
-            (strikePlanning ? " Stage captain text with action:brief before strike preview; unstage a reviewed strike before editing." : ""),
+          description: "Use stage:true to review. Use continueRest:true only when sealing, either in inline orders or in seal_draft after staging. Fleet edits omit hulls. Timed legs use duration; goals use timeout. Choose one target. First seal needs hypotheses and briefs. captain.program accepts briefing and presets. Dock with moduleIds moves selected hardware; omit for a merge. Confirm repairs with repairId and any required inputs, including hold." +
+            (options.fixed ? " Use inspect kind:wakes and wakeRules to edit own mid-window triggers; stage into an existing draft before sealing." : "") +
+            (patternPlanning ? " Wake edits and unrelated hull edits preserve staged patterns; participant edits remove them." : ""),
           call: async args => {
             if (args.repairId !== undefined) return mutate("orders", undefined, undefined, { repairInputs: args });
             if (args.stage) {
@@ -3073,9 +3292,9 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
         };
         const requireProposal = (draft, proposalId) => {
           const proposal = draft.patternProposal;
-          if (!proposal || proposal.token !== proposalId || proposal.forDraftRevision !== draft.revision)
-            reject("input.proposalId", "unavailable", "proposal for this draft revision",
-              "Run preview_pattern for this exact draft.", "PATTERN_STALE");
+          if (!proposal || proposal.token !== proposalId)
+            reject("input.proposalId", "unavailable", "proposal for the current sortie participants",
+              "Run preview_pattern for the current draft.", "PATTERN_STALE");
           return proposal;
         };
         const runPreview = async (draft, request) => {
@@ -3183,8 +3402,11 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
             const { proposalId, forecastSlot, ...choice } = selection;
             if (forecastSlot !== undefined) {
               const proposal = requireProposal(draft, proposalId);
-              return runPreview(draft, { ...base(draft, proposal.revision), token: proposal.token, forecastSlot });
+              return runPreview(draft, { ...base(draft), token: proposal.token, forecastSlot });
             }
+            if (draft.input.command.patternDetach || draft.input.command.patternStrike)
+              reject("input.patternId", choice.patternId, "no competing staged pattern", "Unstage it before previewing a different sortie.",
+                "PATTERN_CONFLICT", unstageStrikeCall(draft));
             const request = base(draft);
             let result;
             try { result = await runPreview(draft, { ...request, ...choice }); }
@@ -3193,7 +3415,7 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
               return { proposalId: null, costs: null, missing: error.issues, issues: error.issues };
             }
             const { token, omissions, slots, vacancies, leadBefore, leadAfter, slowestSeconds, envelopeSeconds, forecastSeconds } = result;
-            draft.patternProposal = { token, revision: request.draftRevision, forDraftRevision: draft.revision, choice, omissions };
+            draft.patternProposal = { token, choice, omissions, shipIds: [choice.shipId, ...slots.map(slot => slot.childId)] };
             await save();
             return { proposalId: token, title: result.title, formation: result.formation,
               costs: { leadBefore, leadAfter, slowestSeconds, envelopeSeconds,
@@ -3201,20 +3423,21 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
               missing: vacancies.map(v => ({ path: v.member, role: v.role, reason: v.reason })), acceptOmitted: omissions,
               issues: slots.filter(s => s.envelopeSeconds === null).map(s => ({ path: s.member, code: "PATTERN_ENVELOPE",
                 timeoutSeconds: forecastSeconds, recovery: "Inspect this slot's forecast or choose a closer formation." })),
-              ...(draft.input.command.patternDetach ? { restageRequired: true } : {}) };
+            };
           } };
         }
         patternNames.push("stage_pattern");
         tools.stage_pattern = { ...stagePattern, mutating: true, resultBytes: strikePlanning ? 16384 : 4096,
-          summary: ({ draftId, snapshotId, revision, hash, proposalId, validationRequired, next, strikeLock, forecast }, budget = 16384) => fitStrikeLock({
+          summary: ({ draftId, snapshotId, revision, hash, proposalId, validationRequired, next, strikeReview, forecast, unstagedPattern }, budget = 16384) => fitStrikeHandoff({
             draftId, snapshotId, revision, hash, ...(proposalId ? { proposalId } : {}), validationRequired,
-            ...(strikeLock ? { next, strikeLock } : {}),
+            ...(strikeReview ? { next, strikeReview } : {}),
+            ...(unstagedPattern ? { unstagedPattern } : {}),
             ...(forecast?.continuedShipIds ? { continuedShipIds: forecast.continuedShipIds } : {}),
           }, budget - 1024), async call(args) {
           const firstStrike = args.kind === "strike" && args.draftId === undefined;
           const draft = await (firstStrike ? firstStrikeBase(args.snapshotId) : requireDraft(args));
           let { command } = base(draft);
-          let proposal, forecast, supportRetask;
+          let proposal, forecast, supportRetask, amendedPattern;
           if (args.kind) {
             const { draftId, snapshotId, ...request } = args;
             if (draft.input.command.patternDetach || draft.input.command.patternStrike)
@@ -3227,7 +3450,6 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
                 const issue = error.issues?.[0];
                 if (issue?.code === "STRIKE_STALE" && issue.path === "proposalId")
                   error.recovery = "This proposal is unavailable or superseded. Run preview_pattern kind:missile-strike at the current snapshot and use the new next. No draft was created.";
-                if (issue?.code === "STRIKE_COVERAGE") error.recovery = issue.recovery;
               }
               throw error;
             }
@@ -3237,6 +3459,9 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
             forecast = { assignments: result.assignments, warnings: result.warnings,
               ...(result.continuedShipIds ? { continuedShipIds: result.continuedShipIds } : {}) };
           } else if (args.proposalId !== undefined) {
+            if (draft.input.command.patternStrike)
+              reject("input.proposalId", args.proposalId, "no competing staged strike", "Unstage the current strike first.",
+                "PATTERN_CONFLICT", unstageStrikeCall(draft));
             proposal = requireProposal(draft, args.proposalId);
             const accepted = args.acceptOmitted || [];
             if (accepted.length !== proposal.omissions.length || !accepted.every(path => proposal.omissions.includes(path)))
@@ -3246,22 +3471,23 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
               const result = await runPreview(draft, { ...base(draft), ...proposal.choice, acceptedOmissions: accepted });
               if (!result.confirmed) reject("input.proposalId", "changed vacancies", "reviewed vacant slots",
                 "Preview again and review the current vacant slots.", "PATTERN_STALE");
-              proposal = { ...proposal, token: result.token, revision: draft.revision };
+              proposal = { ...proposal, token: result.token, shipIds: [result.shipId, ...result.slots.map(slot => slot.childId)] };
             }
             command.patternDetach = proposal.token;
           } else if (args.action === "unstage") {
             if (!draft.input.command.patternDetach && !draft.input.command.patternStrike) reject("input.action", args.action, "staged pattern",
               "Use preview_pattern to choose a new sortie.", "PATTERN_STALE");
           } else {
-            if (draft.input.command.patternDetach || draft.input.command.patternStrike) reject("input.action", args.action, "recall/release before a new sortie",
-              "Unstage the new sortie, stage recall/release, then preview the new sortie again.", "PATTERN_CONFLICT");
             if (!current.patternInstances?.some(row => row.id === args.instanceId))
               reject("input.instanceId", args.instanceId, "active own instance",
                 "Inspect pattern state without an id for active own instances.", "PATTERN_INSTANCE",
                 { tool: "inspect", arguments: { kind: "pattern", facet: "state" } });
-            command.patternRecalls = [...(command.patternRecalls || []).filter(r => r.instanceId !== args.instanceId),
-              { instanceId: args.instanceId, action: args.action }];
+            command = { ...draft.input.command, patternRecalls: [
+              ...(command.patternRecalls || []).filter(r => r.instanceId !== args.instanceId),
+              { instanceId: args.instanceId, action: args.action }] };
             preflight(() => Commands.validate(command.patternRecalls, Commands.command.properties.patternRecalls));
+            amendedPattern = patternMetadata(draft, { ...draft.input, command }, current.patternInstances);
+            command = amendedPattern.input.command;
             if (args.action === "recall") {
               const origin = ordersRevision(draft.snapshotId), horizon = 600;
               const result = await api("preview", { turn: draft.input.turn, command, horizon });
@@ -3273,22 +3499,27 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
           const input = { ...draft.input, command }, next = { ...(firstStrike ?
             { id: crypto.randomUUID(), snapshotId: draft.snapshotId } : draft), input, hash: hash(input), valid: false,
             revision: draft.revision + 1, lastEdit: { tool: "stage_pattern",
-              fields: [args.kind || draft.input.command.patternStrike ? "patternStrike" :
-                args.instanceId === undefined ? "patternDetach" : "patternRecalls", ...(supportRetask ? ["sensor"] : [])],
+              fields: [args.instanceId !== undefined ? "patternRecalls" :
+                args.kind || draft.input.command.patternStrike ? "patternStrike" : "patternDetach", ...(supportRetask ? ["sensor"] : [])],
               shipIds: supportRetask ? [supportRetask.shipId] : [] } };
           delete next.validation; delete next.rejected; delete next.patternProposal;
           if (next.review?.warnings?.some(w => w.scheduledSensor)) delete next.review;
-          if (proposal) next.patternProposal = { ...proposal, forDraftRevision: next.revision };
-          delete next.strikeContinuedShipIds; delete next.strikeCheckpoint;
-          if (command.patternStrike) {
+          delete next.sortieShipIds; delete next.strikeShipIds;
+          delete next.strikeCheckpoint; delete next.strikeSupportShipId; delete next.strikeSensorWarnings;
+          if (amendedPattern) Object.assign(next, amendedPattern.metadata);
+          else if (proposal) {
+            next.patternProposal = proposal;
+            next.sortieShipIds = proposal.shipIds;
+          } else if (command.patternStrike) {
             next.strikeShipIds = forecast.assignments.map(row => row.shipId);
-            if (forecast.continuedShipIds?.length) next.strikeContinuedShipIds = forecast.continuedShipIds;
+            if (supportRetask) next.strikeSupportShipId = supportRetask.shipId;
+            next.strikeSensorWarnings = forecast.warnings?.filter(row => row.scheduledSensor);
             if (args.kind === "strike") {
               next.strikeCheckpoint = quickStrikeReviews.get(args.proposalId) ?? (supportRetask ?
                 { basis: "preview-unavailable", support: { status: "selected", retask: supportRetask } } : undefined);
               quickStrikeReviews.clear();
             }
-          } else delete next.strikeShipIds;
+          }
           if (firstStrike) {
             checkFirstStrikeBase(draft.origin, draft.boundaryRevision);
             await atomicJSON(stateFile, { ...state, draft: next, lastRejection: null });
@@ -3299,6 +3530,7 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
           if (!firstStrike) await save();
           return { draftId: next.id, snapshotId: next.snapshotId, revision: next.revision, hash: next.hash,
             ...(proposal ? { proposalId: proposal.token } : {}), validationRequired: true,
+            ...(amendedPattern?.unstagedPattern ? { unstagedPattern: amendedPattern.unstagedPattern } : {}),
             ...(command.patternStrike ? strikeHandoff(next) : {}), ...(forecast !== undefined ? { forecast } : {}) };
         } };
       }
@@ -3306,7 +3538,7 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
       for (const [name, tool] of Object.entries(tools)) {
         if (name === "draft_edit" || name === "set_captain_orders") continue;
         if (!Object.getOwnPropertyDescriptor(tool, "inputSchema").get && !tool.validate)
-          tool.inputSchema = Typed.wire(name === "inspect" ? ToolContract.inspection(tool.inputSchema, false, patternPlanning, strikePlanning) : tool.inputSchema);
+          tool.inputSchema = Typed.wire(tool.inputSchema);
         tool.validateInCall = true;
         const call = tool.call;
         const invoke = async (args = {}) => {
@@ -3331,9 +3563,10 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
             const suggestion = error.issues?.find(i => i.code === "CAPTAIN_PRESET_CONFLICT" && i.conflictingPreset);
             if (suggestion && current.phase === "planning" && !committed && !current.submitted && !current.resolving) {
               const recovery = forRegistry(readTools());
-              if (name === "edit_program" && args.snapshotId === snapshotId() && args.program?.presets?.some(p => p.name === suggestion.conflictingPreset))
+              const matchesPreset = p => (typeof p === "string" ? p : p.name) === suggestion.conflictingPreset;
+              if (name === "edit_program" && args.snapshotId === snapshotId() && args.program?.presets?.some(matchesPreset))
                 error.correctiveCall = recovery.call(name, { ...args, program: { ...args.program,
-                  presets: args.program.presets.filter(p => p.name !== suggestion.conflictingPreset) } });
+                  presets: args.program.presets.filter(p => !matchesPreset(p)) } });
               else if (name === "orders" && args.snapshotId === snapshotId())
                 error.correctiveCall = recovery.call("open_program_editor", { snapshotId: args.snapshotId, ...(args.draftId ? { draftId: args.draftId } : {}) });
             }
@@ -3359,7 +3592,8 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
             if (name === "inspect" && args.facet === "payload-risk" && retry && !error.correctiveCall)
               error.correctiveCall = checkedCall(tools, "inspect", retry);
             // Unclassified mutators fail closed. Read errors and preflight rejections cannot imply an uncertain send.
-            if (error.hostFailure || error.acceptance === "unknown" || tool.mutating !== false && !error.correctable && !error.readOnly) {
+            if (error.hostFailure || error.acceptance === "unknown" ||
+                (tool.mutatingWhen?.(args) ?? tool.mutating !== false) && !error.correctable && !error.readOnly) {
               delete error.correctable;
               state.toolFailure ||= errorDetails(error);
               await save(); operation.abort();
@@ -3396,7 +3630,9 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
         };
         tool.call = !closing && (current.phase === "deployment" &&
           ["deployment_strategy", "validate_draft"].includes(name) ||
-          ["assemble", "edit_actions", "edit_program", "preview_pattern", "stage_pattern", "seal_draft", "continue_orders", "orders", "concede", "report_game_defect"].includes(name)) ? (args = {}) => {
+          ["assemble", "edit_actions", "edit_program", "preview_pattern", "stage_pattern", "configure_squadron", "seal_draft", "continue_orders", "orders", "concede", "report_game_defect"].includes(name) ||
+          tool.mutatingWhen) ? (args = {}) => {
+            if (tool.mutatingWhen && !tool.mutatingWhen(args)) return invoke(args);
             const task = deploymentQueue.then(() => invoke(args));
             deploymentQueue = task.catch(() => {});
             operations.add(task);
@@ -3406,17 +3642,18 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
       }
       const providerKind = state.provider ?? "acp";
       if (!["acp", "sdk"].includes(providerKind)) throw fail("PLAYER_CONFIGURATION", "Unsupported persisted player provider.");
-      const configuration = `${providerKind}:${state.model}`;
+      const reasoningEffort = debrief.commanderReasoningEffort(state.reasoningEffort, providerKind);
+      const configuration = `${providerKind}:${state.model}:${reasoningEffort ?? ""}`;
       if (providerConfiguration && providerConfiguration !== configuration)
-        throw fail("PLAYER_CONFIGURATION", "A warm player requires its original provider and model.");
+        throw fail("PLAYER_CONFIGURATION", "A warm player requires its original provider, model and reasoning effort.");
       providerConfiguration = configuration;
       const agentFile = state.personaFile ? file(state.personaFile) : path.join(__dirname, ".github/agents/cbeams-player.md");
       if (state.personaFile && crypto.createHash("sha256").update(await fs.readFile(agentFile)).digest("hex") !== state.personaSha256)
         throw fail("PLAYER_CONFIGURATION", "The retained commander persona changed; restore its exact private file before resuming.");
       const selected = selectedProvider ||= (providerKind === "sdk" ? copilotSDK : copilotACP)({
-        model: state.model, agentFile,
+        model: state.model, reasoningEffort, agentFile,
         // The planning clock and playDeadline bound each invocation; this provider ceiling is only a coarse backstop.
-        sessionDirectory: file(providerKind), namespace: "game", maxToolCalls: COMMANDER_TOOL_CALLS, operationTimeoutMs: 7 * 24 * 3600000,
+        sessionDirectory: file(providerKind), namespace: "game", maxToolCalls, operationTimeoutMs: 7 * 24 * 3600000,
         environment: playerEnvironment });
       monitor = setInterval(() => { check(!closing).catch(error => {
         // Drain the admitted offline stop receipt; other tool calls still use check().
@@ -3432,13 +3669,12 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
       if (!closing && current.planningClock?.flagFall) await recordFlagFall(current.planningClock.flagFall);
       const continuity = { acceptedDeployments: state.metrics.deployments || 0, acceptedOrderDecisions: state.metrics.decisions || 0,
         lastAccepted: state.lastReceipt ? { ...acceptedReceipt(state.lastReceipt),
-          ...(closing ? { message: undefined } : {}) } : null,
+          ...(closing ? { message: undefined } : {}) } : undefined,
         storedDraft: state.draft ? { draftId: state.draft.id, snapshotId: state.draft.snapshotId,
           phase: state.draft.input.phase, lastValidated: !!current && !!state.draft.valid && state.draft.snapshotId === snapshotId(),
-          stale: current ? state.draft.snapshotId !== Play.snapshot(Play.commander(current)) : null } : null,
+          stale: current ? state.draft.snapshotId !== Play.snapshot(Play.commander(current)) : null } : undefined,
         uncertainMutation: state.pending ? { action: state.pending.action, turn: state.pending.body.turn ?? null } : null };
-      if (!closing && current.phase === "planning" && state.deploymentStrategy?.strategy)
-        continuity.plan = { strategyId: state.deploymentStrategy.strategy.id, read: { tool: "recovery_status", field: "deploymentPlan" } };
+      if (!closing && current.phase === "planning") continuity.plan = planningIntent(state);
       const promptView = closing ? null : Play.commander(current);
       const briefing = closing ? null : forRegistry(publishedTools).project(await publishView(promptView,
         context => current.phase === "deployment" ?
@@ -3452,8 +3688,8 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
             if (cue.preview && firstOrdersDecision()) {
               const command = state.draft?.snapshotId === briefing.snapshotId ? state.draft.input.command : {};
               const { unbriefed } = Play.firstPlanningGaps(promptView, command);
-              if (unbriefed.length) cue.briefBeforeReview = { ...strikeHulls(unbriefed),
-                action: "Stage required captain briefs with orders action:brief before previewing." };
+              if (unbriefed.length) cue.requiredCaptainBriefs = { ...strikeHulls(unbriefed),
+                action: "Brief these captains before sealing. Use action:brief or add briefAll at seal." };
             }
             briefing.decisionBrief.missileStrike = cue;
           }
@@ -3513,16 +3749,20 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
         } else turnBrief.flagFall = notice;
       }
       const planningIntroduction = !closing && current.phase === "planning" && state.phaseBriefs?.deployment &&
-        !state.phaseBriefs.planning ? debrief.playerBriefForPhase("planning", { additions: true }) + clockBriefing(ownClock) : "";
+        !state.phaseBriefs.planning ? debrief.playerBriefForPhase("planning", { additions: true }) +
+          clockBriefing(ownClock, current.decisionCadence) : "";
+      if (turnBrief && !planningIntroduction) turnBrief.playProcess = debrief.commanderProcess(current.phase,
+        { reminder: !!(state.phaseBriefs?.deployment || state.phaseBriefs?.planning) });
       deliveredTurnPrompt = turnBrief?.decisionBrief ? { snapshotId: turnBrief.snapshotId,
         tasks: JSON.stringify(turnBrief.decisionBrief.tasks), draftHash: state.draft?.hash } : null;
       invocationStartedAt = now();
       const absoluteDeadline = closing ? settings.debriefDeadline : settings.playDeadline;
       invocationTiming = closing ? null : planningTiming({ clock: ownClock, observedAt: currentAt ?? invocationStartedAt, now,
-        playDeadline: absoluteDeadline ? parseDeadline(absoluteDeadline) : null, phase: current.phase });
-      invocationDeadlineAt = Math.min(closing ? invocationStartedAt + promptTimeoutMs :
-        invocationTiming.running ? invocationTiming.bankAt + clockGraceMs : invocationStartedAt + untimedTimeoutMs,
-        absoluteDeadline ? parseDeadline(absoluteDeadline) : Infinity);
+        playDeadline: absoluteDeadline ? parseDeadline(absoluteDeadline) : null, clockGraceMs,
+        phase: current.phase, decisionCadence: current.decisionCadence });
+      invocationDeadlineAt = closing ?
+        Math.min(invocationStartedAt + promptTimeoutMs, absoluteDeadline ? parseDeadline(absoluteDeadline) : Infinity) :
+        Math.min(invocationTiming.limitAt ?? Infinity, invocationTiming.running ? Infinity : invocationStartedAt + untimedTimeoutMs);
       const combatInvocation = !closing && combatSkirmish(current?.scenario?.id) ?
         { type: "decision", turn: current.turn, phase: current.phase, startedAt: invocationStartedAt } : null;
       const result = await measure(providerKind === "sdk" ? "sdk" : "acp", () => selected.run({
@@ -3533,7 +3773,8 @@ function playerRuntime(dir, { provider, request = fetch, now = Date.now, promptT
               delete briefing.objectiveRules;
               return briefing;
             })())}`}` +
-          (current.phase === "deployment" ? "" : clockBriefing(current.planningClock)) +
+          (current.phase === "deployment" ? "" : clockBriefing(current.planningClock, current.decisionCadence)) +
+          `\n${debrief.startupStrategyGuide(current.phase)}` +
           (state.briefing ? `\nAdditional mission:\n${state.briefing}` : "") +
           (experiment && state.notebook ? "\nYour own notebook from earlier games (written by you; advice to yourself, not orders; " +
             "prior games may have had different sides, roles, scenarios or rules — verify against current rules):\n" + state.notebook : ""),
@@ -3545,7 +3786,7 @@ Own action state: ${JSON.stringify(continuity)}${closing && closeout.request.deb
           `\nDebrief recovery: ${debriefRecovery}` + (state.lastError.fields?.debriefValidation ?
             `\nPrevious debrief validation: ${JSON.stringify(debriefValidationSummary(state.lastError.fields.debriefValidation))}` : "") : ""}${!closing ?
           `\n${planningIntroduction ? planningIntroduction + "\n" : ""}Action: ${current.phase === "deployment" ?
-            "record strategy → edit fleet → validate → fleet_fit → seal_draft." : "revise or explicitly retain this whole-fleet decision."} Brief: get_rules({topic:"brief"}).` : ""}`,
+            "record strategy → edit fleet → validate → fleet_fit → seal_draft." : "revise or explicitly retain this whole-fleet decision."}` : ""}`,
       tools: publishedTools, readTools }, { signal: AbortSignal.any([operation.signal,
         AbortSignal.timeout(Math.max(1, invocationDeadlineAt - now()))]), deadlineAt: invocationDeadlineAt,
         ...(invocationTiming ? { timing: { text: invocationTiming.text, fields: invocationTiming.fields } } : {}) }),
@@ -3642,6 +3883,7 @@ async function main(argv) {
   if (!action || ["help", "--help"].includes(action)) {
     console.log("Persistent player: init|run|pause|resume|continue|status --dir PRIVATE_DIR\n" +
       "init requires --player OWN_CREDENTIAL --model MODEL; --provider sdk|acp (default acp). No gameplay deadline by default.\n" +
+      "SDK init accepts --reasoning-effort low|medium|high|xhigh|max; resume retains the original effort.\n" +
       "init defaults to loopback HTTP; --allow-remote-origin HTTPS_ORIGIN pins one HTTPS server (mount path stays in the credential).\n" +
       "Optional experiment: --play-until ISO --debrief-until ISO; use --debrief-until none for completion-based debrief.\n" +
       "pause stops model/game I/O; resume clears the operator gate, then run reconnects the same session.\n" +
@@ -3651,19 +3893,19 @@ async function main(argv) {
   }
   while (argv.length) {
     const key = argv.shift();
-    if (!["--dir", "--player", "--model", "--provider", "--play-until", "--debrief-until", "--id", "--reason",
+    if (!["--dir", "--player", "--model", "--provider", "--reasoning-effort", "--play-until", "--debrief-until", "--id", "--reason",
       "--log-dir", "--allow-remote-origin"].includes(key) || !argv.length)
       throw fail("PLAYER_CONFIGURATION", "Use init|run|resume|pause|status --dir DIR; init also needs --player FILE --model MODEL.");
     options[key.slice(2)] = argv.shift();
   }
-  const allowed = action === "init" ? ["dir", "player", "model", "provider", "play-until", "debrief-until", "log-dir", "allow-remote-origin"] :
+  const allowed = action === "init" ? ["dir", "player", "model", "provider", "reasoning-effort", "play-until", "debrief-until", "log-dir", "allow-remote-origin"] :
     action === "resume" ? ["dir", "play-until", "debrief-until"] :
       action === "continue" ? ["dir", "id", "reason", "play-until", "debrief-until"] : ["dir"];
   if (Object.keys(options).some(key => !allowed.includes(key))) throw fail("PLAYER_CONFIGURATION", "Unsupported option for this operation.");
   if (!options.dir) throw fail("PLAYER_CONFIGURATION", "--dir is required.");
   const debriefUntil = options["debrief-until"] === "none" ? null : options["debrief-until"];
   if (action === "init") await initialize({ dir: options.dir, playerFile: options.player, model: options.model,
-    provider: options.provider ?? "acp",
+    provider: options.provider ?? "acp", reasoningEffort: options["reasoning-effort"],
     logDir: options["log-dir"] ?? null, allowRemoteOrigin: options["allow-remote-origin"] ?? null,
     playDeadline: options["play-until"] ?? null, debriefDeadline: debriefUntil ?? null });
   else if (action === "pause") await control(options.dir, { paused: true });

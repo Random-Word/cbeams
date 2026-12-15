@@ -83,7 +83,7 @@ async function main() {
       process.send?.({ type: "save", ...metrics });
     } });
   if (!credential) {
-    credential = await service.create({ seed: 1573, relicSeed: 73, rulesVersion: 19,
+    credential = await service.create({ seed: 1573, relicSeed: 73, rulesVersion: 21,
       budget: Number(process.env.BUDGET || 25),
       ...(process.env.SKIRMISH ? { scenario: "skirmish-v2" } : {}),
       controllers: { a: "external", b: "external" } });

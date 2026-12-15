@@ -16,15 +16,14 @@ test("220-second noisy four-hull approach retains bounded receiver-local track h
       seen.add(key);
     }
     for (const b of c.bodies.filter(b => b.team === "friendly")) {
-      const tracks = chunk.frame.contacts.filter(q => q.observerId === b.id && q.kind === "track");
+      const tracks = chunk.frame.contacts.filter(q => q.ownerId === b.id && q.kind === "track");
       row[b.id] = tracks.length;
       assert.ok(tracks.length <= 12, `${time}s ${b.id}: ${tracks.length} retained tracks for four targets`);
-      assert.ok(tracks.every(q => q.ownerId === b.id || q.ownerId === undefined));
     }
     counts.push(row);
   }
   assert.ok([...created.values()].every(n => n <= 16), "bounded count must not come from hiding merged/stale creations");
-  assert.ok(seen.size > 2000, "exercise repeated local returns and EM relay fan-out, not an undetected approach");
+  assert.ok(seen.size > 2000, "exercise repeated local returns, not an undetected approach");
   t.diagnostic(JSON.stringify(counts));
 });
 

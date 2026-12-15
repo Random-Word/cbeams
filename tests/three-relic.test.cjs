@@ -1,28 +1,74 @@
 "use strict";
+const restoreBoundary = require("./helpers/native-boundary.cjs");
 const test = require("node:test"), assert = require("node:assert/strict");
 const S = require("../system-model.js"), { hash } = require("../system-service.cjs"), { brief } = require("../system-ai.cjs");
+const Fleet = require("../fleet-intelligence.js");
 function world() {
-  const w = S.create(1573, 12, { arrivalScenario: "legacy-normal" });
+  const w = S.create(1573, 12, { arrivalScenario: "fold-arrival" });
   for (const side of ["a", "b"]) {
     const p = S.initialPlan(side, w.entryBearings[side], w.arrival);
     p.ships = [p.ships[0], p.ships[4]];
     S.deploy(w, side, p);
   }
+  for (const ship of w.ships) { ship.layer = 0; ship.layerSegment = (ship.layerSegment ?? 0) + 1; }
   return w;
 }
 function orbit(w, ship, bodyId) {
   const body = w.bodies.find(b => b.id === bodyId), p = S.bodyPose(w.bodies, bodyId, w.time);
-  Object.assign(ship, { x: p.x + body.radius + 80, y: p.y, vx: p.vx, vy: p.vy,
-    flight: { mode: "capture", bodyId, startedAt: w.time } });
-  (w.intel[ship.side].bodyEvidence ||= {})[bodyId] = { bodyId, status: "surveyed", epoch: w.time };
-  const picture = require("../fleet-intelligence.js").ensure(ship);
-  ((picture.survey ||= {}).bodyEvidence ||= {})[bodyId] = w.intel[ship.side].bodyEvidence[bodyId];
+  if (ship.layer !== 0) ship.layerSegment++;
+  Object.assign(ship, { layer: 0, x: p.x + body.radius + 80, y: p.y, vx: p.vx, vy: p.vy });
+  Fleet.settleBubbles(w);
+  (Fleet.ensureSurvey(ship).bodyEvidence ||= {})[bodyId] =
+    { bodyId, status: "surveyed", epoch: w.time };
+  if (ship.flight.mode !== "capture" || ship.flight.bodyId !== bodyId)
+    S.applyCommands(w, ship.side, { groups: [{ shipIds: [ship.id], flight: { mode: "capture", bodyId } }] }, { assess: false });
 }
 function load(w, index, ship) {
   Object.assign(w.relics[index], { kind: "carried", bodyId: null, carrierId: ship.id,
     moduleId: ship.inventory.find(m => m.type === "capture").id });
   ship.carryingRelic = true;
 }
+test("Relic Run return previews and paused readouts keep only own last excavation through a saved diversion", async () => {
+  const w = world(), ship = w.ships[0], bodyId = w.relics[0].bodyId, other = w.relics[1].bodyId;
+  const orders = (target, id = ship.id) => ({ groups: [{ shipIds: [id], flight: { mode: "capture", bodyId: target } }] });
+  const phase = (world, target, receiver = ship) =>
+    S.preview(world, receiver.side, orders(target, receiver.id), { horizon: 5 }).paths.find(p => p.id === receiver.id).phases.operation;
+  orbit(w, ship, bodyId);
+  S.capture(w, 0);
+  w.time = 1648;
+  orbit(w, ship, bodyId);
+  S.capture(w, 0);
+  assert.equal(ship.extraction.excavation, 1648);
+
+  S.applyCommands(w, ship.side, orders(other), { assess: false });
+  S.capture(w, 0);
+  assert.equal(ship.extraction.bodyId, other, "the current hull readout no longer stores the first site's work");
+  const enemy = w.ships.find(s => s.side !== ship.side && s.inventory.some(m => m.type === "capture"));
+  orbit(w, enemy, bodyId);
+  S.capture(w, 0);
+  w.time += 100;
+  orbit(w, enemy, bodyId);
+  S.capture(w, 0);
+  assert.equal(w.sites[bodyId].excavation, 1748);
+  w.sites[other] = { excavation: 1000, lastWorkedAt: w.time };
+
+  const saved = await restoreBoundary(w), restored = saved.ships.find(s => s.id === ship.id);
+  const before = phase(saved, bodyId);
+  assert.equal(before.remainingWorkSeconds, 3900 - 1648, "only the own earlier measurement survives into the preview");
+  assert.equal(before.progressBasis, "own delivered operation progress");
+  const unknown = phase(saved, other);
+  assert.equal(unknown.remainingWorkSeconds, 3900);
+  assert.equal(unknown.progressBasis, "full cycle assumed; current site progress unknown");
+
+  const p = S.bodyPose(saved.bodies, bodyId, saved.time);
+  Object.assign(restored, { x: p.x + 8000, y: p.y, vx: p.vx, vy: p.vy });
+  S.applyCommands(saved, ship.side, orders(bodyId), { assess: false });
+  S.capture(saved, 0);
+  const observed = S.observe(saved, ship.side).own.find(s => s.id === ship.id);
+  assert.equal(observed.operationReadiness.stage, "paused");
+  assert.deepEqual([observed.extraction.excavation, observed.extraction.coupling], [1648, 0]);
+  assert.equal(phase(saved, bodyId).remainingWorkSeconds, before.remainingWorkSeconds);
+});
 test("default selects three distinct planetary systems, with private planet-or-moon choices", () => {
   for (const seed of [...Array(100).keys(), 27319, 73129, 0xfffffffe, 0xffffffff]) {
     const publicWorld = S.create(seed, 123), choices = new Set(), families = new Set();
@@ -86,8 +132,9 @@ test("a generated planet relic is surveyed causally, excavated, coupled, then sc
       Object.assign(ship, { layer: 0, x: p.x + body.radius + 80, y: p.y, vx: p.vx, vy: p.vy });
     };
     Object.assign(ship.systems.sensor, { mode: "fixed", heading: Math.PI, width: Math.PI, active: false });
+    place();
     S.applyCommands(w, "a", { groups: [{ shipIds: [ship.id], flight: { mode: "capture", bodyId: id } }] });
-    place(); S.capture(w, 0);
+    S.capture(w, 0);
     assert.equal(ship.extraction.status, "awaiting-evidence");
     assert.equal(S.observe(w, "a").relic.anchored.fixes.length, 0);
     for (let time = 0; time <= 210; time += 5) {
@@ -155,8 +202,38 @@ test("multi-relic candidate qualifications interrupt per body without epoch spam
   legacy.intel.a.fix = { kind: "body", bodyId: emptyBody };
   assert.equal(S.decisionPoints(legacy, before)[0].reason, "relic-fix");
 });
+test("own cargo fixes do not wake the commander, but unresolved or non-own fixes do", () => {
+  const w = world(), [own, , enemy] = w.ships, intel = w.intel.a;
+  const fixes = causes => causes.filter(c => c.reason === "cargo-fix" || c.reason === "relic-fix");
+  Object.assign(own, { x: 1000000, y: 120000, vx: 30, vy: -4 });
+  load(w, 0, own);
+  w.relics[0].carrierId = enemy.id; // The authenticated own module, not this cached alias, owns the cargo.
+  w.time = 60;
+  const fix = { kind: "mobile", epoch: 55, x: own.x - 150, y: own.y + 20,
+    vx: 30, vy: -4, positionSigma: 20, velocitySigma: 1 };
+  const before = S.decisionState(w);
+  intel.mobile = { tracks: [{ id: "own-return", fix }] };
+  assert.deepEqual(fixes(S.decisionPoints(w, before)), []);
+  intel.mobile.tracks.push({ id: "other-return", fix: { ...fix, x: fix.x + 2000 } });
+  assert.deepEqual(fixes(S.decisionPoints(w, before)).map(c => [c.side, c.reason, c.cargoId]),
+    [["a", "cargo-fix", "other-return"]]);
+  // Absence of hidden truth at the delivery point does not change the interrupt result.
+  load(w, 1, enemy);
+  Object.assign(enemy, { x: fix.x + 2000, y: fix.y, vx: fix.vx, vy: fix.vy });
+  assert.deepEqual(fixes(S.decisionPoints(w, before)).map(c => c.cargoId), ["other-return"]);
+  intel.mobile.tracks = [{ id: "different-velocity", fix: { ...fix, x: own.x, y: own.y, epoch: w.time, vx: -30 } }];
+  assert.deepEqual(fixes(S.decisionPoints(w, before)).map(c => c.cargoId), ["different-velocity"]);
+  intel.mobile.tracks = [{ id: "formation", fix: { ...fix, centroidSigma: 20, extentSigma: 500 } }];
+  assert.deepEqual(fixes(S.decisionPoints(w, before)).map(c => c.cargoId), ["formation"]);
+  intel.mobile.tracks = [];
+  intel.fix = fix;
+  assert.deepEqual(fixes(S.decisionPoints(w, before)), []);
+  intel.fix = { ...fix, x: fix.x - 2000 };
+  assert.deepEqual(fixes(S.decisionPoints(w, before)).map(c => [c.side, c.reason, c.channel]),
+    [["a", "relic-fix", "mobile"]]);
+});
 test("actual multi-relic advance stops on delivered qualification after a previously announced candidate", async () => {
-  const w = S.create(1573, 12, { arrivalScenario: "legacy-normal" });
+  const w = S.create(1573, 12, { arrivalScenario: "fold-arrival" });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.ships = plan.ships.slice(0, 1); S.deploy(w, side, plan);
@@ -167,7 +244,7 @@ test("actual multi-relic advance stops on delivered qualification after a previo
   for (let time = 0; time <= 45; time += 5) {
     w.time = time;
     const p = S.bodyPose(w.bodies, id, time);
-    Object.assign(ship, { x: p.x + body.radius + 3000, y: p.y, vx: p.vx, vy: p.vy });
+    Object.assign(ship, { layer: 0, x: p.x + body.radius + 3000, y: p.y, vx: p.vx, vy: p.vy });
     S.remember(w); S.sense(w); S.deliver(w);
   }
   assert.equal(w.intel.a.anchored.fixes.length, 0);
@@ -213,6 +290,11 @@ test("first boundary extraction continues and clears only cargo; second wins exa
   load(w, 0, a); load(w, 1, ally);
   Object.assign(a, { x: S.RULES.outerRadius - 100, y: 0, vx: 100, vy: 0, flight: { mode: "coast" } });
   Object.assign(ally, { x: S.RULES.outerRadius - 14000, y: 0, vx: 100, vy: 0, flight: { mode: "coast" } });
+  const Play = require("../play-state.js"), view = Play.commander(S.observe(w, "a"));
+  const forecast = S.preview(w, "a", { groups: [] }, { horizon: 60 });
+  const [route] = Play.coordinationSummary(view, forecast, {}, { shipId: a.id }).rows;
+  assert.deepEqual(route.activeLeg, { legIndex: 0, mode: "coast", loaded: true });
+  assert.ok(Math.abs(route.departure.boundaryCrossingAt - 1) < .001);
   await S.advance(w, 60);
   assert.equal(w.phase, "planning"); assert.deepEqual(w.objectives.score, { a: 1, b: 0 });
   assert.equal(w.time, 60); assert.ok(w.relics[0].extractedAt < 1.001);
@@ -263,8 +345,10 @@ test("carrier destruction drops the correct relic, leaves the other cargo untouc
   assert.deepEqual(w.relics[0].pose, { x: a.x, y: a.y, vx: a.vx, vy: a.vy });
   const cargo = { id: "cargo-b-90", kind: "cargo", layer: 0, x: a.x, y: a.y, vx: 0, vy: 0,
     epoch: 0, positionSigma: 1, velocitySigma: .01, deliveredAt: 0 };
-  require("../fleet-intelligence.js").ensure(rescuer).contacts[cargo.id] = cargo;
-  Object.assign(rescuer, { x: a.x, y: a.y, vx: 0, vy: 0, flight: { mode: "capture", cargoId: cargo.id } });
+  Object.assign(rescuer, { x: a.x, y: a.y, vx: 0, vy: 0 });
+  Fleet.settleBubbles(w);
+  Fleet.setContact(Fleet.ensure(rescuer), cargo.id, cargo);
+  S.applyCommands(w, "b", { groups: [{ shipIds: [rescuer.id], flight: { mode: "capture", cargoId: cargo.id } }] }, { assess: false });
   S.capture(w, 0); w.time = 20; S.capture(w, 20);
   assert.equal(w.relics[0].carrierId, rescuer.id); assert.equal(w.relics[1].carrierId, ally.id);
   assert.equal(w.relics[2].kind, "body");
@@ -393,14 +477,13 @@ test("multi-pickup/score state resumes from both tactical boundaries and score a
   Object.assign(ally, { x: S.RULES.outerRadius - 100000, y: 0, vx: 100, vy: 0, flight: { mode: "coast" } });
   const Battle = require("../system-battle.js");
   await Battle.enter(w, S, [[a.id, w.ships[2].id]]);
-  const saved = S.clone(w);
+  const saved = await restoreBoundary(w), startAt = w.time;
   await S.advance(w, 60);
-  const restored = S.clone(saved); await S.advance(restored, 60);
-  // Receipt membership matters; restored bubbles can merge the same receipts in a different order.
-  assert.deepEqual(restored, w); assert.equal(w.objectives.score.a, 1);
-  assert.equal(w.time - saved.time, 60);
-  assert.ok(w.relics[0].extractedAt - saved.time < .3, "Scoring retains its physical epoch, not the next commander boundary.");
-  const post = await require("./helpers/native-boundary.cjs")(w);
+  await S.advance(saved, 60);
+  assert.deepEqual(saved, w); assert.equal(w.objectives.score.a, 1);
+  assert.equal(w.time - startAt, 60);
+  assert.ok(w.relics[0].extractedAt - startAt < .3, "Scoring retains its physical epoch, not the next commander boundary.");
+  const post = await restoreBoundary(w);
   for (let i = 0; i < 20 && w.mode === "tactical"; i++) await S.advance(w, 60);
   for (let i = 0; i < 20 && post.mode === "tactical"; i++) await S.advance(post, 60);
   assert.deepEqual(post, w); assert.equal(w.mode, "strategic");
@@ -413,9 +496,9 @@ test("a scored hull keeps its secured result while continuing its standing escap
   await S.advance(w, 60);
   assert.equal(w.objectives.score.a, 1);
   assert.equal(carrier.extraction.status, "secured");
-  const saved = S.clone(w), x = carrier.x;
+  const restored = await restoreBoundary(w), x = carrier.x;
   await S.advance(w, 60);
-  const restored = S.clone(saved); await S.advance(restored, 60);
+  await S.advance(restored, 60);
   assert.equal(hash(w), hash(restored));
   assert.equal(carrier.extraction.status, "secured");
   assert.equal(carrier.extraction.reason, "cargo-extracted");

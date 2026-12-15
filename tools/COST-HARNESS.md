@@ -29,6 +29,19 @@ Completion is reconciled from the atomically published result/progress files,
 not solely from an IPC message that may still be draining when the child exits.
 `report.json` is the full result; `summary.md` is the short table.
 
+## Routine computation checks
+
+Run `node --test --test-concurrency=2 tests/computation-perf-coverage.test.cjs`
+for four 600-second windows of seeded, exact-budget 28-hull Relic Run, private
+observation and browser planning payload budgets, and Skirmish v3's heuristic
+first turn. The Relic Run fixture measures rule lookups/rebuilds and shared cone
+solves; it also checks warm lookup work in retained spans on both sides of a
+gateway. These are CI regression alarms, not match limits or paired benchmarks.
+
+Set `CBEAMS_FULL_COMPUTATION_COVERAGE=1` to also run the slower inspector
+inventory of named computations. It runs separately from the wall-time
+measurements, since precise call counting changes runtime costs.
+
 ## Repeating on another branch
 
 Copy/cherry-pick `tools/cost-*.cjs`, this document and the focused test onto that

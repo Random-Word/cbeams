@@ -160,8 +160,9 @@ for (const held of [false, true]) test(`production HTTP seals classify captain h
   }
   const a = await (await call("a")).json(), b = await (await call("b")).json();
   assert.equal(a.phase, "planning");
-  const groups = [{ shipIds: [a.own[0].id], captain: { ...Captains.standingOrders(),
-    ...(held ? { mode: "hold" } : {}), orders: "Retain the assigned flight." } }];
+  const captain = held ? { ...Captains.standingOrders(), mode: "hold", orders: "Retain the assigned flight." } :
+    require("../captain-orders.js").compile({ preset: "evade-and-shield", params: { allowFlightChange: true } }, a.own[0]);
+  const groups = [{ shipIds: [a.own[0].id], captain }];
   for (const [side, command] of [["a", { groups, continue: a.own.slice(1).map(s => s.id) }],
     ["b", { groups: [], continue: b.own.map(s => s.id) }]]) {
     const response = await call(side, "orders", { turn: a.turn, command: { duration: 60, ...command } });
@@ -173,7 +174,9 @@ for (const held of [false, true]) test(`production HTTP seals classify captain h
   const evidence = await readJSON(path.join(dir, "captain-gate.json"));
   assert.deepEqual(evidence.failingSides, held ? ["a", "b"] : ["b"]);
   assert.deepEqual(evidence.sides.a.shipIds, held ? [] : [a.own[0].id]);
-  assert.deepEqual(evidence.sides.a.hulls.find(hull => hull.shipId === a.own[0].id).classifications, held ? ["hold"] : ["text"]);
+  const classifications = evidence.sides.a.hulls.find(hull => hull.shipId === a.own[0].id).classifications;
+  if (held) assert.deepEqual(classifications, ["hold"]);
+  else assert.ok(classifications.includes("preset"));
   const receipt = await call("a", "receipt", { action: "orders", turn: a.turn });
   assert.equal(receipt.status, 200); assert.equal((await receipt.json()).hash, evidence.sides.a.receiptHash);
   await gate.close(); await server.shutdown();

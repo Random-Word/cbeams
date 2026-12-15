@@ -41,7 +41,7 @@ test("missing, invalid, censored and wrong-scenario measurements are incomplete,
     report => { delete report.metricCoverage.readoutsPerSpectralPool; },
     report => { delete report.quality.tacticalLane; },
     report => { delete report.coverage.rulesVersion; },
-    report => { report.coverage.rulesVersion = 17; },
+    report => { report.coverage.rulesVersion += 1; },
   ]) {
     const report = complete(); mutate(report);
     assert.equal(evaluateContract(spectralReadoutContract(), report).status, "INCOMPLETE");
@@ -93,7 +93,7 @@ test("different workloads and policies are explicitly not comparable; builds may
     report => { report.identity.policy = "x".repeat(161); },
     report => { delete report.metricCoverage.readoutsPerSpectralPool; },
     report => { delete report.coverage.rulesVersion; },
-    report => { report.coverage.rulesVersion = 17; },
+    report => { report.coverage.rulesVersion += 1; },
   ]) {
     const changed = structuredClone(candidate); mutate(changed);
     assert.equal(compareReports(reference, changed).status, "NOT_COMPARABLE");

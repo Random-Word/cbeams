@@ -1,6 +1,13 @@
 "use strict";
 const test = require("node:test"), assert = require("node:assert/strict");
-const { experimentTiming, runIndependentMatches, retainedGames } = require("../system-experiment-run.cjs");
+const { experimentTiming, experimentMatchOptions, runIndependentMatches, retainedGames } = require("../system-experiment-run.cjs");
+
+test("AI experiment defaults use a 20-minute bank plus 90 seconds and respect explicit overrides", () => {
+  assert.deepEqual(experimentMatchOptions().planningClock, { initialSeconds: 1200, incrementSeconds: 90 });
+  assert.equal(experimentMatchOptions({ planningClock: null }).planningClock, null);
+  const custom = { a: null, b: { initialSeconds: 600, incrementSeconds: 30 } };
+  assert.deepEqual(experimentMatchOptions({ planningClock: custom }).planningClock, custom);
+});
 
 function deferred() {
   let resolve;

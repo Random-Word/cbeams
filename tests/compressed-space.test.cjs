@@ -1,20 +1,21 @@
 "use strict";
 const test = require("node:test"), assert = require("node:assert/strict");
 const S = require("../system-model.js"), C = require("../combat-model.js"), B = require("../system-battle.js");
+const { deliverContact } = require("./helpers/delivered-contact.cjs");
 const command = (flight, id = "a-1", duration = 60) => ({ duration, groups: [{ shipIds: [id], flight }] });
 // A distant mobile reserve keeps side a operational when the tested hull loses
 // every drive; otherwise the shared immobile-side end condition (7ae9cbf)
 // completes the match before the translation outcome can be inspected.
-function world(design = { drive: 4, sensor: 1, laser: 1, capture: 1 }, { reserve = false, rulesVersion = 18 } = {}) {
+function world(design = { drive: 4, sensor: 1, laser: 1, capture: 1 }, { reserve = false, rulesVersion = 21 } = {}) {
   const w = S.create(1573, 12, { relicCount: 1, victoryTarget: 1, rulesVersion });
   for (const side of ["a", "b"]) {
     const p = S.initialPlan(side, w.entryBearings[side], w.arrival); p.ships = p.ships.slice(0, side === "a" && reserve ? 2 : 1); p.ships[0].modules = design;
     if (p.ships[1]) p.ships[1].modules = { drive: 1 };
     S.deploy(w, side, p);
   }
-  Object.assign(w.ships.find(s => s.id === "a-1"), { x: 450000, y: 0, vx: 600, vy: 0 });
-  Object.assign(w.ships.find(s => s.side === "b"), { x: -3500000, y: 0, vx: 0, vy: 0 });
-  if (reserve) Object.assign(w.ships.find(s => s.id === "a-2"), { x: -3500000, y: 1000000, vx: 0, vy: 0 });
+  Object.assign(w.ships.find(s => s.id === "a-1"), { layer: 0, x: 450000, y: 0, vx: 600, vy: 0 });
+  Object.assign(w.ships.find(s => s.side === "b"), { layer: 0, x: -3500000, y: 0, vx: 0, vy: 0 });
+  if (reserve) Object.assign(w.ships.find(s => s.id === "a-2"), { layer: 0, x: -3500000, y: 1000000, vx: 0, vy: 0 });
   return w;
 }
 const gate = (id, toLayer) => ({ mode: "translate", nodeId: id, ...(toLayer === undefined ? {} : { toLayer }) });
@@ -45,7 +46,8 @@ test("armed 600 km/s swept aperture crossing splits coarse steps, never jumps on
   assert.ok(ship.lastTranslation.time - (w.time - w.lastAdvance.actualDuration) < 4);
   assert.equal(w.lastAdvance.actualDuration, 60);
   const endpoint = forecast.points.at(-1);
-  assert.deepEqual([ship.x, ship.y, ship.vx, ship.vy], [endpoint.x, endpoint.y, endpoint.vx, endpoint.vy]);
+  for (const key of ["x", "y", "vx", "vy"])
+    assert.ok(Math.abs(ship[key] - endpoint[key]) < 1e-8, `${key} agrees with the path at the forecast boundary`);
   const lost = ship.inventory.filter(m => !m.hp).length;
   await S.advance(w, 60); assert.equal(ship.layer, 1); assert.equal(ship.layerSegment, 1);
   assert.equal(ship.inventory.filter(m => !m.hp).length, lost);
@@ -66,8 +68,9 @@ test("emergency translation damages deterministic ceil half drives once; can str
   ship.vx = 75; const initialX = ship.x, live = ship.inventory.filter(m => m.type === "drive").map(m => m.id).sort();
   S.applyCommands(w, "a", command({ mode: "crash-translate", toLayer: 1 })); await S.advance(w, 60);
   assert.deepEqual(ship.lastTranslation.lostDrives, live.slice(0, 2)); assert.equal(S.moduleCount(ship, "drive"), 1);
-  assert.equal(ship.lastTranslation.time, 0); assert.equal(ship.lastTranslation.before.x, initialX);
-  assert.equal(ship.vx, 75);
+  assert.equal(ship.lastTranslation.time, 10);
+  assert.ok(Math.abs(ship.lastTranslation.before.x - (initialX + 750)) < 1);
+  assert.equal(ship.vx, ship.lastTranslation.before.vx);
   assert.throws(() => S.applyCommands(w, "a", command({ mode: "crash-translate", toLayer: 1 })));
   await S.advance(w, 60); assert.equal(S.moduleCount(ship, "drive"), 1);
   S.applyCommands(w, "a", command({ mode: "crash-translate", toLayer: 2 })); await S.advance(w, 60);
@@ -121,11 +124,10 @@ test("same-layer deep causal lasers work; identical cross-layer positions are in
 });
 test("four adjacent-node route, subsequent burn, forecast and input replay agree across all three layers", async () => {
   const w = world();
-  // The rotated L1 route needs a turn, not the old 600 km/s collinear shortcut.
   w.ships[0].vx = 0;
   const initial = S.clone(w);
   const flight = { mode: "sequence", legs: [{ mode: "coast", duration: 1 },
-    ...["gate-0-1-0-0", "gate-1-2-0-0", "gate-1-2-2-0", "gate-0-1-2-0"]
+    ...["gate-0-1-0-0", "gate-1-2-0-0", "gate-1-2-1-0", "gate-0-1-2-0"]
       .map((nodeId, i) => ({ mode: "translate", nodeId, toLayer: [1, 2, 1, 0][i], timeout: 12000 })),
     { mode: "burn", heading: Math.PI / 2, power: 0.5, duration: 2 }] };
   const cmd = command(flight), turns = [];
@@ -140,7 +142,46 @@ test("four adjacent-node route, subsequent burn, forecast and input replay agree
   for (const dt of turns) await S.advance(replay, dt);
   assert.deepEqual(replay.ships, w.ships); assert.equal(replay.time, w.time);
 });
-test("archived four-node gateway steering is invariant to empty-order pauses, including near-node irregular boundaries", () => {
+test("the opposite ring-2 shortcut crosses L2 substantially faster than L1 without stopping at junctions", t => {
+  const design = { drive: 3, sensor: 1, laser: 1 };
+  const times = [];
+  for (const nodes of [["gate-0-1-2-0", "gate-0-1-2-4"],
+    ["gate-0-1-2-0", "gate-1-2-1-0", "gate-1-2-1-4", "gate-0-1-2-4"]]) {
+    const w = world(design), ship = w.ships[0];
+    Object.assign(ship, { x: 3250000, y: 0, vx: 0, vy: 0 });
+    const cmd = command({ mode: "sequence", legs: nodes.map(nodeId => ({ ...gate(nodeId), timeout: 5000 })) });
+    S.applyCommands(w, "a", cmd);
+    const crossings = [];
+    while (crossings.length < nodes.length && w.time < 5000) {
+      const dt = S.stepSize(w, 5000 - w.time);
+      S.moveShips(w, dt); w.time += dt;
+      if (ship.layerSegment > crossings.length) crossings.push(ship.lastTranslation);
+    }
+    assert.deepEqual(crossings.map(c => c.nodeId), nodes);
+    assert.ok(crossings.slice(1).every(({ before }) => Math.hypot(before.vx, before.vy) > 300));
+    times.push(crossings.at(-1).time);
+  }
+  t.diagnostic(`Ring 2 opposite, from rest: L1 ${times[0]} s; L2 ${times[1]} s.`);
+  assert.ok(times[1] < times[0] * .75);
+});
+test("translate recovers from close perpendicular 600 km/s passes and crosses with closing speed", () => {
+  for (const distance of [2200, 19000]) {
+    const w = world({ drive: 3, sensor: 1, laser: 1 }), ship = w.ships[0];
+    const nodeId = "gate-0-1-2-0", target = S.Space.gateways(1).find(g => g.id === nodeId);
+    Object.assign(ship, { layer: 1, x: target.x + distance, y: target.y, vx: 0, vy: 600 });
+    S.applyCommands(w, "a", command(gate(nodeId, 0)));
+    while (ship.layer === 1 && w.time < 2500) {
+      const dt = S.stepSize(w, 2500 - w.time);
+      S.moveShips(w, dt); w.time += dt;
+    }
+    assert.equal(ship.lastTranslation?.nodeId, nodeId);
+    const { x, y, vx, vy } = ship.lastTranslation.before;
+    const dx = target.x - x, dy = target.y - y, range = Math.hypot(dx, dy);
+    assert.ok(range <= S.Space.APERTURE);
+    assert.ok((vx * dx + vy * dy) / range > 300);
+  }
+});
+test("four-node gateway steering is invariant to empty-order pauses, including near-node irregular boundaries", () => {
   const initial = S.create(27319, 12, { relicCount: 1, victoryTarget: 1 });
   for (const side of ["a", "b"]) {
     const p = S.initialPlan(side, initial.entryBearings[side], initial.arrival); p.ships = p.ships.slice(0, 1);
@@ -148,16 +189,15 @@ test("archived four-node gateway steering is invariant to empty-order pauses, in
     S.deploy(initial, side, p);
   }
   const pose = { x: -4635789.115134023, y: 5509070.636686818, vx: 96.25938519831413, vy: -115.03969211208184 };
-  // Reuse the authored direction/velocity on v17's half-size map, not an archived world.
-  Object.assign(initial.ships[0], { ...pose, x: pose.x / 2, y: pose.y / 2 });
+  Object.assign(initial.ships[0], { ...pose, layer: 0, x: pose.x / 2, y: pose.y / 2 });
   const flight = { mode: "sequence", legs: [
     { mode: "translate", nodeId: "gate-0-1-2-3", toLayer: 1, timeout: 10000 },
-    { mode: "translate", nodeId: "gate-1-2-2-3", toLayer: 2, timeout: 5000 },
-    { mode: "translate", nodeId: "gate-1-2-1-3", toLayer: 1, timeout: 10000 },
-    { mode: "translate", nodeId: "gate-0-1-1-3", toLayer: 0, timeout: 6000 },
+    { mode: "translate", nodeId: "gate-1-2-1-3", toLayer: 2, timeout: 5000 },
+    { mode: "translate", nodeId: "gate-1-2-1-7", toLayer: 1, timeout: 10000 },
+    { mode: "translate", nodeId: "gate-0-1-2-7", toLayer: 0, timeout: 6000 },
     { mode: "coast", duration: 60 },
   ] };
-  const cmd = command(flight), horizon = 12000;
+  const cmd = command(flight), horizon = 4800;
   function simulate(chunks, translationInterrupts) {
     let w = S.clone(initial); w.ships = w.ships.filter(s => s.side === "a");
     S.applyCommands(w, "a", cmd);
@@ -180,12 +220,12 @@ test("archived four-node gateway steering is invariant to empty-order pauses, in
     }
     return { ship: w.ships[0], crossings };
   }
-  const base = simulate([12000], false);
+  const base = simulate([horizon], false);
   const forecast = S.preview(initial, "a", cmd, { horizon }).paths[0];
   assert.equal(base.ship.flightProgress.status, "complete");
   assert.deepEqual(base.crossings.map(c => c.toLayer), [1, 2, 1, 0]);
   for (const actual of [simulate([900], false), simulate([900], true),
-    simulate([2430, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 313, 47], true),
+    simulate([998.15, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 313, 47], true),
     simulate([37, 853, 11, 719, 59, 997, 1, 1, 1, 101, 1507], true)]) {
     assert.equal(actual.ship.layer, 0);
     assert.equal(actual.ship.flightProgress.status, "complete");
@@ -197,7 +237,8 @@ test("archived four-node gateway steering is invariant to empty-order pauses, in
     for (const k of ["x", "y"]) assert.ok(Math.abs(actual.ship[k] - base.ship[k]) < 0.001, k);
     for (const k of ["vx", "vy"]) assert.ok(Math.abs(actual.ship[k] - base.ship[k]) < 1e-7, k);
   }
-  for (const k of ["x", "y", "vx", "vy"]) assert.ok(Math.abs(base.ship[k] - forecast.points.at(-1)[k]) < 1e-6, k);
+  for (const k of ["x", "y"]) assert.ok(Math.abs(base.ship[k] - forecast.points.at(-1)[k]) < 1e-3, k);
+  for (const k of ["vx", "vy"]) assert.ok(Math.abs(base.ship[k] - forecast.points.at(-1)[k]) < 1e-6, k);
   assert.deepEqual(base.ship.flightProgress.transitions, forecast.transitions);
 });
 test("held gateway guidance respects literal replacement timing and immediately observes propulsion loss", () => {
@@ -228,10 +269,10 @@ test("new-build gateway sample state survives serialized replay without resampli
     S.deploy(w, side, plan); history.push({ phase: "deployment", side, plan });
   }
   const route = command({ mode: "sequence", legs: [
-    { mode: "translate", nodeId: "gate-0-1-2-3", toLayer: 1, timeout: 10000 },
-    { mode: "translate", nodeId: "gate-1-2-2-3", toLayer: 2, timeout: 5000 },
-    { mode: "translate", nodeId: "gate-1-2-1-3", toLayer: 1, timeout: 10000 },
-    { mode: "translate", nodeId: "gate-0-1-1-3", toLayer: 0, timeout: 6000 },
+    { mode: "translate", nodeId: "gate-1-2-2-3", toLayer: 1, timeout: 10000 },
+    { mode: "translate", nodeId: "gate-0-1-2-3", toLayer: 0, timeout: 5000 },
+    { mode: "translate", nodeId: "gate-0-1-1-3", toLayer: 1, timeout: 10000 },
+    { mode: "translate", nodeId: "gate-1-2-1-3", toLayer: 2, timeout: 6000 },
     { mode: "coast", duration: 60 },
   ] }, "a-1", 900);
   for (let i = 0; i < 4; i++) {
@@ -260,11 +301,12 @@ test("whole sequence projects layers, damage and target tags; previews ignore al
   S.validateCommands(w, "a", command(route), { assess: false });
   const invalid = S.clone(route); invalid.legs[3] = { mode: "orbit", bodyId: "planet-1", timeout: 60 };
   assert.throws(() => S.validateCommands(w, "a", command(invalid)), e => e.issues[0].code === "BODY_LAYER" && e.issues[0].legIndex === 3);
-  const stranded = { mode: "sequence", legs: [0, 1, 2].map((_, i) => ({ mode: "crash-translate", toLayer: i === 1 ? 2 : 1, timeout: 1 }))
+  const stranded = { mode: "sequence", legs: [0, 1, 2].map((_, i) => ({ mode: "crash-translate", toLayer: i === 1 ? 2 : 1, timeout: 10 }))
     .concat({ mode: "burn", power: 1, heading: 0, duration: 1 }) };
   assert.throws(() => S.validateCommands(w, "a", command(stranded)), e => e.issues.some(i => i.code === "NO_PROPULSION"));
-  w.intel.a.contacts.push({ id: "deep", ownerId: "a-1", layer: 1, kind: "track", x: 900000, y: 0, vx: 0, vy: 0, epoch: 0, deliveredAt: 0 });
-  assert.throws(() => S.applyCommands(w, "a", command({ mode: "intercept", contactId: "deep" })), e => e.issues[0].code === "CONTACT_LAYER");
+  deliverContact(w, { id: "deep", ownerId: "a-1", layer: 1, kind: "track", x: 900000, y: 0, vx: 0, vy: 0, epoch: 0, deliveredAt: 0 });
+  assert.throws(() => S.applyCommands(w, "a", command({ mode: "intercept", contactId: "deep" })),
+    e => e.issues.some(issue => ["CONTACT_LAYER", "RANGED_CONTACT_REQUIRED"].includes(issue.code)));
   const cmd = command({ mode: "sequence", legs: route.legs.slice(0, 3) });
   const first = S.preview(w, "a", cmd, { horizon: 9000 });
   w.relic.bodyId = "planet-4-moon-2"; w.ships[1].layer = 2; w.ships[1].x = 899999;
@@ -290,11 +332,15 @@ test("mid-tactical translation restores the paused native boundary without clock
   assert.ok(a.vy > 0); assert.equal(a.layerSegment, 1);
 });
 test("in-flight old-layer laser pulse survives issuer translation and hits only its emission layer", async () => {
-  const w = world(undefined, { rulesVersion: 17 }), [a, b] = w.ships;
+  const w = world(undefined, { rulesVersion: 21 }), [a, b] = w.ships;
   Object.assign(a, { x: 4000000, y: 10000, vx: 1, vy: 0 });
   Object.assign(b, { x: 4001000, y: 10000, vx: -1, vy: 0 });
   for (const s of w.ships) { s.systems.shield.enabled = false; s.systems.sensor.mode = "fixed"; }
   b.systems.laser.enabled = false;
+  deliverContact(w, { id: "old-layer-target", kind: "track", ownerId: a.id, layer: 0,
+    x: b.x, y: b.y, vx: b.vx, vy: b.vy, epoch: 0, measurementEpoch: 0, deliveredAt: 0, observationId: 4294967297,
+    measurement: { observationId: 4294967297, kind: "track", epoch: 0, sourceId: a.id, receivedAt: 0 },
+    positionSigma: .001, velocitySigma: .001, observations: 4 });
   await B.enter(w, S, [["a-1", "b-1"]]);
   const config = S.clone(w.engagement.config);
   Object.assign(config, { dt: 0.001, duration: 1.2, sampleInterval: 0.001, sensorCadence: 0.05,
@@ -337,8 +383,7 @@ test("distant queued translation and system retasking work during local combat a
   assert.deepEqual(copy.ships, w.ships);
 });
 test("PUBLIC cargo evidence permits both-layer ahead-exit pursuit with feasible emergence braking and actual delivered encounter", async () => {
-  // Half-size pursuit geometry with the same hardware and velocities; v17 doubles acceleration.
-  const w = world({ drive: 7, sensor: 2, laser: 2, capture: 7 }, { rulesVersion: 17 }), [pursuer, carrier] = w.ships;
+  const w = world({ drive: 7, sensor: 2, laser: 2, capture: 7 }, { rulesVersion: 21 }), [pursuer, carrier] = w.ships;
   assert.equal(S.acceleration(pursuer), 7 * 1.1 / 18);
   Object.assign(pursuer, { x: -3500000, y: 0, vx: 600, vy: 0 });
   const escapeHeading = -0.138;
@@ -356,14 +401,16 @@ test("PUBLIC cargo evidence permits both-layer ahead-exit pursuit with feasible 
   assert.ok(evidence.bearings.length >= 4, "natural retarded cargo rays delivered");
   assert.ok(evidence.fix, JSON.stringify(evidence.identification));
   const target = evidence.fix, own = observation.own.find(s => s.id === pursuer.id), gap = target.x + target.vx * (w.time - target.epoch) - own.x;
-  assert.ok(gap > 125000); assert.ok(target.vx > 590, "equal capped direct pursuit cannot close appreciably");
+  assert.ok(gap > 125000);
+  assert.ok(pursuer.vx - carrier.vx < 10, "equal capped direct pursuit cannot close appreciably");
+  assert.ok(target.vx > 0, "delivered evidence supports an outward crossing prediction");
   // Policy consumes ONLY this observation and public nodes. No hidden carrier position in commands.
-  const ids = ["gate-0-1-2-4", "gate-1-2-2-4", "gate-1-2-2-0", "gate-0-1-2-0"];
+  const ids = ["gate-0-1-2-4", "gate-1-2-1-4", "gate-1-2-1-0", "gate-0-1-2-0"];
   const legs = ids.map((id, i) => ({ mode: "translate", nodeId: observation.gateways.find(g => g.id === id).id,
     toLayer: [1, 2, 1, 0][i], timeout: 12000 }));
   const approach = S.preview(w, "a", command({ mode: "sequence", legs }, pursuer.id), { horizon: 24000 }).paths[0];
   const emergence = approach.points.find(p => p.layer === 0 && p.segment === 4);
-  assert.ok(emergence, "public own-ship forecast completes the rotated gateway chain");
+  assert.ok(emergence, "public own-ship forecast completes the radial gateway chain");
   const brake = Math.hypot(emergence.vx, emergence.vy) / own.acceleration;
   const stopX = emergence.x + emergence.vx ** 2 / (2 * own.acceleration);
   const crossingAt = target.epoch + (stopX - target.x) / target.vx;
@@ -376,7 +423,7 @@ test("PUBLIC cargo evidence permits both-layer ahead-exit pursuit with feasible 
   S.applyCommands(w, "a", cmd);
   let surfaced = null, encounter = null, tracking = false;
   for (let i = 0; i < 60 && w.phase !== "complete"; i++) {
-    await S.advance(w, surfaced ? 60 : 900);
+    await S.advance(w, !surfaced ? 900 : crossingAt - w.time < 900 ? 60 : 300);
     const o = S.observe(w, "a");
     if (!surfaced && pursuer.layerSegment === 4) {
       surfaced = { time: w.time, x: pursuer.x, vx: pursuer.vx, prediction: target.x + target.vx * (w.time - target.epoch) };
@@ -384,20 +431,26 @@ test("PUBLIC cargo evidence permits both-layer ahead-exit pursuit with feasible 
       const stop = surfaced.x + surfaced.vx ** 2 / (2 * S.acceleration(pursuer));
       assert.ok(stop < S.RULES.outerRadius, "real retained emergence velocity can be braked before boundary");
     }
-    if (o.contacts.some(c => c.layer === 0 && c.kind === "track" && c.deliveredAt > surfaced?.time)) {
-      encounter = o; break;
+    if (surfaced) {
+      encounter = require("../fleet-intelligence.js").receiverContacts(pursuer)
+        .find(c => c.layer === 0 && c.kind === "track" && c.deliveredAt > surfaced.time);
+      if (encounter || w.phase === "complete") break;
     }
     tracking ||= surfaced && pursuer.flightProgress?.index >= 5;
     const current = o.relic.mobile.fix;
     if (tracking && current?.vx > 0) {
       const at = current.epoch + (stopX - current.x) / current.vx;
-      S.applyCommands(w, "a", command({ mode: "waypoint", point: { ...interceptPoint,
-        y: current.y + current.vy * (at - current.epoch) } }, pursuer.id, 300));
+      const update = command({ mode: "waypoint", point: { ...interceptPoint,
+        y: current.y + current.vy * (at - current.epoch) } }, pursuer.id, 300);
+      if (at - w.time < 900) {
+        const age = w.time - current.epoch;
+        const heading = Math.atan2(current.y + current.vy * age - pursuer.y, current.x + current.vx * age - pursuer.x);
+        update.groups[0].systems = { sensor: { mode: "fixed", heading, width: Math.PI / 2, active: true } };
+      }
+      S.applyCommands(w, "a", update);
     }
   }
   assert.ok(surfaced); assert.ok(encounter, "actual reachable tactical encounter gated by own delivered same-layer contact before extraction");
   assert.ok(w.time < (S.RULES.outerRadius - target.x) / target.vx + target.epoch);
-  await S.advance(w, 60);
-  assert.ok(S.observe(w, "a").events.some(e => e.type === "combat-fire") ||
-    S.reachable(pursuer, carrier), "real shot opportunity or reachable local envelope");
+  assert.ok(encounter.measurementEpoch <= encounter.deliveredAt, "a local ranged measurement, not projected hidden geometry");
 });

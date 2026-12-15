@@ -1,8 +1,8 @@
 (function (root, factory) {
-  const api = factory();
+  const api = factory(typeof module === "object" && module.exports ? require("./wake-rules.js") : root.CbeamsWakeRules);
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.CbeamsPlayStateSituation = api;
-})(typeof globalThis === "object" ? globalThis : this, function () {
+})(typeof globalThis === "object" ? globalThis : this, function (WakeRules) {
   "use strict";
   function create(ctx, deps) {
 function updatePlanningMemory(current, previous) {
@@ -187,32 +187,82 @@ function lossesSinceBoundary(view, damage = ownDamageSummary(view)) {
       ...(damage.ships.some(r => r.causes.length) ? { lossCauses: damage.ships.filter(r => r.causes.length)
         .slice(0, 6).map(r => ({ shipId: r.shipId, causes: r.causes, basis: r.causeBasis })) } : {}) };
   }
+const earlyWindowFields = ["shortenedByOpponentRequest", "stoppedForOpponentDecision", "noOwnTriggeredInterrupt", "note"];
+const fixedCadenceFields = ["syncGridSeconds", "nextSyncAt", "midWindowWakesRemaining", "maxMidWindowWakes", "incrementApplied", "nextIncrementAt"];
+const fixedWakeFields = ["wake", "wakeAt", "originalEventAt", ...fixedCadenceFields];
+function fixedCadence(view) {
+    const { commandLimits: limits, planningClock: clock, phase } = view.source;
+    if (!limits?.syncGridSeconds) return null;
+    const nextSyncAt = limits.nextSyncAt ?? (Math.floor(view.time / limits.syncGridSeconds + 1e-9) + 1) * limits.syncGridSeconds;
+    return { ...ctx.pick(limits, ["syncGridSeconds", "midWindowWakesRemaining", "maxMidWindowWakes"]), nextSyncAt,
+      ...(phase === "planning" && ctx.finite(clock?.incrementSeconds) ?
+        { ...ctx.pick(clock, ["incrementApplied"]), nextIncrementAt: nextSyncAt } : {}) };
+}
 function rolloutExplanation(view) {
     const rollout = view.source.rollout || view.source.turnReport?.rollout;
     if (!rollout) return null;
-    const shortenedByAgreement = ctx.finite(rollout.requestedDuration) && ctx.finite(rollout.agreedDuration) ?
+    const wake = ["sync-grid", "mid-window-wake", "brief-flyby"].includes(rollout.stopReason) ? rollout.stopReason : null;
+    const grid = fixedCadence(view), ownGrid = !!grid;
+    const wakeAt = rollout.endTime ?? view.source.turnReport?.endTime ?? view.time;
+    let originalEventAt;
+    if (wake === "mid-window-wake") {
+      if (ctx.finite(rollout.originalEventAt)) originalEventAt = rollout.originalEventAt;
+      else
+        for (const rows of [rollout.causes, rollout.deferred]) for (const c of rows || []) {
+          if (c.side && c.side !== view.source.side) continue;
+          const at = c.originalEventAt ?? c.snappedFrom ?? c.at;
+          if (ctx.finite(at) && at <= wakeAt && at < (originalEventAt ?? Infinity)) originalEventAt = at;
+        }
+    }
+    const shortenedByAgreement = ownGrid ? false : ctx.finite(rollout.requestedDuration) && ctx.finite(rollout.agreedDuration) ?
       rollout.requestedDuration - rollout.agreedDuration > 1e-8 : !!rollout.shortenedByAgreement;
-    const continuationStopped = view.source.decisionCadence === "fixed-planning" && view.source.phase !== "complete" &&
+    const continuationStopped = view.source.decisionCadence === "fixed-planning" && (!ownGrid || rollout.authorizedWindows > 1) && view.source.phase !== "complete" &&
       ctx.finite(rollout.actualDuration) && ctx.finite(rollout.agreedDuration) && rollout.actualDuration < rollout.agreedDuration - 1e-8;
+    const early = shortenedByAgreement || ctx.finite(rollout.requestedDuration) && ctx.finite(rollout.actualDuration) &&
+      rollout.requestedDuration - rollout.actualDuration > 1e-8;
+    const reasons = [rollout.stopReason, ...(rollout.causes || []).map(c => c.reason)].filter(Boolean);
+    const stoppedForOpponentDecision = reasons.includes("other-side-decision");
+    const shortenedByOpponentRequest = shortenedByAgreement || reasons.includes("opponent-shortened");
+    const stoppedBeforeAgreement = ctx.finite(rollout.agreedDuration) && ctx.finite(rollout.actualDuration) &&
+      rollout.agreedDuration - rollout.actualDuration > 1e-8;
+    const noOwnTriggeredInterrupt = !ownGrid && early && view.source.phase !== "complete" && !rollout.ownInterrupts?.length &&
+      reasons.every(r => ["agreed-window", "other-side-decision", "opponent-shortened"].includes(r));
+    const note = noOwnTriggeredInterrupt ? stoppedForOpponentDecision ?
+      "The opponent reached a decision point. No own-side evidence triggered the stop, and no own order error was reported." :
+      shortenedByOpponentRequest && !stoppedBeforeAgreement ?
+        "The opponent's shorter sealed request set the agreed horizon. No own-side evidence or order error triggered the early boundary." :
+        "The shared window ended before your request. No own-side evidence triggered the stop, and no own order error was reported." : null;
     return { ...ctx.pick(rollout, ["requestedDuration", "agreedDuration", "actualDuration", "interrupted", "minimumCommanderWindow"]),
       interruptPolicy: view.source.commandLimits?.interruptPolicy ?? null, shortenedByAgreement,
+      ...(ownGrid ? { ...grid, ...(wake ? { wake, wakeAt } : {}),
+        ...(ctx.finite(originalEventAt) ? { originalEventAt } : {}) } : {}),
+      ...(noOwnTriggeredInterrupt ? { noOwnTriggeredInterrupt, note,
+        ...(shortenedByOpponentRequest ? { shortenedByOpponentRequest } : {}),
+        ...(stoppedForOpponentDecision ? { stoppedForOpponentDecision: true } : {}) } : {}),
       ...(rollout.deferred?.length ? { deferred: rollout.deferred.slice(0, 8),
         omittedDeferred: Math.max(0, rollout.deferred.length - 8) } : {}),
       ...(continuationStopped ? { continuationStopped: true } : {}),
-      meaning: rollout.interrupted ? "Execution stopped early at a planning boundary for the listed delivered decision reasons; not a transport failure." :
+      meaning: wake === "mid-window-wake" ? "Own delivered evidence triggered your next 60-second planning tick." :
+        wake === "brief-flyby" ? "Your requested brief-flyby planning tick arrived." :
+        wake === "sync-grid" ? `Your planning decision resumed on the shared ${grid?.syncGridSeconds ?? 600}-second grid.` :
+        noOwnTriggeredInterrupt && (rollout.interrupted || continuationStopped) ? `${note} This is not a transport failure.` :
+        rollout.interrupted ? "Execution stopped early at a planning boundary for the listed delivered decision reasons; not a transport failure." :
         continuationStopped ? "Quiet continuation ended at a planning boundary for the listed decision reasons; the full agreed horizon did not execute." :
         shortenedByAgreement ?
           "The shorter sealed request set the agreed window; it completed normally, not a gameplay interrupt." :
           "The agreed execution window completed normally.",
       recovery: "Read this snapshot's actual elapsed time and own incident report before the next decision; do not resend accepted orders.",
-      causes: (rollout.causes || []).slice(0, 8).map(cause => ({ ...cause,
-        ...({
+      causes: (rollout.causes || []).slice(0, 8).map(cause => {
+        const message = {
           "reachable-contact": { message: "Delivered contact entered the reachable encounter envelope; not confirmation of current weapon range or enemy fire." },
           "survey-evidence": { message: "Delivered survey changed a candidate interpretation. This alone does not revoke a public starting site's qualification; check own capture state." },
-          "own-material-damage": { message: `${cause.cause ? `Own ${cause.cause} loss` : "Material own damage"} stopped execution early; read notices.ownDamage, remaining capability and standing orders before resealing.` },
+          "own-material-damage": { message: `${cause.cause ? `Own ${cause.cause} loss` : "Material own damage"} reported; read notices.ownDamage, remaining capability and standing orders before resealing.` },
           "own-shield-depleting": { message: "Own shield reserve nearly depleted under sustained incoming energy while propulsion remains; read combat.shields (charge trend, facing, incoming rate/bearings) and decide whether to withdraw, re-face or accept. Advisory, not an order." },
           "own-physical-change": { message: `${cause.cause ? `Own ${cause.cause} loss reported` : "Own physical damage or hardware loss reported"}; read notices.ownDamage and exact incident pages. Opposing source identity may be unknown.` },
-        }[cause.reason] || {}) })), omittedCauses: Math.max(0, (rollout.causes?.length || 0) - 8) };
+        }[cause.reason]?.message ?? cause.message;
+        const when = ctx.eventTimeLabel(view, cause.originalEventAt ?? cause.snappedFrom ?? cause.at ?? cause.time);
+        return { ...cause, ...(message ? { message: when ? `${when}: ${message}` : message } : {}) };
+      }), omittedCauses: Math.max(0, (rollout.causes?.length || 0) - 8) };
   }
 function combatSummary(view) {
     const report = view.source.turnReport, counts = report?.counts;
@@ -415,57 +465,9 @@ function ownCombatHulls(view, report) {
           !pulses && withheld["pulse-reach"] ? { recovery: "Targets were beyond pulse reach; close range or retarget a nearer delivered track." } : {}) }];
     }).sort((a, b) => b.pulses - a.pulses || b.damage[0] - a.damage[0] || a.shipId.localeCompare(b.shipId));
   }
-function situationBoard(view, context = {}, full = false) {
-    const sites = view.publicRelicSites.map(site => {
-      const row = ctx.siteRow(view, site), prior = context.current?.boardSites?.find(s => s.bodyId === site.bodyId);
-      const lastCoveredEpoch = row.coverage.receivers.length ? view.time : prior?.lastCoveredEpoch ?? null;
-      row.lastMeasurementEpoch = row.lastMeasurementEpoch ?? prior?.lastMeasurementEpoch ?? null;
-      row.lastMeasurementAgeSeconds = row.lastMeasurementEpoch === null ? null : view.time - row.lastMeasurementEpoch;
-      row.coverage = { ...row.coverage, lastCoveredEpoch,
-        status: row.coverage.receivers.length ? "nominal-receiver-reach" : lastCoveredEpoch === null ?
-          "no covering receiver reported; occupancy unknown" : `no nominal receiver coverage since t=${lastCoveredEpoch}; occupancy unknown` };
-      return row;
-    });
-    const hulls = ctx.boardHulls(view, context), groups = [...new Set(hulls.map(h => `${h.status}:L${h.layer}`))].map(id => {
-      const members = hulls.filter(h => `${h.status}:L${h.layer}` === id), nav = members[0];
-      const range = key => { const n = members.map(h => h[key]).filter(ctx.finite); return n.length ? [Math.min(...n), Math.max(...n)] : null; };
-      return { id, status: nav.status, layer: nav.layer, count: members.length,
-        attention: [...new Set(members.flatMap(h => h.attention))], radiusKm: range("radiusKm"),
-        boundaryKm: nav.boundaryKm, boundaryRatio: range("boundaryRatio"),
-        outside: members.filter(h => h.boundary === "outside").length,
-        radialVelocityKmPerSecond: range("radialVelocityKmPerSecond"), idleSeconds: range("idleSeconds"),
-        orderAgeSeconds: range("orderAgeSeconds"), flightProgramAgeSeconds: range("flightProgramAgeSeconds"),
-        nearestGateway: { distanceKm: (() => { const n = members.map(h => h.nearestGateway?.distanceKm).filter(ctx.finite); return n.length ? [Math.min(...n), Math.max(...n)] : null; })(),
-          etaClasses: [...new Set(members.map(h => h.nearestGateway?.etaClass ?? "unknown"))] },
-        relicRoutes: view.publicRelicSites.map(site => {
-          const rows = members.map(h => h.relicRoutes.find(r => r.bodyId === site.bodyId));
-          const n = rows.map(r => r?.distanceKm).filter(ctx.finite);
-          return { bodyId: site.bodyId, distanceKm: n.length ? [Math.min(...n), Math.max(...n)] : null,
-            etaClasses: [...new Set(rows.map(r => r?.etaClass ?? "unknown"))] };
-        }), ships: members,
-        inspect: { kind: "board", id, facet: "groups" } };
-    }).sort((a, b) => {
-      const priority = g => g.attention.includes("outside-boundary") ? 0 : g.attention.includes("coasting-away") ? 1 : g.attention.length ? 2 : 3;
-      return priority(a) - priority(b) || a.id.localeCompare(b.id);
-    });
-    const comparison = ctx.changes(context.current || ctx.semanticSnapshot(view, context), context.baseline, context);
-    const relevant = comparison.changes.filter(c => c.subject === "contacts" || c.subject === "ships" && ["alive", "owned-hardware", "failure", "program"].includes(c.field))
-      .sort((a, b) => Number(b.subject === "ships") - Number(a.subject === "ships") ||
-        Number(/index/.test(b.field)) - Number(/index/.test(a.field)));
-    return { schema: "commander-board/1", sites, hullGroups: groups, changes: { status: comparison.status,
-      baselineEpoch: context.baseline?.epoch ?? null, items: relevant.slice(0, 4).map(row => ({
-        ...ctx.pick(row, ["subject", "id", "field", "details", "interpretation"]),
-        ...(["alive", "failure"].includes(row.field) ? ctx.pick(row, ["before", "after"]) : {}) })),
-      total: relevant.length, omitted: Math.max(0, relevant.length - 4),
-      bySubject: Object.fromEntries([...new Set(relevant.map(row => row.subject))]
-        .map(subject => [subject, relevant.filter(row => row.subject === subject).length])),
-      inspect: { kind: "changes", facet: "full", snapshotId: comparison.snapshotId },
-      values: "Before/after values remain in the named changes pages." },
-      combat: combatSummary(view), meaning: "Coasting/reserve is valid. Unknown occupancy is not empty; nominal coverage is not detection. Details page by board/site/group ID." };
-  }
-function decisionReview(view, command, issues = [], assessment = {}, strikeShipIds) {
+function decisionReview(view, command, issues = [], assessment = {}, strikeShipIds, draftId) {
     command ??= {};
-    const coverage = deps.Commands.orderCoverage(view.own, command, view.time, strikeShipIds);
+    const coverage = deps.Commands.orderCoverage(view.own, command, view.time, strikeShipIds, view);
     const rescue = ctx.rescueReadiness(view, command);
     const terminals = view.own.filter(s => s.alive !== false).map(s => ctx.terminalReadiness(view, s, command)).filter(Boolean);
     if (command.reconfigure?.length) view = { ...view, own: deps.Commands.projectTopology(view.own, command) };
@@ -474,7 +476,7 @@ function decisionReview(view, command, issues = [], assessment = {}, strikeShipI
     const review = { commitOccurred: false, decision: "whole-decision-atomic", coverage,
       rescueReadiness: rescue, terminalReadiness: terminals, captainCoverage: captainCoverage(view, command), warnings: deps.Commands.idleWarnings(coverage)
       .map(w => ({ ...w, correctiveCall: { ...w.correctiveCall, snapshotId: ctx.snapshot(view) } }))
-      .concat(ctx.sectorObstruction(view), ctx.shieldFireWarnings(view, command), ctx.guidanceWarnings(view, command), ctx.reflexWarnings(view, command), ctx.defenceWarnings(view, command), ctx.jammingWarnings(view, command)),
+      .concat(ctx.sectorObstruction(view), ctx.shieldFireWarnings(view, command), ctx.guidanceWarnings(view, command), ctx.reflexWarnings(view, command, undefined, { draftId }), ctx.defenceWarnings(view, command), ctx.jammingWarnings(view, command)),
       sealReview: sealReview(view, command, assessment.valid ?? (issues.length ? false : null), payloads, coverage),
       omittedHulls: "Unaddressed commandable hulls block sealing; explicitly continue, hold or order each hull.",
       ships: hulls.filter(row => {
@@ -489,9 +491,9 @@ function decisionReview(view, command, issues = [], assessment = {}, strikeShipI
           (diagnostic.severity === "information" ? information : warnings).push(diagnostic);
         const terminal = terminals.find(r => r.shipId === ship.id), rescueRows = rescue.filter(r => r.shipId === ship.id);
         if (terminal?.reasons.length) warnings.push(ctx.terminalWarning(terminal));
-        for (const row of rescueRows) if (row.current.status !== "ready" || row.modeConflict) warnings.push({
+        for (const row of rescueRows) if (row.current.status !== "ready") warnings.push({
           code: "RESCUE_COUPLING_REQUIRED", shipId: ship.id,
-          message: `Rescue ${row.targetId}: ${row.current.status}; ${row.current.dwellSeconds ?? "unknown"}/${row.prerequisites.continuousSeconds}s coupling.${row.modeConflict ? ` ${row.modeConflict}.` : ""} A partial transfer needs local-fleet readiness at a boundary.`,
+          message: `Rescue ${row.targetId}: ${row.current.status}; ${row.current.dwellSeconds ?? "unknown"}/${row.prerequisites.continuousSeconds}s coupling. Hardware moves only after coupling.`,
           recovery: row.recovery });
         const threats = payloads.filter(r => r.exposed.some(h => h.shipId === ship.id));
         if (threats.length) {
@@ -525,7 +527,8 @@ function decisionReview(view, command, issues = [], assessment = {}, strikeShipI
         const timeline = ctx.shieldTimeline({ ...view, own: [ship] }, command)[0];
         if (timeline) warnings.push(...ctx.shieldTimelineWarnings([timeline]));
         let fireAssessment;
-        const fireGates = assessment.fireGates?.find(g => g.shipId === ship.id) || ctx.fireGateView(view, ship, command);
+        const assessedFireGates = assessment.fireGates?.find(g => g.shipId === ship.id);
+        const fireGates = assessedFireGates || ctx.fireGateView(view, ship, command);
         if (fireGates?.unlisted?.allListedIneligible) warnings.push({ code: "LASER_LIST_EXCLUDES_ELIGIBLE", shipId: ship.id, at: view.time,
           message: `Every listed laser target is ineligible; unlisted delivered tracks ${fireGates.unlisted.eligible.map(r => r.localId).join(", ")} qualify now.`,
           recovery: "Apply correctiveCall to append them, or set laser mode:'auto'. Conditional forecast, not a shot.",
@@ -533,12 +536,13 @@ function decisionReview(view, command, issues = [], assessment = {}, strikeShipI
         const stationCapture = ctx.stationCaptureStatus(view, ship);
         if (intents.length) {
           warnings.push(...ctx.shieldFireWarnings({ ...view, own: [ship] }, command), ...ctx.shieldCoverageWarnings(coverage ? [coverage] : []));
-          const contacts = ctx.engagementContacts(view, ship);
-          const candidates = intents.flatMap(intent => {
-            const selected = intent.mode === "track" ? (intent.targetIds || [intent.targetId]).filter(Boolean)
-              .map(id => ctx.canonicalContact(view, id, ship.id)) : contacts;
-            return (selected.length ? selected : [null]).map(c => ctx.engagementForecast(view, ship, intent, c));
-          });
+          const listed = intents.filter(i => i.mode === "track").flatMap(intent =>
+            (intent.targetIds || [intent.targetId]).filter(Boolean).map(id =>
+              ctx.engagementForecast(view, ship, intent, ctx.canonicalContact(view, id, ship.id))));
+          const contacts = intents.some(i => i.mode !== "track") ? ctx.engagementContacts(view, ship) : [];
+          const automatic = intents.filter(i => i.mode !== "track").flatMap(intent =>
+            contacts.map(contact => ctx.engagementForecast(view, ship, intent, contact)));
+          const candidates = [...listed, ...automatic];
           const changedFlight = (topology.length > 0 || patches.some(p => p.flight)) &&
             candidates.some(c => !["unresolved", "unavailable"].includes(c.status));
           const changedGates = changedFlight || patches.some(p => p.systems?.shield ||
@@ -547,19 +551,18 @@ function decisionReview(view, command, issues = [], assessment = {}, strikeShipI
             Object.keys(p.moduleMissions || {}).some(id => ship.inventory?.some(m => m.id === id && ["laser", "shield"].includes(m.type))));
           if (!changedGates && candidates.some(c => c.status === "eligible"))
             fireAssessment = { status: "eligible", at: view.time, settings: "unchanged-by-patch", scope: "current receiver-local forecast" };
-          if (candidates.length && (changedGates || !candidates.some(c => c.status === "eligible"))) {
-            const assessed = assessment.fireGates?.find(g => g.shipId === ship.id);
-            const unknown = !assessed && (changedGates || candidates.some(c => c.status === "unavailable"));
-            if (assessed) fireAssessment = { status: assessed.rows.some(r => r.status === "eligible") ? "eligible" : "blocked",
-              at: view.time, settings: "proposed-boundary", scope: assessed.basis };
-            if (!assessed || !assessed.rows.some(r => r.status === "eligible")) warnings.push({ code: unknown ? "FIRE_ELIGIBILITY_UNASSESSED" : "NO_ELIGIBLE_TARGET", shipId: ship.id,
+          if (listed.length && (assessedFireGates || changedGates || !listed.some(c => c.status === "eligible")) ||
+              !listed.length && changedGates && automatic.some(c => c.status === "eligible")) {
+            const unknown = assessedFireGates ? assessedFireGates.omittedTargets > 0 || assessedFireGates.rows.some(r => r.status === "unavailable") :
+              changedGates || listed.some(c => c.status === "unavailable");
+            if (!assessedFireGates?.rows.some(r => r.status === "eligible") && (unknown || listed.length)) warnings.push({ code: unknown ? "FIRE_ELIGIBILITY_UNASSESSED" : "NO_ELIGIBLE_TARGET", shipId: ship.id,
               at: view.time, scope: "Current receiver-local conditional designation forecasts for this selection; not last-window pulses.",
               message: unknown ? "Current evidence cannot establish eligibility under the proposed settings." :
                 "No selected receiver-local candidate has a current eligible conditional solution.",
               recovery: "Read fireGates here; inspect ship facet acquisition for aliases, original age, probability, reach and lane gates. preview_draft assesses approach geometry. Accepted intent does not guarantee fire." });
           }
         }
-        if (assessment.fireGates?.some(g => g.shipId === ship.id)) fireAssessment = {
+        if (assessedFireGates) fireAssessment = {
           status: fireGates.rows.some(r => r.status === "eligible") ? "eligible" : "blocked", at: view.time,
           settings: "proposed-boundary", scope: fireGates.basis };
         const effectiveOrders = deps.Commands.effectiveOrderTable(ship, { patch: ctx.defencePatch(ship, command),
@@ -593,7 +596,7 @@ function decisionReview(view, command, issues = [], assessment = {}, strikeShipI
     review.warnings.push(...review.ships.flatMap(row => row.warnings.filter(w =>
       ["CAPTAIN_STANDING_REMOVED", "RANGING_NO_LIVE_SENSOR", "LASER_DESIGNATIONS_STALE", "SHIELD_BANKS_EMPTY",
         "FIRE_ELIGIBILITY_UNASSESSED", "NO_ELIGIBLE_TARGET", "WEAPON_RANGE_INADEQUATE", "EFFECTIVE_SETTING_SHADOWED",
-        "CAPTAIN_CUE_PROTECTED", "CAPTAIN_WRITE_BLOCKED"].includes(w.code))));
+        "CAPTAIN_RESPONSE_UNAVAILABLE"].includes(w.code))));
     review.plan = planSummary(view, command, review);
     return Object.assign({ plan: review.plan }, review);
   }
@@ -729,7 +732,7 @@ function planSummary(view, command = {}, review = null) {
       const live = (ship.inventory || []).filter(m => m.hp > 0), has = type => live.filter(m => m.type === type).length;
       const decision = groups.some(deps.Commands.hasOrder) ? "new-order" : command.hold?.includes(ship.id) ? "hold" :
         command.continue?.includes(ship.id) ? "continue" : "unaddressed";
-      const idle = deps.Commands.taskSummary(ship, view.time).task === "idle-coast";
+      const idle = deps.Commands.taskSummary(ship, view.time, view).task === "idle-coast";
       const conversation = ship.officerRouting?.mode === "captain-default" || ship.officerRouting?.available?.conversation === true;
       const reviewed = review?.ships?.find(r => r.shipId === ship.id);
       const obstruction = reviewed?.warnings?.find(w => w.code === "OWN_SHIELD_FIRE_OBSTRUCTION");
@@ -888,7 +891,7 @@ function validationSummary(full, budget = 4096) {
         slots: full.formed.reduce((n, row) => n + row.slots.length, 0),
         detail: "validate_draft detail:true formed[] gives every ship ID, laser posture and exact pose." } } : {}),
       ...(plan ? { plan: { ...plan, rows: [], omitted: 0 } } : {}),
-      ...ctx.pick(full, ["spent", "unspent", "duration", "forecastCoverage", "mustSee", "firstBlocker"]),
+      ...ctx.pick(full, ["spent", "unspent", "duration", "forecastCoverage", "mustSee", "firstBlocker", "recovery"]),
       ...(full.defaults?.length ? { defaults: { rows: [], total: full.defaults.length, omitted: full.defaults.length,
         meaning: "Filled omitted deployment settings; explicit values are unchanged. detail:true returns every value." } } : {}),
       commitOccurred: false, ...ctx.pick(full, ["draftId", "revision", "snapshotId", "hash"]),
@@ -927,7 +930,7 @@ function validationSummary(full, budget = 4096) {
       ...(full.forecast ? { forecast: full.forecast.map(f => [f.shipId, f.status ?? null]) } : {}),
       ...(full.routeAssessment ? { routes: full.routeAssessment.paths.map(p => [p.shipId, p.goalReachedAt]) } : {}),
       ...(full.captainPolicy ? { captainPolicy: [],
-        captainLatency: "reflex: no model, next own review; Decision1: ~2–3 s wall, 0 s simulated; captain: ~25–60 s wall, applies wake + rounds×5 s simulated. The match pauses while officers decide: wall time is session time, not enemy time." } : {}),
+        captainLatency: "reflex: no model, next own review; Decision1 (warm): ~0.3–1 s wall, 0 s simulated; captain: ~25–60 s wall, applies wake + rounds×5 s simulated. The match pauses while officers decide: wall time is session time, not enemy time." } : {}),
       issues: [], warnings: [], ...(information.length ? { information: [] } : {}), ...(full.stations?.length ? { stations: [] } : {}),
       omitted: { issueRows: 0, warningRows: 0, ...(information.length ? { informationRows: 0 } : {}), ...(full.captainPolicy ? { captainRows: full.captainPolicy.length } : {}),
         ...(effectiveModules ? { effectiveModules } : {}),
@@ -1101,6 +1104,18 @@ function validationSummary(full, budget = 4096) {
       result.omitted.stationRows--;
       if (ctx.bytes(result) > budget) { result.stations.pop(); result.omitted.stationRows++; }
     }
+    const doctrineReviews = (review?.ships || []).filter(ship => ship.effectiveOrders?.doctrines?.length);
+    if (doctrineReviews.length) {
+      result.doctrines = { rows: [], omitted: doctrineReviews.length, detail: exactReview };
+      for (const ship of doctrineReviews.slice(0, 4)) {
+        const doctrines = ship.effectiveOrders.doctrines;
+        result.doctrines.rows.push({ shipId: ship.shipId, status: ship.fields.includes("captain") ? "draft-not-installed" : "installed",
+          active: doctrines.find(d => d.active) ?? null, total: doctrines.length });
+        result.doctrines.omitted--;
+        if (ctx.bytes(result) > budget) { result.doctrines.rows.pop(); result.doctrines.omitted++; break; }
+      }
+      if (ctx.bytes(result) > budget) delete result.doctrines;
+    }
     const tableRows = (review?.ships || []).flatMap(ship => (ship.effectiveOrders?.rows || []).map(row => ({ shipId: ship.shipId, ...row })));
     if (tableRows.length) {
       result.effectiveOrders = { rows: [], totalModules: tableRows.length, omittedModules: tableRows.length,
@@ -1127,7 +1142,11 @@ function planHazards(view, command = {}, full = {}, limit = 4) {
     const rows = [...(full.issues || []), ...(full.warnings || [])], horizon = command.duration ?? 600;
     const blast = view.rules?.combat?.blastRadius ?? view.rules?.blastRadius ?? 12;
     const live = view.own.filter(s => s.alive !== false && [s.x, s.y].every(ctx.finite));
-    const groupFlight = ship => (command.groups || []).find(g => (g.shipIds || []).includes(ship.id))?.flight || ctx.active(ship);
+    const remaining = ship => {
+      const flight = (command.groups || []).find(g => (g.shipIds || []).includes(ship.id))?.flight;
+      return deps.Commands.remainingExecutableLegs(flight ? { ...ship, flight, flightProgress: undefined } : ship,
+        flight ? undefined : view.time);
+    };
     const cpa = (a, b, start = 0) => {
       const dx = b.x - a.x, dy = b.y - a.y, vx = (b.vx || 0) - (a.vx || 0), vy = (b.vy || 0) - (a.vy || 0), v2 = vx * vx + vy * vy;
       const t = Math.min(horizon, Math.max(start, v2 > 0 ? -(dx * vx + dy * vy) / v2 : 0));
@@ -1143,13 +1162,12 @@ function planHazards(view, command = {}, full = {}, limit = 4) {
     const friendlyBeam = rows.filter(r => r.code === "FRIENDLY_BEAM_OBSTRUCTION").map(r => ({ shooterId: r.shipId, blockerId: r.blockerId,
       lane: r.lane, ...(ctx.finite(r.clearAt) ? { clearAt: r1(r.clearAt) } : {}) }));
     const near = view.rules?.engagementRange ?? 2000, tracks = c => c.kind === "track" &&
-      [c.x, c.y, c.vx, c.vy].every(ctx.finite) && (ctx.contactAge(view, c) ?? Infinity) <= 180;
+      ctx.hasRangedPosition(c) && [c.vx, c.vy].every(ctx.finite) && (ctx.contactAge(view, c) ?? Infinity) <= 180;
     const contacts = live.flatMap(ship => ctx.engagementContacts(view, ship).filter(c => tracks(c) && (c.layer ?? 0) === (ship.layer ?? 0))
       .map(c => { const r = cpa(ship, at(c)); return { shipId: ship.id, contactId: c.id, cpaKm: r1(r.d), cpaInSeconds: r1(r.t), closing: r.closing }; }))
       .filter(r => r.closing && r.cpaKm <= near).map(({ closing, ...r }) => r).sort((a, b) => a.cpaKm - b.cpaKm || a.cpaInSeconds - b.cpaInSeconds);
     const blastRows = live.flatMap(ship => {
-      const flight = groupFlight(ship), legs = flight.mode === "sequence" ? flight.legs || [] : [flight];
-      const strike = legs.find(l => l?.mode === "strike");
+      const strike = remaining(ship).find(l => l.mode === "strike");
       if (!strike || !operational(ship, "warhead")) return [];
       const friends = live.filter(f => f.id !== ship.id && (f.layer ?? 0) === (ship.layer ?? 0));
       const out = friends.filter(f => Math.hypot(f.x - ship.x, f.y - ship.y) <= blast)
@@ -1259,6 +1277,9 @@ function officerRollout(view, ship, command, unavailable) {
   }
 function captainPolicyCard(view, ship, program, authored, { packet, review, patch } = captainPolicyProbe(view, ship, program, authored)) {
     const card = deps.CaptainOrders.policyCard(program, packet, review);
+    const doctrines = deps.CaptainOrders.doctrineSummaries(program, patch?.captain ? undefined :
+      ship.doctrineState ?? ship.captain?.doctrineState);
+    if (doctrines.length) card.doctrines = doctrines;
     card.state = patch?.captain || patch?.briefing ? view.source.submitted ? "sealed" : "staged" : "installed";
     if (patch?.captain) card.installed = { preset: ship.captain?.program?.preset || null,
       tier: deps.CaptainOrders.programClass(ship.captain?.program, { installed: true,
@@ -1277,7 +1298,7 @@ function captainPolicyCard(view, ship, program, authored, { packet, review, patc
     if (operational(ship, "laser") && (packet.contacts.some(c => c.kind === "bearing") ||
         ship.incomingBeams?.groups?.some(g => ctx.finite(g.bearing) && view.time >= g.lastAt && view.time - g.lastAt <= 30)) &&
         !packet.contacts.some(c => c.kind === "track" &&
-          [c.x, c.y].every(ctx.finite) && ctx.contactState(view, c) === "current")) {
+          ctx.hasRangedPosition(c) && ctx.contactState(view, c) === "current")) {
       card.feasibility = { reason: "bearing-only-no-range", message: "Lasers need delivered range, not a bearing.",
         correctiveCall: { tool: "inspect", arguments: { kind: "ship", id: ship.id, facet: "resources" } },
         options: operational(ship, "sensor") ? "Compose range-the-shooter or cue an active narrow sensor; separated receivers can cross-fix." :
@@ -1324,7 +1345,7 @@ function regions(view) {
 function attentionKinds(ship, view) {
     const result = [];
     if (ship.flightProgress?.status === "failed" || ship.flightProgress?.failure) result.push("failed");
-    if (ship.captain?.attention || officerFailing(ship)) result.push("officer");
+    if (captainAttention(ship, view) || officerFailing(ship, view)) result.push("officer");
     if (ship.captain?.flightRecovery) result.push("recovery");
     if (view && ctx.driftingOrder(view, ship)) result.push("idle-drift");
     if (view && ctx.captureAttention(view, ship).length) result.push("capture-stalled");
@@ -1399,40 +1420,30 @@ function compactMission(view, ship) {
         projectedNoise: jam.projectedNoise, omittedGroups: jam.omittedGroups, inspect: jam.inspect } } : {}),
       ...(m.hasWatch ? { hasWatch: true } : {}) };
   }
-function orderStatus(view, command = {}) {
-    command ||= {};
-    const changed = new Set((command.groups || []).filter(deps.Commands.hasOrder).flatMap(g => g.shipIds));
-    const held = new Set(deps.Commands.holdIds(command));
-    const rows = view.own.map(ship => {
-      const task = deps.Commands.taskSummary(ship, view.time);
-      const available = ship.alive !== false && (!ship.inventory || ship.inventory.some(m => m.hp > 0));
-      const noOrder = !ship.flight && task.task === "idle-coast";
-      const decision = !available ? "unavailable" : changed.has(ship.id) ? "new-order" : held.has(ship.id) ? "hold" :
-        command.continue?.includes(ship.id) ? "continue" : "unaddressed";
-      const staged = command.groups?.filter(g => g.shipIds?.includes(ship.id)) || [];
-      const flight = staged.findLast(g => g.flight)?.flight, draft = staged.findLast(g => g.captain)?.captain;
-      const changes = [...new Set(staged.flatMap(g => Object.keys(g).filter(k => !["shipIds", "flight", "captain"].includes(k))))];
-      const label = view.source.submitted ? "sealed" : "draft";
-      const next = !available ? "-" : decision === "unaddressed" ? "needs order" : decision !== "new-order" ? `unchanged (${decision})` :
-        `${label}: ${flight ? `flight ${flightLabel(flight)}` : "flight unchanged"}${changes.length ? `; ${changes.join(",")}` : ""}${draft ? "; captain" : ""}`;
-      return [ship.id, !available ? "destroyed" : noOrder ? "no-order" : task.task === "idle-coast" ? "idle" : "active",
-        ctx.active(ship).mode, ctx.flightStatus(ship, view.time), decision, next,
-        draft ? `installed now: ${captainPolicy(ship, true)} | at boundary (${label}): ${captainPolicy({ ...ship, captain: { ...ship.captain, program: draft, compilation: undefined, pending: undefined },
-          officerRouting: { ...ship.officerRouting, mode: null } }, true, true)}` : captainPolicy(ship, true)];
-    });
-    const priority = row => ["no-order", "idle", "active", "destroyed"].indexOf(row[1]);
-    rows.sort((a, b) => priority(a) - priority(b) || String(a[0]).localeCompare(String(b[0])));
-    return { columns: ["shipId", "task", "standingMode", "flightStatus", "decision", "atBoundary", "captain"],
-      total: rows.length, idle: rows.filter(r => r[1] === "idle").length, noOrder: rows.filter(r => r[1] === "no-order").length,
-      rows, omitted: 0,
-      meaning: "task/standingMode/flightStatus are installed now. atBoundary is the draft or sealed change that installs when this boundary resolves. Idle/no-order hulls first; continue/hold acknowledge but do not assign a task. Captain cells show installed now and at boundary; hold/no-captain disables model wakes, not reflexes. Set captain orders with set_captain_orders; captainCoverage gives coming-window consequences. Inspect officers policy for exact module owners and conditional overrides." };
-  }
 function situationSummary(value, maxBytes = 4096) {
+    const watchReviews = value.decisionBrief?.watchReviews || value.watchReviews;
+    const fitWatchReviews = summary => {
+      if (!watchReviews?.length) return summary;
+      const owner = summary.decisionBrief || summary;
+      const rows = owner.watchReviews = [];
+      for (const row of watchReviews) {
+        rows.push(row);
+        if (ctx.bytes(summary) <= maxBytes - 64) continue;
+        rows.pop();
+        break;
+      }
+      if (!rows.length) delete owner.watchReviews;
+      return summary;
+    };
+    if (value.decisionBrief?.watchReviews?.length) {
+      const { watchReviews: _, ...decisionBrief } = value.decisionBrief;
+      value = { ...value, decisionBrief };
+    }
     const hulls = value.ownHulls || value.orderStatus;
     const hullKey = value.ownHulls ? "ownHulls" : "orderStatus", rowsKey = value.ownHulls ? "hullRows" : "orderRows";
     if (!hulls) {
-      const summary = { ...ctx.pick(value, ["snapshotId", "sameAsTurnPrompt", "phase", "turn", "epoch", "mustSee", "activeStrikeReview", "exceptions", "lossesSinceBoundary",
-        "result", "acceptedReceipt", "orderCoverage", "draft", "rejected", "captainCoverage", "decisionBrief", "submission", "decisionLifecycle"]),
+      const summary = { ...ctx.pick(value, ["snapshotId", "sameAsTurnPrompt", "phase", "turn", "epoch", "mustSee", "activeStrikeReview", "squadrons", "exceptions", "lossesSinceBoundary",
+        "result", "acceptedReceipt", "orderCoverage", "draft", "rejected", "captainCoverage", "decisionBrief", "submission", "decisionLifecycle", "wakes"]),
         ...(value.combat ? { combat: ctx.pick(value.combat, ["ownPulsesEmitted", "fireStatus", "engagement", "ownHpLost", "ownModulesDestroyed"]) } : {}),
         ...(value.notices ? { notices: { ...ctx.pick(value.notices, ["transitionFailure", "urgent", "idleOutbound", "driftingOrders", "beamLanes", "doctrineErrors"]),
           ...ctx.pick(value.notices, ["captainCoverage"]),
@@ -1444,9 +1455,9 @@ function situationSummary(value, maxBytes = 4096) {
       while (summary.ownHulls?.rows.length > 1 && ctx.bytes(summary) > maxBytes - 512) {
         summary.ownHulls.rows.pop(); summary.ownHulls.omitted++;
       }
-      return summary;
+      return fitWatchReviews(summary);
     }
-    const summary = { ...ctx.pick(value, ["result", "acceptedReceipt", "warning", "decisionBrief", "activeStrikeReview", "lossesSinceBoundary", "sensorCues", "snapshotId", "phase", "epoch", "turn", "commit", "captainCoverage", "outcome", "score", "submission", "decisionLifecycle"]),
+    const summary = { ...ctx.pick(value, ["result", "acceptedReceipt", "warning", "decisionBrief", "activeStrikeReview", "squadrons", "lossesSinceBoundary", "sensorCues", "snapshotId", "phase", "epoch", "turn", "commit", "captainCoverage", "outcome", "score", "submission", "decisionLifecycle", "wakes"]),
       ...(value.schema === "commander-decision/1" ? { window: value.window,
         changes: { ...ctx.pick(value.changes, ["status", "sinceEpoch", "reason", "damage"]), details: { path: ["changes"] } },
         combat: ctx.pick(value.combat, ["ownPulsesEmitted", "fireStatus", "engagement", "ownHpLost", "ownModulesDestroyed"]),
@@ -1495,6 +1506,7 @@ function situationSummary(value, maxBytes = 4096) {
       const brief = summary.decisionBrief;
       const threats = brief.threats;
       summary.decisionBrief = { ...(brief.mustSee ? { mustSee: brief.mustSee } : {}), ...(brief.alsoMustSee ? { alsoMustSee: brief.alsoMustSee } : {}),
+        ...(brief.interventions ? { interventions: brief.interventions } : {}),
         ...(brief.activeStrikeReview ? { activeStrikeReview: brief.activeStrikeReview } : {}),
         ...(brief.sealReview ? { sealReview: compactSealReview(brief.sealReview) } : {}),
         ...(brief.objectiveClock ? { objectiveClock: { ...ctx.pick(brief.objectiveClock, ["level", "line", "publicWork"]),
@@ -1506,7 +1518,9 @@ function situationSummary(value, maxBytes = 4096) {
           ...(threats.timeToThreat ? { timeToThreat: threats.timeToThreat } : {}) } } : {}),
         ...(brief.idleHulls ? { idleHulls: { count: brief.idleHulls.count } } : {}),
         // The objective clock line carries the securing forecast; exact securing detail stays behind the details path.
-        objective: { ...ctx.pick(brief.objective, brief.objectiveClock ? ["role"] : ["role", "securing"]), sites: { total: brief.objective.sites.total } },
+        objective: { ...ctx.pick(brief.objective, brief.objectiveClock ? ["role"] : ["role", "securing"]), sites: { total: brief.objective.sites.total },
+          ...(brief.objective.carrierRace ? { carrierRace: brief.objective.carrierRace.slice(0, 1),
+            ...(brief.objective.carrierRace.length > 1 ? { omittedCarriers: brief.objective.carrierRace.length - 1 } : {}) } : {}) },
         weapons: { ownFire: brief.weapons.ownFire, ownPulsesEmitted: brief.weapons.ownPulsesEmitted, currentBlockers: { total: brief.weapons.currentBlockers?.total || 0 },
           ...(brief.weapons.acquisition ? { acquisition: { hulls: brief.weapons.acquisition.hulls,
             first: brief.weapons.acquisition.rows[0].inspect } } : {}) },
@@ -1551,8 +1565,9 @@ function situationSummary(value, maxBytes = 4096) {
         omitted: summary.contacts.total };
       if (summary.window) {
         const old = summary.window;
-        summary.window = { ...ctx.pick(old, ["requestedDuration", "agreedDuration", "actualDuration", "startTime", "endTime", "interrupted", "reason"]),
-          omittedFields: Object.keys(old).filter(k => !["requestedDuration", "agreedDuration", "actualDuration", "startTime", "endTime", "interrupted", "reason"].includes(k)).length };
+        const keep = ["requestedDuration", "agreedDuration", "actualDuration", "startTime", "endTime", "interrupted", "reason",
+          ...fixedWakeFields, ...earlyWindowFields];
+        summary.window = { ...ctx.pick(old, keep), omittedFields: Object.keys(old).filter(k => !keep.includes(k)).length };
         summary.details.window = { path: ["window"] };
       }
       if (summary.changes?.damage) summary.changes.damage = ctx.pick(summary.changes.damage,
@@ -1564,7 +1579,7 @@ function situationSummary(value, maxBytes = 4096) {
       for (const [index, warning] of [brief.mustSee, ...(brief.alsoMustSee || [])].entries()) {
         if (!warning) continue;
         const original = warning;
-        const compact = { ...ctx.pick(original, ["code", "blocking", "count", "message", "bodyId", "shipId", "draftId", "objectiveSlackSeconds"]),
+        const compact = { ...ctx.pick(original, ["code", "blocking", "count", "message", "bodyId", "shipId", "draftId", "objectiveSlackSeconds", "evidenceScope"]),
           ...(original.code === "SENSING_STAGNATION" ? ctx.pick(original.rows[0], ["shipId", "contactId", "windows", "inspect"]) : {}),
           ...(original.recovery ? { recovery: String(original.recovery).slice(0, 160) } : {}) };
         if (Object.keys(original).some(k => !Object.hasOwn(compact, k)) || compact.recovery !== original.recovery) {
@@ -1580,6 +1595,7 @@ function situationSummary(value, maxBytes = 4096) {
       if (size() > maxBytes - 1200) { summary[hullKey].rows.pop(); break; }
     }
     summary[hullKey].omitted = hulls.total - summary[hullKey].rows.length;
+    if (!summary[hullKey].rows.length) delete summary[hullKey].sharedByRows;
     if (hullKey === "orderStatus") summary[hullKey].omittedIdle = hulls.rows.slice(summary[hullKey].rows.length)
       .filter(row => ["idle", "no-order"].includes(row[1])).length;
     summary.details[rowsKey].offset = summary[hullKey].rows.length;
@@ -1591,7 +1607,7 @@ function situationSummary(value, maxBytes = 4096) {
         omitted: value.contacts.total - 1 };
       if (size() > maxBytes - 64) summary.contacts = previous;
     }
-    return summary;
+    return fitWatchReviews(summary);
   }
 const r1 = n => ctx.finite(n) ? Math.round(n * 10) / 10 : null;
 function compactNumbers(value) {
@@ -1622,13 +1638,17 @@ function unrangedEvidence(view) {
       kinds: { passiveEmission: groups.filter(g => !fired(g)).length, receivedDirectedEnergy: groups.filter(fired).length,
         activeSensorBand: activeSensor },
       rows: ranked.slice(0, 2).map(g => {
-        const c = g.representative, bearing = c.bearing ?? c.angle;
-        return { id: g.id, receiverId: c.ownerId ?? c.receiverId ?? null, contactId: c.id,
+        const c = g.representative, bearing = c.bearing ?? c.angle, crossFix = ctx.projectedCrossFix(c);
+        const receiverId = c.ownerId ?? c.receiverId ?? null;
+        const bearingObserverId = c.measurement?.originReceiverId ?? c.sensorSourceId ??
+          c.measurement?.sourceId ?? c.sourceId ?? c.origin?.observerId ?? receiverId;
+        return { id: g.id, receiverId, contactId: c.id, layer: c.layer ?? 0,
+          ...(bearingObserverId !== receiverId ? { bearingObserverId } : {}),
           bearing: ctx.finite(bearing) ? Math.round(bearing * 1000) / 1000 : null,
           sigma: ctx.finite(c.bearingSigma) ? Math.round(c.bearingSigma * 1000) / 1000 : null,
           ageSeconds: r1(g.evidenceAge), status: g.status,
           evidence: fired(g) ? "received-directed-energy (source unauthenticated)" : "passive-emission",
-          ...(bands(c).length ? { bands: bands(c) } : {}), ...(c.crossFix ? { crossFix: c.crossFix.status ?? true } : {}) };
+          ...(bands(c).length ? { bands: bands(c) } : {}), ...(crossFix ? { crossFix: crossFix.status ?? true } : {}) };
       }), omitted: Math.max(0, groups.length - 2) };
   }
 function underFireWithoutRange(view, damage = ownDamageSummary(view)) {
@@ -1637,8 +1657,8 @@ function underFireWithoutRange(view, damage = ownDamageSummary(view)) {
     const ships = new Map(view.own.map(s => [s.id, s])), ranged = new Set();
     for (const c of view.contacts) {
       const ownerId = c.ownerId ?? c.receiverId, owner = ships.get(ownerId), at = ctx.measurementEpoch(c);
-      if (owner && (owner.layer ?? 0) === (c.layer ?? 0) && c.kind === "track" && ctx.finite(c.deliveredAt) &&
-          c.deliveredAt <= view.time && ctx.finite(c.x) && ctx.finite(c.y) && !c.mergedInto && !c.supersededBy &&
+      if (owner && (owner.layer ?? 0) === (c.layer ?? 0) && c.kind === "track" && ctx.hasRangedPosition(c) &&
+          ctx.finite(c.deliveredAt) && c.deliveredAt <= view.time && !c.mergedInto && !c.supersededBy &&
           ctx.finite(at) && at <= view.time && view.time - at <= 10) ranged.add(ownerId);
     }
     const hasRange = id => {
@@ -1647,19 +1667,20 @@ function underFireWithoutRange(view, damage = ownDamageSummary(view)) {
     };
     const beams = view.own.flatMap(s => (s.incomingBeams?.groups || []).filter(g =>
       !hasRange(s.id) && ctx.finite(g.bearing) && g.lastAt > start && g.lastAt <= end).map(g => ({ shipId: s.id, ...g })));
-    const records = ctx.eventRecords(view).map(r => r.event).filter(e => e.type === "combat-light-received" &&
-      ships.has(e.shipId) && !hasRange(e.shipId) && (e.at ?? e.time) > start && (e.at ?? e.time) <= end);
-    for (const e of records) if (ctx.finite(e.incidenceBearing)) beams.push({ shipId: e.shipId,
+    const records = ctx.eventRecords(view).map(r => r.event).filter(e => (e.at ?? e.time) > start && (e.at ?? e.time) <= end);
+    for (const e of records) if (e.type === "combat-light-received" && ships.has(e.shipId) && !hasRange(e.shipId)) beams.push({ shipId: e.shipId,
       bearing: e.incidenceBearing, lastAt: e.at ?? e.time });
     // Losses whose delivered own receipts identify a surface impact or drive burnout are not evidence of fire.
     const blastLosses = damage.ships.filter(r => r.causes.includes("blast"));
     if (blastLosses.length && !beams.length) {
       const noRange = blastLosses.filter(row => !hasRange(row.shipId));
       const ids = rows => rows.slice(0, 4).map(r => r.shipId).join(", ");
+      const last = records.findLast(e => e.cause === "blast" && blastLosses.some(row => row.shipId === (e.shipId ?? e.ownBodyId)));
+      const lastBlast = ctx.eventTimeLabel(view, last?.at ?? last?.time);
       return { code: noRange.length ? "OWN_BLAST_LOSS_WITHOUT_RANGE" : "OWN_BLAST_LOSS", blocking: false,
-        message: `Delivered own blast losses: ${ids(blastLosses)}. ${noRange.length ? `No current receiver-local range: ${ids(noRange)}. ` : ""}Shields do not stop blasts.`,
-        correctiveCall: { tool: "inspect", arguments: { kind: "events", facet: "full", since: start, until: end } },
-        options: "Review delivered close-pass estimates and route blast exposure. A blast receipt does not identify a source." };
+        message: `Own blast losses: ${ids(blastLosses)}${lastBlast ? `; latest receipt at ${lastBlast}` : ""}.` +
+          (noRange.length ? ` No current receiver-local range: ${ids(noRange)}.` : ""),
+        correctiveCall: { tool: "inspect", arguments: { kind: "events", facet: "full", since: start, until: end } } };
     }
     const nonFire = new Set(damage.ships.filter(r => /^Delivered own/.test(r.source || "") &&
       !r.causes.includes("laser")).map(r => r.shipId));
@@ -1668,27 +1689,24 @@ function underFireWithoutRange(view, damage = ownDamageSummary(view)) {
     beams.sort((a, b) => b.lastAt - a.lastAt);
     const b = beams[0], receiverId = b?.shipId ?? unexplained[0];
     const receiver = view.own.find(s => s.id === receiverId && s.alive !== false);
-    const sensor = b && receiver && operational(receiver, "sensor") ? receiver : null;
     const nearRange = view.rules.engagementRange ?? 2000;
     const isolated = b && receiver && [receiver.x, receiver.y].every(ctx.finite) && !view.own.some(s =>
       s.id !== receiver.id && s.alive !== false && (!s.inventory || s.inventory.some(m => m.hp > 0)) &&
       (s.layer ?? 0) === (receiver.layer ?? 0) && Math.hypot(s.x - receiver.x, s.y - receiver.y) <= nearRange);
-    const correctiveCall = sensor ? { tool: "orders", arguments: { snapshotId: ctx.snapshot(view), stage: true,
-      changes: [{ hulls: [sensor.id], actions: [{ action: "sensor",
-        settings: { mode: "fixed", heading: Math.round(b.bearing * 1000) / 1000, width: .2, active: true } }] }] } } :
-      receiver ? { tool: "inspect", arguments: { kind: "contact", shipId: receiverId, facet: "apertures" } } :
-        { tool: "inspect", arguments: { kind: "events", shipId: receiverId, facet: "full", since: start } };
+    const lossAt = !b ? damage.ships.find(r => r.shipId === receiverId)?.lastAt : null;
+    const at = b?.lastAt ?? lossAt, when = ctx.eventTimeLabel(view, at);
     const pulses = view.source.turnReport?.counts?.["combat-fire"] ?? 0;
     return { code: "UNDER_FIRE_WITHOUT_RANGE", blocking: false,
-      message: `${receiverId}: ${b ? "received fire in the last window" : "unexplained own loss in the last window"}; no same-layer ranged track ≤10 s old in this hull's delivered picture at this boundary. ` +
-        `${damage.destroyedShips.length} hulls lost, ${damage.affectedShips - damage.destroyedShips.length} damaged${nonFire.size ? ` (${nonFire.size} with delivered own surface-impact/burnout receipts: ${[...nonFire].slice(0, 4).join(", ")})` : ""}; lasers cannot fire on bearing-only evidence.` +
-        (pulses ? ` Fleet lasers emitted ${pulses} pulses during the window; this warning does not describe their earlier firing tracks.` : "") +
+      message: `${receiverId}: ${b ? "received fire" : "unexplained own loss"}${when ? ` at ${when}` : " in the last window"}; no same-layer ranged track ≤10 s old at this boundary. ` +
+        `Window: ${damage.destroyedShips.length} own hulls lost, ${damage.affectedShips - damage.destroyedShips.length} damaged` +
+        (pulses ? `, ${pulses} own laser pulses.` : ".") +
+        (nonFire.size ? ` Own losses also have non-fire receipts: ${[...nonFire].slice(0, 4).join(", ")}.` : "") +
         (isolated ? ` No friendly hull within ${nearRange} local km of ${receiver.id}; opposing strength unknown.` : ""),
-      receiverId, ...(b ? { receivedBearing: Math.round(b.bearing * 1000) / 1000, receivedAt: b.lastAt } : {}),
-      inspect: { kind: "contact", facet: "picture", shipId: receiverId },
-      correctiveCall, recovery: sensor ? "Review this narrow cue; active emission exposes the sensor." :
-        "Inspect this receiver's delivered evidence and available ranging support.",
-      options: "Cue an active narrow sensor (exposes emission); compose range-the-shooter; separate receivers for cross-fix baseline; or withdraw." };
+      receiverId, ...(b ? { receivedAt: b.lastAt } : when ? { lossAt } : {}),
+      ...(when ? { ageSeconds: view.time - at } : {}),
+      ...(ctx.finite(b?.bearing) ? { receivedBearing: Math.round(b.bearing * 1000) / 1000 } : {}),
+      inspect: b ? { kind: "contact", facet: "picture", shipId: receiverId } :
+        { kind: "events", facet: "full", shipId: receiverId, since: start } };
   }
 function laserListWarning(view) {
     const gates = view.own.filter(s => s.alive !== false).map(s => ctx.fireGateView(view, s)).filter(g => g?.unlisted?.allListedIneligible);
@@ -1713,8 +1731,6 @@ function strikeFuseWarning(view) {
     const age = pass.trackAgeSeconds, limit = flight.fuseMaxAge;
     const ageNote = limit === undefined ? "No optional predictive age or sigma gate is configured." :
       `The ${limit}s original-measurement age gate ${ctx.finite(age) && age >= 0 && age <= limit ? "passes on this evidence only" : "withholds predictive triggering on this evidence"}; no sigma gate is configured.`;
-    const physicalCheck = deps.OrdinaryRules?.forVersion(view.rules.version)?.warheadProximityPolicy === "physical-hull-v1" ?
-      " and a live non-allied hull in physical fuse range" : "";
     const canEdit = view.source.phase === "planning" && !view.source.submitted && ship.editable !== false;
     const sequence = ship.flight.mode === "sequence";
     const authored = ({ startedAt, fromLayer, _formation, _group, ...order }) => order;
@@ -1724,14 +1740,14 @@ function strikeFuseWarning(view) {
     return { code: "STRIKE_FUSE_UNCERTAIN", blocking: false,
       message: `${ship.id} strike on ${flight.contactId || flight.cargoId}: own target σ ${q.sigmaKm} km vs ${q.blastRadiusKm} km blast (track ${q.trackAgeSeconds ?? "?"} s old); ` +
         `Modeled effect chance if a blast occurred at that pass: ${q.effectProbabilityEstimate} (own covariance, not a trigger or hit). ${ageNote} ` +
-        `Predictive detonation requires arming and a qualifying pass at execution${physicalCheck}. Armed physical contact/proximity is not blocked by predictive age or sigma gates.`,
+        `Predictive detonation requires arming and a qualifying pass at execution and a live non-allied hull in physical fuse range. Armed physical contact/proximity is not blocked by predictive age or sigma gates.`,
       rows: rows.slice(0, 3).map(r => ({ shipId: r.ship.id, sigmaKm: r.pass.fuseQuality.sigmaKm, effectProbabilityEstimate: r.pass.fuseQuality.effectProbabilityEstimate,
         estimatedClosestApproachAt: r.pass.estimatedClosestApproachAt })), ...(rows.length > 3 ? { omitted: rows.length - 3 } : {}),
       inspect: { kind: "flight", id: ship.id, facet: "full" },
       ...(replacement ? { correctiveCall: { tool: "draft_edit",
         arguments: { snapshotId: ctx.snapshot(view), shipId: ship.id, patch: { flight: replacement } } } } : {}),
       options: `Refresh own ranging or delay the strike. fuseMaxSigma:${gate} adds a predictive sigma gate only.` +
-        (replacement ? ` The correctiveCall drafts a replacement${sequence ? " of the entire sequence, which restarts at leg 1 if sealed" : " strike"}; preview and validate before sealing.${view.rules.fusePolicy !== "closest-approach-v1" ? " Replacement disarms; the new strike must arm again." : ""}` : "") };
+        (replacement ? ` The correctiveCall drafts a replacement${sequence ? " of the entire sequence, which restarts at leg 1 if sealed" : " strike"}; preview and validate before sealing. Replacement disarms; the new strike must arm again.` : "") };
   }
 const strikeExecutionTypes = new Set(["warhead-armed", "combat-blast", "warhead-fuse-miss"]);
 const isStrikeExecutionReceipt = type => strikeExecutionTypes.has(type);
@@ -1823,19 +1839,23 @@ function strikeExecutionReceipts(view, ship) {
     return { status: events.length || changes.length ? "recorded" : omitted > 0 ? "records-omitted" : "no-record",
       window: [startTime, endTime], events, counts, omitted, reportNoticesOmitted: index.reportNoticesOmitted,
       fuseEvidence: "unavailable", meaning: meaning + (events.some(e => e.armingEvidence) ? armingEvidenceMeaning : ""),
-      ...(view.rules.version === 21 || changes.length ? { strikePlanChanges: { events: changes,
+      ...(({ strikePlanChanges: { events: changes,
         omittedFromRetained: planChanges.size - changes.length,
-        meaning: "Retained strike-plan abort/supersession receipts only; ordinary flight replacement is not inferred." } } : {}) };
+        meaning: "Retained strike-plan abort/supersession receipts only; ordinary flight replacement is not inferred." } })) };
   }
 function urgentTargetExclusions(view, ship, program = ship.captain?.program) {
     if (!deps.Reflexes || ship.alive === false || !operational(ship, "laser")) return [];
+    const installed = (program?.responses || []).find(r => r.payloadDefense)?.payloadDefense;
+    const authority = program?.authority;
+    const retasks = installed?.laser && authority?.systems?.includes("laser") && (!installed.urgentThreatFallback ||
+      authority.moduleMissions && (!authority.moduleSystems || authority.moduleSystems.includes("laser")));
+    if (retasks && !installed.urgentThreatFallback) return [];
     const explicit = [];
     for (const e of deps.Reflexes.explicitLaserTargets(ship)) {
       const same = explicit.find(o => o.own === e.own && o.ids.join() === e.ids.join());
       if (same) same.moduleIds.push(e.moduleId); else explicit.push({ ...e, moduleIds: [e.moduleId] });
     }
     if (!explicit.length) return [];
-    const installed = (program?.responses || []).find(r => r.payloadDefense)?.payloadDefense;
     const gates = { ...deps.Reflexes.payloadDefaults, ...installed };
     const contacts = ctx.engagementContacts(view, ship);
     return deps.Reflexes.payloadThreats({ time: view.time, own: ship, contacts }, gates).flatMap(t => {
@@ -1843,7 +1863,7 @@ function urgentTargetExclusions(view, ship, program = ship.captain?.program) {
       const lists = explicit.filter(e => !e.ids.some(id => ctx.matchesContact(contact, ctx.canonicalContact(view, id, ship.id)?.id ?? id)));
       return lists.length ? [{ shipId: ship.id, contactId: t.id, tcaSeconds: r1(t.tcaSeconds), missKm: r1(t.missKm),
         evidenceAgeSeconds: r1(ctx.contactAge(view, contact)), positionSigmaKm: r1(contact.positionSigma),
-        rangeKm: r1(t.rangeKm), band: gates.band, fallback: !!installed?.urgentThreatFallback,
+        rangeKm: r1(t.rangeKm), band: gates.band, fallback: !!retasks && !!installed.urgentThreatFallback,
         lists: lists.map(e => ({ moduleIds: e.moduleIds, targetIds: e.ids, own: e.own })) }] : [];
     });
   }
@@ -1859,7 +1879,7 @@ function urgentTargetWarning(view, rows) {
     return { code: "LASER_TARGETS_EXCLUDE_URGENT_THREAT", blocking: false,
       message: `Explicit laser targets exclude ${open.length} fresh closing ${top.band === "any" ? "" : `${top.band}-band `}track${open.length > 1 ? "s" : ""}: ` +
         `${top.contactId} nominal CV pass by ${top.shipId}: ${top.missKm} km in ${top.tcaSeconds} s ` +
-        `(measurement age ${top.evidenceAgeSeconds ?? "unknown"} s, track-state position σ ${top.positionSigmaKm ?? "unknown"} km). Captains keep explicit lists.`,
+        `(measurement age ${top.evidenceAgeSeconds ?? "unknown"} s, track-state position σ ${top.positionSigmaKm ?? "unknown"} km). No installed payload-defense response will retask these lasers.`,
       rows: open.slice(0, 3).map(r => ctx.pick(r, ["shipId", "contactId", "tcaSeconds", "missKm", "rangeKm", "evidenceAgeSeconds", "positionSigmaKm"])),
       ...(open.length > 3 ? { omitted: open.length - 3 } : {}),
       correctiveCall: { tool: "draft_edit", arguments: { snapshotId: ctx.snapshot(view), shipId: top.shipId, patch } },
@@ -1868,8 +1888,8 @@ function urgentTargetWarning(view, rows) {
 function timeToThreat(view, unranged, nearRange) {
     const live = view.own.filter(s => s.alive !== false && [s.x, s.y].every(ctx.finite));
     const groups = ctx.fleetPicture(view).rows;
-    const rows = groups.filter(g => ["current", "aging"].includes(g.status) &&
-      g.representative.kind === "track" && [g.representative.x, g.representative.y, g.representative.vx, g.representative.vy].every(ctx.finite))
+    const rows = groups.filter(({ status, representative: c }) => ["current", "aging"].includes(status) &&
+      c.kind === "track" && ctx.hasRangedPosition(c) && [c.vx, c.vy].every(ctx.finite))
       .flatMap(g => {
         const c = g.representative, dt = view.time - (ctx.finite(c.epoch) ? c.epoch : view.time);
         const x = c.x + c.vx * dt, y = c.y + c.vy * dt;
@@ -1886,8 +1906,8 @@ function timeToThreat(view, unranged, nearRange) {
       }).filter(r => r.closingKmS > 0 && r.cpaKm <= nearRange)
       .sort((a, b) => a.cpaInSeconds - b.cpaInSeconds || a.cpaKm - b.cpaKm);
     if (rows.length) {
-      const top = rows[0], g = groups.find(g => g.id === top.fleetId), c = g.representative;
-      const limits = [g.status === "aging" && "aging measurement", (c.suspect || c.crossFix?.suspect) && "suspect track",
+      const top = rows[0], g = groups.find(g => g.id === top.fleetId);
+      const limits = [g.status === "aging" && "aging measurement",
         top.positionSigmaKm === null ? "unknown position uncertainty" : top.positionSigmaKm > top.cpaKm && "position σ exceeds nominal miss"].filter(Boolean);
       return { status: "conditional-ranged-cv",
         ...(limits.length ? { geometrySupport: `Poorly supported: ${limits.join("; ")}` } : {}),
@@ -1897,7 +1917,7 @@ function timeToThreat(view, unranged, nearRange) {
     return unranged.count ? { status: "unknown", reason: "Bearing-only evidence has no range; a cue or cross-fix is needed for an estimate." } : null;
   }
 function passiveRangeQualification(view, contact) {
-    const meta = contact.crossFix;
+    const meta = ctx.projectedCrossFix(contact);
     if (!meta) return null;
     const receiver = contact.ownerId ?? contact.receiverId;
     const members = (meta.members || []).map(id => view.contacts.find(c => c.id === id &&
@@ -1963,7 +1983,7 @@ function payloadHypotheses(view, { receiver, contact } = {}) {
       const strong = b => b?.state === "present" && b.confidence >= .5;
       const typed = warhead?.confidence >= .05, boostedShield = strong(drive) && strong(shield);
       if (!typed && !boostedShield) return [];
-      if (c.kind !== "track" || ![c.x, c.y, c.vx, c.vy].every(ctx.finite)) return typed && c.kind === "bearing" ?
+      if (c.kind !== "track" || !ctx.hasRangedPosition(c) || ![c.vx, c.vy].every(ctx.finite)) return typed && c.kind === "bearing" ?
         [{ id: g.id, contactId: c.id, receiverId: c.ownerId ?? c.receiverId, status: "payload-like-unranged",
           evidence: { drive, shield, warhead }, evidenceAgeSeconds: r1(ctx.contactAge(view, c)), exposed: [],
           exposure: "unknown: bearing-only range/closing/TCA", assumption: "Hypothesis, not payload identity or arming evidence." }] : [];
@@ -1998,17 +2018,17 @@ function payloadSummary(rows, limit = 2) {
       omitted: Math.max(0, rows.length - limit), basis: "Delivered-evidence hypothesis; conditional CV exposure, not detection of a warhead or a survival forecast." };
   }
 function incomingPayloadWarning(rows) {
-    if (!rows.length) return null;
-    const top = rows[0], hit = top.exposed[0];
+    const ranged = rows.filter(r => r.exposed.length);
+    if (!ranged.length) return null;
+    const top = ranged[0], hit = top.exposed[0];
     return { code: "POSSIBLE_INCOMING_PAYLOAD", blocking: false,
       message: `Game-piece hypothesis: ${top.contactId}, possible payload (${Object.entries(top.evidence).filter(([, b]) => b).map(([k, b]) => `${k === "warhead" ? "payload-module band" : k} ${b.state}`).join(", ")})` +
-        (hit ? `; conditional CV pass by ${hit.shipId} in ${hit.tcaSeconds}s, miss ${hit.closestApproachKm}km, sigma ${hit.sigmaAtCPAKm ?? "unknown"}km at pass; measurement age ${top.evidenceAgeSeconds ?? "unknown"}s.` :
-          "; bearing only: range, closing and TCA unknown."),
-      count: rows.length, inspect: { tool: "inspect", kind: "contact", id: top.contactId, shipId: top.receiverId, facet: "payload-risk" },
+        `; conditional CV pass by ${hit.shipId} in ${hit.tcaSeconds}s, miss ${hit.closestApproachKm}km, sigma ${hit.sigmaAtCPAKm ?? "unknown"}km at pass; measurement age ${top.evidenceAgeSeconds ?? "unknown"}s.`,
+      count: ranged.length, inspect: { tool: "inspect", kind: "contact", id: top.contactId, shipId: top.receiverId, facet: "payload-risk" },
       recovery: "Inspect contact payload-risk; preview surface-clear movement and capture/coupling cost, or prepare authorized defensive game orders. Laser eligibility and shields do not guarantee avoiding the payload's area damage in the game." };
   }
 function sealReview(view, command = {}, validity = null, threats = payloadHypotheses(view), knownCoverage = null) {
-    const coverage = knownCoverage || deps.Commands.orderCoverage(view.own, command, view.time), clock = ctx.objectiveClock(view);
+    const coverage = knownCoverage || deps.Commands.orderCoverage(view.own, command, view.time, [], view), clock = ctx.objectiveClock(view);
     return { commitment: view.source.submitted ? "sealed" : "not-sealed",
       commandValidity: validity === true ? "valid-command-not-safe" : validity === false ? "blocked" : "not-validated",
       coverage: { addressed: coverage.addressed, total: coverage.total, unaddressed: coverage.unaddressed.length },
@@ -2066,10 +2086,13 @@ function requiresCaptainBrief(ship, staged) {
     const routing = ship.officerRouting;
     // A previous invocation's capabilities do not establish current configuration.
     const conversation = routing?.availabilityBasis === "last-recorded-policy" ? undefined : routing?.available?.conversation;
+    const deterministicOnly = !!ship.patternSlot || routing?.mode === "deterministic-only" || !!routing?.deterministicOnly;
     const program = staged || ship.captain?.program;
-    if (conversation === false || program?.mode === "hold" || !program && routing?.mode === "hold/no-captain") return false;
+    if (deterministicOnly || conversation === false || program?.mode === "hold" || !program && routing?.mode === "hold/no-captain") return false;
     if (program && typeof program.orders !== "string" || deps.CaptainOrders.needsCompile(staged)) return true;
-    return deps.CaptainOrders.programRouting(program, { conversation: true }).modelEnabled;
+    return deps.CaptainOrders.programRouting(program, {
+      conversation: conversation === true || !program || deps.CaptainOrders.defaultProgram(program),
+    }).modelEnabled;
   }
 function firstPlanningGaps(view, command, strikeShipIds = []) {
     const groups = new Map((command.groups || []).flatMap(g => g.shipIds.map(id => [id, g])));
@@ -2097,7 +2120,7 @@ function firstPlanningGaps(view, command, strikeShipIds = []) {
             { ...module, mission: deps.Commands.moduleSettings(ship, module, group) };
         }),
       } : ship;
-      const task = deps.Commands.taskSummary(effective, view.time), old = ctx.holdStatus(view, ship, task.idleSince ?? -Infinity);
+      const task = deps.Commands.taskSummary(effective, view.time, view), old = ctx.holdStatus(view, ship, task.idleSince ?? -Infinity);
       if (!strike.has(ship.id) && task.task === "idle-coast" && !(held.has(ship.id) && purposeful.has(ship.id)) && !(old?.purpose && !old.due))
         untasked.push(ship.id);
     }
@@ -2123,7 +2146,7 @@ function processWarnings(view, command = {}) {
   }
 function boundaryReviewFacts(view) {
     const { turn, turnReport } = view.source, start = turnReport?.startTime;
-    const routes = [], ended = [], threats = new Map(), dead = [];
+    const routes = [], departureRoutes = [], ended = [], threats = new Map(), dead = [];
     const noteThreat = row => {
       const key = `${row.shipId}:${row.kind}`;
       if (row.tier > (threats.get(key)?.tier || 0)) threats.set(key, row);
@@ -2145,28 +2168,28 @@ function boundaryReviewFacts(view) {
       e.type === "combat-light-received" && (e.at ?? e.time) > start && (e.at ?? e.time) <= view.time).map(e => e.shipId) : []);
     for (const ship of view.own) {
       const alive = ship.alive !== false && (!ship.inventory || ship.inventory.some(m => m.hp > 0));
-      const status = ctx.flightStatus(ship, view.time), legs = ship.flight?.mode === "sequence" ?
-        (ship.flight.legs || []).slice(ship.flightProgress?.index ?? 0) : [ship.flight];
+      const legs = deps.Commands.remainingExecutableLegs(ship, view.time);
       const slots = ctx.captureSlots(view, ship);
-      const executable = !["failed", "invalid", "stale"].includes(status) &&
-        (ship.flight?.mode !== "sequence" || !["complete", "complete-coasting", "completed"].includes(status));
       const empty = (slots.hardware || []).filter(m => m.hp > 0 && !slots.occupied.has(m.id) && !slots.unknownOccupancy.has(m.id));
       const slotsAvailable = flight => empty.some(m => !flight.moduleId || m.id === flight.moduleId);
       const invalidFor = (target, flight) => target?.status === "invalidated" && target.bodyId === flight.bodyId;
       const hullCapture = legs.filter(l => l?.mode === "capture" && slotsAvailable(l));
-      const escape = slots.hardware?.some(m => m.hp > 0 && slots.occupied.has(m.id)) && legs.some(l => l?.mode === "escape");
-      const route = hullCapture.some(f => !invalidFor(ship.captureTarget, f)) || escape;
+      const loaded = slots.hardware?.some(m => m.hp > 0 && slots.occupied.has(m.id));
+      const departing = loaded && alive && (plannedDeparture(ship, legs) ||
+        deps.Commands.ballisticDeparture(ship, view.time, view));
+      if (departing) departureRoutes.push(ship.id);
+      const route = hullCapture.some(f => !invalidFor(ship.captureTarget, f));
       const moduleRoute = empty.some(m => {
         const state = m.captureState, flight = state?.flight ?? m.mission;
         if (flight?.mode !== "capture" || !slotsAvailable(flight)) return false;
         const mirrorsHull = state?.originId === ship.id && typeof state.binding === "string" && !state.binding.startsWith("explicit:");
-        if (mirrorsHull && !executable) return false;
+        if (mirrorsHull && !hullCapture.some(leg => leg.bodyId === flight.bodyId && leg.cargoId === flight.cargoId)) return false;
         const ownTarget = state?.captureTarget, invalid = invalidFor(ownTarget, flight) ? ownTarget :
           mirrorsHull && invalidFor(ship.captureTarget, flight) ? ship.captureTarget : null;
         if (invalid) noteEnd(ship.id, invalid.invalidatedAt);
         return !invalid && !["invalidated", "complete", "failed"].includes(state?.extraction?.status);
       });
-      if (alive && (route && executable || moduleRoute)) routes.push(ship.id);
+      if (alive && (route || moduleRoute || departing)) routes.push(ship.id);
       if (!alive && ship.inventory?.length !== 0) dead.push(ship.id);
       if (route) noteEnd(ship.id, ship.flightProgress?.failure?.time);
       if (hullCapture.some(f => invalidFor(ship.captureTarget, f))) noteEnd(ship.id, ship.captureTarget.invalidatedAt);
@@ -2187,7 +2210,7 @@ function boundaryReviewFacts(view) {
       const tier = tcaSeconds <= 60 ? 5 : 4;
       noteThreat({ shipId, tier, kind: "possible incoming payload", contactId: hypothesis.contactId });
     }
-    return { turn, routes, ended, threats: [...threats.values()], dead, score: view.source.objectives?.score?.[view.source.side] };
+    return { turn, routes, departureRoutes, ended, threats: [...threats.values()], dead, score: view.source.objectives?.score?.[view.source.side] };
   }
 function previousReview(current, baseline) {
     return ctx.finite(baseline?.review?.turn) && baseline.review.turn < current.turn ? baseline.review : null;
@@ -2220,7 +2243,7 @@ function materialReview(view, context = {}, damage) {
       recovery: "Revise orders or deliberately retain them. Revise or affirm existing opponent hypotheses." };
   }
 const coalescedReviews = new Set(["CAPTAIN_BRIEFING_MISSING", "LAYER2_PURPOSE_REVIEW", "RESERVE_REVIEW",
-    "OWN_HULLS_WITHOUT_TASK", "ACQUISITION_BLOCKED", "SENSOR_COVERAGE_GAP"]);
+    "OWN_HULLS_WITHOUT_TASK", "ACQUISITION_BLOCKED", "SENSOR_COVERAGE_GAP", "NO_PREPARED_REFLEXES"]);
 const reviewSubjects = Symbol("review subjects");
 function coalesceReviews(warnings, context) {
     const current = context.current?.review;
@@ -2229,31 +2252,84 @@ function coalesceReviews(warnings, context) {
     const prior = current.previousWarnings ?? previous?.warnings ?? {};
     current.previousWarnings = prior;
     current.warnings = {};
+    for (const [i, w] of warnings.entries()) {
+      if (w.code === "SENSOR_CUE_STALE") {
+        const notices = w[reviewSubjects];
+        const subjects = [], before = new Set(prior[w.code]?.subjects);
+        let unseen;
+        for (const row of notices) {
+          const cue = [row.shipId, row.moduleId, row.groupId, row.cue, row.localId, row.effectiveWriter];
+          const keys = [];
+          if (row.cueStatus === "stale-pinned") keys.push(JSON.stringify(cue));
+          if (row.fresherEvidence) keys.push(JSON.stringify([...cue, row.fresherEvidence.contactId]));
+          subjects.push(...keys);
+          if (!unseen && keys.some(key => !before.has(key))) unseen = row;
+        }
+        current.warnings[w.code] = { subjects, count: subjects.length };
+        warnings[i] = unseen ? staleCueWarning(unseen, notices.length) : null;
+        continue;
+      }
+      if (w.code !== "NO_PREPARED_REFLEXES") continue;
+      const signature = current.warnings[w.code] ??= { subjects: [], count: 0 };
+      signature.subjects.push(...w[reviewSubjects]);
+      signature.count = signature.subjects.length;
+    }
     return warnings.filter(w => {
+      if (!w) return false;
       if (!coalescedReviews.has(w.code)) return true;
+      const before = prior[w.code];
+      if (w.code === "NO_PREPARED_REFLEXES") {
+        const { subjects, count } = current.warnings[w.code];
+        return !before || count !== before.count || subjects.some(id => !before.subjects.includes(id));
+      }
       const subjects = w[reviewSubjects] ?? w.shipIds ?? (w.shipId ? [w.shipId] : []);
       const count = w.count ?? (w[reviewSubjects] ? subjects.length : subjects.length + (w.omittedShips ?? 0));
       const signature = { subjects, count };
       current.warnings[w.code] = signature;
-      const before = prior[w.code];
       return !before || count > before.count || subjects.some(id => !before.subjects.includes(id));
     });
+  }
+function staleCueWarning(row, count) {
+    const fresher = row.fresherEvidence;
+    return { code: "SENSOR_CUE_STALE", blocking: false, count, shipId: row.shipId,
+      effectiveWriter: row.effectiveWriter, cueStatus: row.cueStatus,
+      message: `${row.moduleId} cues ${row.cue} (${row.evidenceAgeSeconds}s old; ${row.effectiveWriter}).` +
+        (fresher ? ` Fresher delivered ${fresher.contactId} is ${r1(fresher.evidenceAgeSeconds)}s old; identity is unconfirmed.` :
+          " The authored cue retains expired evidence, not a current track."),
+      ...(fresher ? {
+        recovery: "Review the delivered candidate; the corrective call explicitly re-cues this aperture and retains its other group settings.",
+        correctiveCall: fresher.correctiveCall
+      } : {
+        recovery: "Review the aperture; switch to auto search, widen for reacquisition, or retask with fresh delivered evidence.",
+        inspect: { kind: "ship", id: row.shipId, facet: "sensing" }
+      }) };
   }
 function unrangedOptions(view, unranged, idle) {
     const top = unranged.rows[0];
     if (!top) return [];
     const live = view.own.filter(s => s.alive !== false), idleIds = new Set(idle.groups.flatMap(g => g.shipIds));
     const byIdle = list => list.sort((a, b) => Number(idleIds.has(b.id)) - Number(idleIds.has(a.id)));
-    const sensors = byIdle(live.filter(s => operational(s, "sensor"))), warheads = live.filter(s => operational(s, "warhead") && ctx.active(s).mode !== "strike");
-    const receiver = sensors.find(s => s.id === top.receiverId), options = [];
+    const sensors = byIdle(live.filter(s => operational(s, "sensor")));
+    const warheads = live.filter(s => operational(s, "warhead") &&
+      !deps.Commands.remainingExecutableLegs(s, view.time).some(leg => leg.mode === "strike"));
+    const observerId = top.bearingObserverId ?? top.receiverId, options = [];
+    const localSensors = sensors.filter(s => (s.layer ?? 0) === top.layer);
+    const receiver = observerId === top.receiverId && localSensors.find(s => s.id === observerId);
     const ids = list => JSON.stringify(list.slice(0, 3).map(s => s.id));
-    if (receiver) options.push(`Cue: draft_edit({snapshotId,shipId:${JSON.stringify(receiver.id)},patch:{systems:{sensor:{mode:'track',targetId:${JSON.stringify(top.contactId)},active:true}}}}) (receiver-local ID; active emission exposes it).`);
-    else if (sensors[0] && ctx.finite(top.bearing)) options.push(`Cue: draft_edit({snapshotId,shipId:${JSON.stringify(sensors[0].id)},patch:{systems:{sensor:{mode:'fixed',heading:${top.bearing},width:.2,active:true}}}}) (bearing measured at ${top.receiverId}; active emission exposes it).`);
-    const probes = byIdle(live.filter(s => operational(s, "sensor") && operational(s, "drive") && !operational(s, "capture"))).filter(s => s.id !== receiver?.id);
-    if (view.rules?.version >= 18 && probes.length)
-      options.push(`Cross-fix: separate passive probes ${ids(probes)} across the bearing with draft_edit patch.flight (waypoint/burn); fresh rays from separated receivers can give range.`);
-    if (sensors.length) options.push(`Captain: set_captain_orders({ships:${ids(sensors)},preset:'range-the-shooter',snapshotId}) cues along fresh received-fire bearings.`);
-    if (warheads.length) options.push(`Game payload move: draft_edit({snapshotId,shipId:${JSON.stringify(warheads[0].id)},patch:{flight:{mode:'strike',contactId:${JSON.stringify(top.id)}}}}) is valid standing intent; it waits for range within its timeout. Or preset:'launch-on-threat' on ${ids(warheads)}.`);
+    const stage = (hulls, action) => `orders(${JSON.stringify({ snapshotId: ctx.snapshot(view), stage: true,
+      changes: [{ hulls: hulls.slice(0, 3).map(s => s.id), actions: [action] }] })})`;
+    if (receiver) options.push(`Cue: ${stage([receiver], { action: "sensor",
+      settings: { mode: "track", targetId: top.contactId, active: true } })} (receiver-local ID; active emission exposes it).`);
+    else if (sensors.length && ctx.finite(top.bearing))
+      options.push(`Bearing measured at ${observerId ?? "an unknown receiver"}; do not cue another hull from that angle. Use separated receivers to cross-fix.`);
+    const probes = localSensors.filter(s => s.id !== observerId && operational(s, "drive") && !operational(s, "capture"));
+    if (probes.length)
+      options.push(`Cross-fix: separate passive probes ${ids(probes)} using orders({snapshotId,stage:true,changes:[{hulls:${ids(probes.slice(0, 1))},actions:[{action:"waypoint",point:{x,y}}]}]}). Supply a different local x,y waypoint per probe; fresh separated rays can give range.`);
+    if (sensors.length) options.push(`Captain: ${stage(sensors, { action: "captain",
+      program: { presets: ["range-the-shooter"] } })} cues along each hull's own fresh received-fire bearings.`);
+    if (warheads.length) options.push(`Game payload move: ${stage(warheads.slice(0, 1), { action: "strike",
+      contactId: top.id })} waits for range within its timeout. Or ${stage(warheads, { action: "captain",
+      program: { presets: ["launch-on-threat"] } })}.`);
     return options;
   }
 function unsealedDecision(view, { draft = null, decisionEnded = false, acceptedTurn = null, pendingMutation = false } = {}) {
@@ -2330,8 +2406,8 @@ function activeStrikeSlotReview(view, plan, slot, ship, exact = false) {
       !(contact.receivedAt > view.time);
     const measuredAt = delivered && ctx.finite(epoch) && epoch <= view.time ? epoch : null;
     const ageSeconds = measuredAt === null ? null : view.time - measuredAt;
-    const ranged = contact?.kind === "track" && !contact.suspect && !contact.crossFix?.suspect &&
-      [contact.x, contact.y, contact.vx, contact.vy, contact.stateEpoch ?? contact.epoch].every(ctx.finite);
+    const ranged = contact?.kind === "track" && ctx.hasRangedPosition(contact) &&
+      [contact.vx, contact.vy, contact.stateEpoch ?? contact.epoch].every(ctx.finite);
     const status = measuredAt === null ? via === "ambiguous-delivered-alias" ? "ambiguous-designation" : "range-unavailable" :
       contact.kind === "bearing" ? "bearing-only" : !ranged ? "range-unavailable" :
       ageSeconds > 180 ? "range-stale" : ageSeconds > 10 ? "range-aging" : "range-current";
@@ -2388,14 +2464,109 @@ function terminalDecisionInput(view, draft) {
       return { command: draft.input.command, flightSource: "draft" };
     return {};
   }
+function plannedDeparture(ship, legs) {
+    if ((ship.layer ?? 0) !== 0) return false;
+    if (legs.some(leg => leg.mode === "escape")) return true;
+    if (!(ship.x * ship.vx + ship.y * ship.vy >= 0)) return false;
+    // A tangential heading can have a tiny positive dot product from trig roundoff.
+    const radialTolerance = Number.EPSILON * Math.hypot(ship.x, ship.y);
+    const outward = leg => leg.mode === "burn" && leg.power > 0 && ctx.finite(leg.heading) &&
+      ctx.finite(leg.duration) && leg.duration > 0 &&
+      ship.x * Math.cos(leg.heading) + ship.y * Math.sin(leg.heading) > radialTolerance;
+    const first = legs.findIndex(outward);
+    if (first === -1) return false;
+    // A subsequent incompatible order can cancel an outward burn. Examine the
+    // authored suffix even if it is not itself reachable.
+    const authored = ship.flight.mode === "sequence" ? ship.flight.legs : legs;
+    const start = ship.flight.mode === "sequence" ? ship.flightProgress?.index ?? 0 : 0;
+    return authored.slice(start + first + 1).every(leg => leg.mode === "coast" || outward(leg));
+  }
+function carrierRace(view, live) {
+    const layers = view.source.layers || view.source.public?.layers || [];
+    const outerRadiusKm = layers.find(l => l.layer === 0)?.outerRadius ?? view.rules.outerRadius ?? 4000000;
+    return live.filter(s => (s.layer ?? 0) === 0 &&
+      (s.carryingRelic || s.cargoCount > 0 || s.cargoCount == null && ctx.captureSlots(view, s).loaded > 0) &&
+      [s.x, s.y].every(ctx.finite)).map(s => {
+      const radius = Math.hypot(s.x, s.y), remaining = Math.max(0, outerRadiusKm - radius);
+      const outward = [s.vx, s.vy].every(ctx.finite) && radius > 0 ? (s.x * s.vx + s.y * s.vy) / radius : null;
+      const legs = deps.Commands.remainingExecutableLegs(s, view.time), escape = legs.findIndex(leg => leg.mode === "escape");
+      return { shipId: s.id, radiusKm: r1(radius), outerRadiusKm, remainingToBoundaryKm: r1(remaining),
+        outwardSpeedKmS: r1(outward), conditionalCrossingSeconds: remaining === 0 ? 0 : outward > 0 ? r1(remaining / outward) : null,
+        escapeLegActive: escape === 0, ...(escape > 0 ? { escapeLegQueued: true } : {}),
+        note: "Conditional at current outward radial speed; ignores steering, gravity and threats." };
+    }).sort((a, b) => (a.conditionalCrossingSeconds ?? Infinity) - (b.conditionalCrossingSeconds ?? Infinity) ||
+      a.remainingToBoundaryKm - b.remainingToBoundaryKm || a.shipId.localeCompare(b.shipId));
+  }
+function orbitPhaseWarning(view, live) {
+    const rows = live.flatMap(ship => {
+      const [flight] = deps.Commands.remainingExecutableLegs(ship, view.time);
+      if (flight?.mode !== "orbit" || flight.arrivalAngle === undefined || flight.hold === "station" ||
+          (ship.layer ?? 0) !== 0) return [];
+      const body = view.bodies.find(b => b.id === flight.bodyId);
+      if (!body || ![ship.x, ship.y, ship.vx, ship.vy, body.x, body.y, body.vx, body.vy, body.radius, body.mu].every(ctx.finite)) return [];
+      const dx = ship.x - body.x, dy = ship.y - body.y, radius = Math.hypot(dx, dy);
+      const targetRadius = body.radius + (flight.altitude ?? view.rules.orbitAltitude ?? 80), altitudeError = Math.abs(radius - targetRadius);
+      if (!(radius > 0 && targetRadius > 0 && altitudeError <= 25)) return [];
+      const circular = Math.sqrt(body.mu / targetRadius) * (flight.direction ?? 1);
+      const velocityMismatch = Math.hypot(ship.vx - body.vx + dy / radius * circular, ship.vy - body.vy - dx / radius * circular);
+      return velocityMismatch > 2 ? [{ shipId: ship.id, bodyId: body.id, altitudeErrorKm: r1(altitudeError),
+        velocityMismatchKmS: r1(velocityMismatch) }] : [];
+    });
+    if (!rows.length) return null;
+    const first = rows[0], count = rows.length;
+    return { code: "ORBIT_PHASE_THRASHING", blocking: false, ...first, count, shipIds: rows.slice(0, 8).map(r => r.shipId),
+      message: `${first.shipId} is near orbit altitude but still chasing a rotating arrival phase (${first.velocityMismatchKmS} km/s velocity mismatch).`,
+      recovery: "If arrival phase is optional, reissue orbit without arrivalAngle and preview the revised leg.",
+      inspect: { tool: "inspect", kind: "flight", id: first.shipId } };
+  }
+function squadronRollup(view, context) {
+    const active = view.source.squadrons || [];
+    const command = context.command ?? (context.draft?.snapshotId === ctx.snapshot(view) ?
+      context.draft.input?.command : view.source.ownPending);
+    const staged = command?.squadrons || [];
+    if (!active.length && !staged.length) return undefined;
+    return { activeCount: active.length, stagedCount: staged.length,
+      ...(active.length ? { active: active.slice(0, 3).map(({ id, name, activePhase, status }) =>
+        ({ id, name, phase: activePhase, ...(status?.escalationHold ? { hold: status.escalationHold.type } : {}) })) } : {}),
+      ...(staged.length ? { staged: staged.slice(0, 3).map(row => ({ id: row.createId ?? row.id ?? row.squadron?.id,
+        op: row.op ?? row.kind, name: row.name ?? row.squadron?.name, phase: row.phase ?? row.activePhase })) } : {}),
+      inspect: { tool: "inspect", kind: "squadron" } };
+  }
+const md1Recovery = "Tighten watch triggers/preconditions, raise watch.decisionSeconds (15–600 s), move routine reactions to JS responses, or tune watch.reserveDecisions / watch.reserveSignals.";
+function md1ExhaustedHulls(view) {
+    const report = view.source?.turnReport, turn = view.turn ?? view.source?.turn;
+    const dated = Number.isFinite(report?.startTime) && Number.isFinite(report?.endTime);
+    return view.own.filter(ship => {
+      const budget = ship.captain?.md1Budget;
+      if (ship.alive === false || !ship.inventory?.some(m => m.hp > 0) ||
+          !(budget?.exhausted || budget?.suppressed?.total > 0)) return false;
+      const recentTurn = budget.turn === turn || budget.turn === turn - 1;
+      if (!dated) return recentTurn;
+      // A review at the shared endpoint belongs to the turn that authorized it.
+      return Number.isFinite(budget.lastAt) && budget.lastAt >= report.startTime - 1e-8 &&
+        budget.lastAt <= report.endTime + 1e-8 &&
+        (budget.lastAt > report.startTime + 1e-8 || !Number.isFinite(turn) || recentTurn);
+    });
+  }
+function md1BudgetNotices(view) {
+    const hulls = md1ExhaustedHulls(view);
+    const rows = hulls.slice(0, 6).map(ship => ({
+      shipId: ship.id,
+      ...ctx.pick(ship.captain.md1Budget, ["used", "limit", "reserve", "routineUsed", "reserveUsed", "exhausted",
+        "routineExhausted", "suppressed", "reserveSignals"]),
+      recovery: md1Recovery, inspect: { kind: "officers", id: ship.id, facet: "trace" },
+    }));
+    return { rows, total: hulls.length, omitted: hulls.length - rows.length };
+  }
 function commanderDecisionBrief(view, state, context = {}) {
     const live = view.own.filter(s => s.alive !== false);
+    const race = carrierRace(view, live);
     const rows = items => ({ total: items.length, rows: items.slice(0, 3), omitted: Math.max(0, items.length - 3) });
     const blockers = live.flatMap(ship => {
       const pending = [], flight = ctx.active(ship);
       if (flight.mode === "strike") {
         const id = flight.contactId || flight.cargoId, contacts = ctx.engagementContacts(view, ship).filter(c => ctx.matchesContact(c, id));
-        if (!contacts.some(c => ["track", "cargo"].includes(c.kind) && [c.x, c.y].every(ctx.finite) &&
+        if (!contacts.some(c => ["track", "cargo"].includes(c.kind) && ctx.hasRangedPosition(c) &&
           (c.layer ?? 0) === (ship.layer ?? 0) && (ctx.contactAge(view, c) ?? Infinity) <= 180))
           pending.push({ shipId: ship.id, weapon: "strike", contactId: id,
             reason: contacts.some(c => c.kind === "bearing") ? "bearing-only-no-range" : "no-fresh-ranged-track",
@@ -2415,7 +2586,7 @@ function commanderDecisionBrief(view, state, context = {}) {
     const sensors = live.filter(s => s.inventory?.some(m => m.type === "sensor" && m.hp > 0 && !m.payloadId));
     const payloads = live.filter(s => s.inventory?.some(m => m.type === "warhead" && m.hp > 0 && !m.payloadId));
     const missions = live.flatMap(ship => {
-      const status = ctx.flightStatus(ship, view.time), task = deps.Commands.taskSummary(ship, view.time).task;
+      const status = ctx.flightStatus(ship, view.time), task = deps.Commands.taskSummary(ship, view.time, view).task;
       return ["failed", "complete", "complete-coasting"].includes(status) ?
         [{ shipId: ship.id, status, task, inspect: { tool: "inspect", kind: "flight", id: ship.id } }] : [];
     });
@@ -2425,18 +2596,16 @@ function commanderDecisionBrief(view, state, context = {}) {
     const sensor = sensors.find(s => s.id === cue?.shipId) || sensors[0];
     const unranged = unrangedEvidence(view), idle = idleHullBrief(view), nearRange = state.contacts.nearOwnRangeKm;
     const ttt = timeToThreat(view, unranged, nearRange), options = unrangedOptions(view, unranged, idle);
-    const rangedEnemy = ctx.fleetPicture(view).rows.filter(r => r.representative.kind === "track");
+    const rangedEnemy = ctx.fleetPicture(view).rows.filter(({ representative: c }) => c.kind === "track" && ctx.hasRangedPosition(c));
     const urgent = urgentTargetWarning(view, live.flatMap(ship => urgentTargetExclusions(view, ship)));
     const clock = ctx.objectiveClock(view, context), clockWarning = ctx.objectiveWarning(view, clock), acquisition = ctx.acquisitionSummary(view);
     const unsealed = unsealedDecision(view, context), fireWarning = underFireWithoutRange(view), acquisitionBlock = ctx.acquisitionWarning(view);
     const noiseWarning = ctx.receiverNoiseWarning(view), hardwareWarning = ctx.hardwareCapabilityWarning(view);
-    const superseded = ctx.sensorCueSummary(view)?.rows.find(c => c.fresherEvidence);
-    const cueWarning = superseded ? { code: "SENSOR_CUE_STALE", blocking: false, shipId: superseded.shipId,
-      message: `${superseded.moduleId} cues ${superseded.cue} (${superseded.evidenceAgeSeconds}s old); fresher delivered ${superseded.fresherEvidence.contactId} is ${r1(superseded.fresherEvidence.evidenceAgeSeconds)}s old. Identity is not established by proximity.`,
-      recovery: "Review the delivered candidate; the corrective call explicitly re-cues this aperture and retains its other group settings.",
-      correctiveCall: superseded.fresherEvidence.correctiveCall } : null;
+    const staleCues = ctx.sensorCueSummary(view, Infinity)?.rows.filter(c => c.code === "SENSOR_CUE_STALE") || [];
+    const cueWarning = staleCues.length ? { ...staleCueWarning(staleCues[0], staleCues.length), [reviewSubjects]: staleCues } : null;
     const listWarning = laserListWarning(view), fuseWarning = strikeFuseWarning(view);
     const incomingThreats = payloadHypotheses(view), incoming = incomingPayloadWarning(incomingThreats);
+    const payloadHints = incomingThreats.filter(r => !r.exposed.length);
     const jamWarning = ctx.jammingWarnings(view, context.command || context.draft?.input?.command || view.source.ownPending)[0];
     const terminalInput = terminalDecisionInput(view, context.draft);
     const terminalRisks = live.map(s => ctx.terminalReadiness(view, s, terminalInput.command, null, terminalInput.flightSource))
@@ -2453,26 +2622,45 @@ function commanderDecisionBrief(view, state, context = {}) {
       r.warning?.code === "SHIELD_EMPTY_BEFORE_INTERVENTION")?.warning || shieldClocks.find(r => r.warning)?.warning;
     const coverageWarning = ctx.sensorCoverageWarning(view), reserveWarning = ctx.reserveReviewWarning(view);
     const process = processWarnings(view, context.command || context.draft?.input?.command || view.source.ownPending);
-    const loaded = live.filter(s => ctx.captureSlots(view, s).loaded > 0 && ctx.active(s).mode !== "escape");
+    const departureRoutes = context.current?.review?.departureRoutes ?? boundaryReviewFacts(view).departureRoutes;
+    const loaded = live.filter(s => ctx.captureSlots(view, s).loaded > 0 && !departureRoutes.includes(s.id));
     const departure = loaded.length ? { code: "CARGO_DEPARTURE_REVIEW", blocking: false, shipIds: loaded.map(s => s.id),
-      message: "Loaded cargo is not on an active escape leg. Review departure or the remaining sequence.",
+      message: "Loaded cargo has no reachable escape leg, qualifying outward burn, or confirmed outward coast. Review departure or the remaining sequence.",
       inspect: { tool: "inspect", kind: "ship", id: loaded[0].id, facet: "departure" } } : null;
     const idleWarning = idle.count > (idle.held || 0) ? { code: "OWN_HULLS_WITHOUT_TASK", count: idle.count - (idle.held || 0),
       [reviewSubjects]: ctx.idleHulls(view).filter(row => !row.acknowledged).map(row => row.shipId),
       message: "Own hulls have no active task or deliberate reserve acknowledgement.",
       inspect: { tool: "inspect", kind: "ship" } } : null;
     const material = materialReview(view, context, state.changes.damage), blockage = ctx.captureBlockageWarning(view);
+    const md1 = state.notices?.md1Budget || md1BudgetNotices(view);
+    const md1Warning = md1.total ? { code: "MD1_BUDGET_EXHAUSTED", blocking: false, count: md1.total,
+      shipIds: md1.rows.map(r => r.shipId), omitted: md1.omitted,
+      message: `MD-1 last turn: ${md1.rows.map(r => `${r.shipId} ${r.used}/${r.limit}, suppressed ${r.suppressed?.routine || 0} routine + ${r.suppressed?.reserve || 0} reserve`).join("; ")}${md1.omitted ? `; ${md1.omitted} more hulls` : ""}.`,
+      recovery: md1Recovery, inspect: md1.rows[0].inspect } : null;
     const [warning, ...also] = coalesceReviews([material, blockage && clockWarning, blockage, departure, unsealed, hardwareWarning, ownStrikeOutcome(view), depletionWarning, noiseWarning,
       fireWarning, urgent, incoming, listWarning, fuseWarning, terminalWarningRow, !blockage && clockWarning, jamWarning, cueWarning,
-      stagnation, idleWarning, acquisitionBlock, coverageWarning, reserveWarning, ...process].filter(Boolean), context);
+      orbitPhaseWarning(view, live), md1Warning, stagnation, idleWarning, acquisitionBlock, coverageWarning, reserveWarning,
+      ...process, ...(context.coalesceWarnings ? ctx.reflexWarnings(view, {}, undefined, { compact: true }) : [])].filter(Boolean), context);
     const strikeReview = activeStrikeReview(view, live);
+    const interventions = view.own.flatMap(ship => {
+      const change = deps.CaptainOrders.lastIntervention(ship, view.source.turnReport);
+      return change ? [{ shipId: ship.id, ...change }] : [];
+    }).sort((a, b) => Number(b.flightOwner !== "commander") - Number(a.flightOwner !== "commander") || b.at - a.at);
+    const watchReviews = live.flatMap(ship => {
+      const review = ship.captain?.watchReview;
+      return review?.status === "proposal" ? [{ shipId: ship.id, summary: review.summary,
+        rationale: review.rationale?.slice(0, 120), inspect: { kind: "officers", id: ship.id } }] : [];
+    });
     const brief = { ...(warning ? { mustSee: warning } : {}), ...(also.length ? { alsoMustSee: also } : {}),
+      ...(interventions.length ? { interventions: rows(interventions) } : {}),
+      ...(watchReviews.length ? { watchReviews } : {}),
       ...(strikeReview ? { activeStrikeReview: strikeReview } : {}),
       ...(clock ? { objectiveClock: ctx.pick(clock, ["level", "line", "slackSeconds", "earliestIfResumedNow", "latestResumeAt",
         "defenderLowerBound", "holdContestPast", "publicWork", "captureEligibility", "opposingDenialEligibility", "inspect"].filter(k => clock[k] !== undefined)) } : {}),
       ...(shieldClocks.length ? { urgencyTimeline: { rows: shieldClocks.slice(0, 3), omitted: Math.max(0, shieldClocks.length - 3),
         detail: { kind: "ship", facet: "crisis" }, objectiveSlackSeconds: clock?.slackSeconds ?? null } } : {}),
-      window: state.window ? ctx.pick(state.window, ["requestedDuration", "agreedDuration", "actualDuration"]) : null,
+      window: state.window ? ctx.pick(state.window, ["requestedDuration", "agreedDuration", "actualDuration",
+        "interrupted", ...earlyWindowFields]) : null,
       own: { hullsRemaining: live.length, ...ctx.pick(state.changes.damage, ["hpLost", "modulesDestroyed", "destroyedShips"]),
         window: state.changes.damage.window },
       threats: {
@@ -2481,6 +2669,7 @@ function commanderDecisionBrief(view, state, context = {}) {
           currentEnemy: rangedEnemy.filter(r => r.status === "current").length,
           agingEnemy: rangedEnemy.filter(r => r.status === "aging").length },
         unranged, receivedDirectedEnergyEvents: state.combat.receivedDirectedEnergyEvents,
+        ...(payloadHints.length ? { payloadHints: payloadSummary(payloadHints, 1) } : {}),
         ...(ttt ? { timeToThreat: ttt } : {}),
         ...(options.length ? { options } : {}),
         changes: { ...ctx.pick(state.changes, ["status", "sinceEpoch", "reason"]),
@@ -2496,6 +2685,7 @@ function commanderDecisionBrief(view, state, context = {}) {
             ctx.passiveRangeRecovery(view)],
           qualification: "A ranged fix still needs receiver-local delivery and acceptable age/uncertainty; physical firing gates still apply." } } : {}) },
       objective: { ...(ctx.captureGoal(view) ? { role: ctx.captureGoal(view) } : {}),
+        ...(race.length ? { carrierRace: race } : {}),
         stationCapture: rows(live.map(ship => ctx.stationCaptureStatus(view, ship)).filter(Boolean).map(row => ({
           shipId: row.shipId,
           ...(row.station ? { station: ctx.pick(row.station, ["status", "requestedOffsetKm", "actualOffsetKm", "positionErrorKm"]) } : {}),
@@ -2517,6 +2707,8 @@ function commanderDecisionBrief(view, state, context = {}) {
       sealReview: compactSealReview(sealReview(view, context.command || context.draft?.input?.command || view.source.ownPending,
         context.draft?.valid && context.draft.snapshotId === ctx.snapshot(view) ? true : null, incomingThreats)),
       choice: "You may inspect or revise any commandable hull, or retain its orders. System-only edits preserve flight clocks. continue_orders seals unchanged intent; it does not resolve the conditions above or task idle hulls." };
+    const squadrons = squadronRollup(view, context);
+    if (squadrons) brief.squadrons = squadrons;
     if (!brief.weapons.currentBlockers.total) brief.weapons.currentBlockers = 0;
     if (!idle.count) brief.idleHulls = { count: 0 };
     if (brief.payloads && options.some(o => o.startsWith("Strike:"))) { delete brief.payloads.rules; delete brief.payloads.options; }
@@ -2524,6 +2716,7 @@ function commanderDecisionBrief(view, state, context = {}) {
     if (brief.threats.changes.status === "unavailable") brief.threats.changes = ctx.pick(brief.threats.changes, ["status", "reason"]);
     compactNumbers(brief);
     // Accepted receipt epochs are evidence, not rounded prompt geometry.
+    if (state.window?.syncGridSeconds) Object.assign(brief.window, ctx.pick(state.window, fixedWakeFields));
     const strikeReceipts = ownStrikeReceiptNotice(view);
     if (strikeReceipts) {
       if (brief.mustSee) (brief.alsoMustSee ||= []).push(strikeReceipts);
@@ -2534,6 +2727,7 @@ function commanderDecisionBrief(view, state, context = {}) {
 function decisionSituation(view, context = {}) {
       if (view.scope !== "commander" || view.source.phase === "deployment") return situation(view, context);
       const s = view.source, current = context.current || ctx.semanticSnapshot(view, context);
+      const sensorCues = !context.coalesceWarnings && ctx.sensorCueSummary(view);
       const degradedCoverage = captainHardwareAdvisory(view, context);
       const previous = context.baseline;
       const compared = !!previous && previous.schemaVersion === 2 && !!previous.omitted &&
@@ -2578,11 +2772,12 @@ function decisionSituation(view, context = {}) {
       const damage = ownDamageSummary(view), combat = combatSummary(view), rollout = rolloutExplanation(view);
       const damageRows = damage.ships.map(row => ({ ...ctx.pick(row, ["shipId", "status", "hpLost", "modulesDestroyed", "firstAt", "lastAt"]),
         inspect: row.inspect }));
-      const order = orderStatus(view, context.command || s.ownPending || {});
-      const coverage = deps.Commands.orderCoverage(view.own, context.command || s.ownPending || {}, view.time);
+      const order = ctx.orderStatus(view, context.command || s.ownPending || {});
+      const coverage = deps.Commands.orderCoverage(view.own, context.command || s.ownPending || {}, view.time, [], view);
       const warnings = ctx.shieldFireWarnings(view);
       const result = { ...(outcomeSummary(s) ? { result: outcomeSummary(s) } : {}),
         schema: "commander-decision/1", snapshotId: ctx.snapshot(view), phase: s.phase, turn: s.turn, epoch: view.time,
+        ...(s.wakeRules ? { wakes: WakeRules.counts(s.wakeRules) } : {}),
         ...(lossesSinceBoundary(view, damage) ? { lossesSinceBoundary: lossesSinceBoundary(view, damage) } : {}),
         changes: { status: compared ? current.snapshotId === previous.snapshotId ? "same-snapshot" : "compared" : "unavailable",
           sinceEpoch: compared ? previous.epoch : null,
@@ -2599,16 +2794,17 @@ function decisionSituation(view, context = {}) {
               "Delivered hypotheses, not ships. Lost support is not destruction or known signal cessation." },
           inspect: { kind: "changes", facet: "full" } },
         ...(rollout ? { window: { ...ctx.pick(rollout, ["requestedDuration", "agreedDuration", "actualDuration",
-          "shortenedByAgreement", "interrupted", "continuationStopped", "minimumCommanderWindow", "deferred", "omittedDeferred", "meaning"]),
+          "shortenedByAgreement", "interrupted", "continuationStopped", "minimumCommanderWindow", "deferred", "omittedDeferred", "meaning",
+          ...fixedWakeFields, ...earlyWindowFields]),
           causes: rollout.causes.map(c => ctx.pick(c, ["reason", "message", "shipId", "bodyId", "contactId", "at", "code"])),
           omittedCauses: rollout.omittedCauses } } : {}),
         commit: { submitted: !!s.submitted, resolving: !!s.resolving },
-        ...(ctx.sensorCueSummary(view) ? { sensorCues: ctx.sensorCueSummary(view) } : {}),
+        ...(sensorCues ? { sensorCues } : {}),
         ...(captainCoverage(view, context.command, context.baseline) ? { captainCoverage: captainCoverage(view, context.command, context.baseline) } : {}),
         captains: rows(view.own.map(ship => {
-          const status = captainStatus(ship, context.command);
-          return { shipId: ship.id, ...ctx.pick(status, ["briefing", "preset", "installed", "installedAt", "compile", "drafted", "notices", "policy"]),
-            ...(ship.captain?.attention ? { attention: ship.captain.attention } : {}),
+          const status = captainStatus(view, ship, context.command), attention = captainAttention(ship, view);
+          return { shipId: ship.id, ...ctx.pick(status, ["briefing", "preset", "installed", "installedAt", "compile", "drafted", "notices", "policy", "doctrines"]),
+            ...(attention ? { attention } : {}),
             ...(status.responses?.length ? { responses: status.responses } : {}),
             inspect: { kind: "officers", id: ship.id, facet: "effective-orders" } };
         }), 12),
@@ -2630,23 +2826,24 @@ function decisionSituation(view, context = {}) {
         })),
         contacts: { ...picture.counts, nearOwnRangeKm: nearRange,
           freshNearOwn: ranked.filter(r => r.group.status === "current" && r.proximity?.rangeKm <= nearRange).length,
-          freshRangedAssociated: picture.rows.filter(r => r.status === "current" && r.representative.kind === "track").length,
+          freshRangedAssociated: picture.rows.filter(({ status, representative: c }) =>
+            status === "current" && c.kind === "track" && ctx.hasRangedPosition(c)).length,
           ...(() => {
             const near = [...new Set(ranked.filter(r => r.group.status === "current" && r.proximity?.rangeKm <= nearRange)
               .map(r => r.proximity.shipId))].filter(id => !watchActive(view.own.find(s => s.id === id)?.captain?.program?.watch)).sort();
             return near.length && view.scope === "commander" ? { nearUnwatched: { shipIds: near.slice(0, 6), omitted: Math.max(0, near.length - 6),
               hint: "No captain watch on these hulls; reactions faster than the commander window need set_captain_orders (rules officers)." } } : {};
           })(),
-          ...rows(ranked.filter(r => ["current", "aging"].includes(r.group.status)).map(({ group, proximity }) => ({
-            id: group.id, kind: group.representative.kind, layer: group.representative.layer, evidenceAge: group.evidenceAge,
-            status: group.status, measurementEpoch: ctx.measurementEpoch(group.representative),
-            weaponEvidence: group.weaponEvidence.slice(0, 4).map(e => ctx.pick(e,
-              ["shipId", "contactId", "designationEligible", "observations", "requiredObservations", "missing", "blocker", "alongRangedTrack"])),
-            omittedWeaponReceivers: Math.max(0, group.weaponEvidence.length - 4), proximity,
-            uncertaintyKm: group.representative.positionSigma ?? null,
-            ...(group.representative.crossFix ? { crossFix: group.representative.crossFix,
-              provenance: group.representative.provenance } : {}),
-            inspect: { kind: "contact", id: group.id, facet: "full" } })), 3),
+          ...rows(ranked.filter(r => ["current", "aging"].includes(r.group.status)).map(({ group, proximity }) => {
+            const c = group.representative, crossFix = ctx.projectedCrossFix(c);
+            return { id: group.id, kind: c.kind, layer: c.layer, evidenceAge: group.evidenceAge,
+              status: group.status, measurementEpoch: ctx.measurementEpoch(c),
+              weaponEvidence: group.weaponEvidence.slice(0, 4).map(e => ctx.pick(e,
+                ["shipId", "contactId", "designationEligible", "observations", "requiredObservations", "missing", "blocker", "alongRangedTrack"])),
+              omittedWeaponReceivers: Math.max(0, group.weaponEvidence.length - 4), proximity,
+              uncertaintyKm: c.positionSigma ?? null, ...(crossFix ? { crossFix, provenance: c.provenance } : {}),
+              inspect: { kind: "contact", id: group.id, facet: "full" } };
+          }), 3),
           currentWindowSeconds: 10, staleAfterSeconds: 180,
           meaning: "Current ≤10 s; aging >10–180 s, not current. Grouped delivered reports, not enemy ships; CV ranges are estimates, bearing ranges unknown.",
           inspect: { kind: "contact" }, exact: { kind: "contact", facet: "full" }, history: { kind: "contact", facet: "history" } },
@@ -2677,6 +2874,7 @@ function decisionSituation(view, context = {}) {
               shipId: ship.id, ...ship.captain.wakeBudget,
               recovery: "Standing orders and reflexes continue. Inspect the queued event; change commander orders or prepare a deterministic response if needed.",
               inspect: { kind: "officers", id: ship.id, facet: "trace" } }))),
+          md1Budget: md1BudgetNotices(view),
           captainActivity: (trace => ({ ...(trace.summary ? { summary: trace.summary } : {}), ...rows(trace.rows, 6) }))(captainTrace(view, Infinity)),
           flightFailures: rows(view.own.filter(ship => ship.flightProgress?.failure).map(ship => ({
             shipId: ship.id, ...ctx.pick(ship.flightProgress.failure, ["code", "legIndex", "message", "recovery", "limiting"]),
@@ -2726,7 +2924,7 @@ function decisionSituation(view, context = {}) {
         break;
       }
       if (s.phase !== "complete") {
-        result.ownHulls = ownHullDecisions(view, context.command || s.ownPending || {});
+        result.ownHulls = ctx.ownHullDecisions(view, context.command || s.ownPending || {});
         delete result.orderStatus;
         delete result.captains;
         delete result.orderCoverage.idleContinued;
@@ -2854,29 +3052,48 @@ function decisionTurnBrief(view, context = {}) {
     const board = decisionSituation(view, { ...context, coalesceWarnings: true }).decisionBrief, s = view.source;
     const inspect = (id, facet = "full", kind = "ship") => ({ tool: "inspect", kind, ...(id ? { id } : {}), facet });
     const warnings = [board.mustSee, ...(board.alsoMustSee || [])].filter(Boolean).map(w => {
-      if (w.code === "ACQUISITION_BLOCKED") return { ...w, message: w.message.split("\n")[0].split(";")[0] };
-      if (w.code === "UNDER_FIRE_WITHOUT_RANGE") {
-        const { options, ...action } = w; return action;
-      }
       if (w.correctiveCall || w.code === "MATERIAL_CHANGE_REVIEW" || w.code === "OWN_STRIKE_RECEIPTS") return w;
+      if (w.code === "OWN_HULLS_WITHOUT_TASK") return { code: w.code, count: w.count, inspect: { kind: "ship" } };
+      if (["CAPTAIN_BRIEFING_MISSING", "LAYER2_PURPOSE_REVIEW"].includes(w.code))
+        return { code: w.code, count: w.count, inspect: { kind: "board", facet: "briefing" } };
       return { ...w, inspect: w.inspect || inspect(w.shipId, w.shipId ? "full" : "briefing", w.shipId ? "ship" : "board") };
     });
-    const damaged = view.own.filter(s => s.inventory?.some(m => m.hp <= 0 ||
-      ctx.finite(m.maxHp) && m.hp < m.maxHp || ctx.finite(m.burnedOutAt)));
-    if (damaged.length) {
-      const unpowered = damaged.filter(lostStrikePropulsion).map(s => s.id).sort();
+    const surviving = view.own.filter(s => s.alive);
+    const unpowered = surviving.filter(lostStrikePropulsion).map(s => s.id).sort();
+    const report = s.turnReport, start = report?.startTime, end = report?.endTime ?? view.time;
+    const doctrineLogs = doctrineNotices(report), squadronNotices = ctx.squadronBlockNotices(report);
+    const damageTypes = ["combat-damage", "combat-module-destroyed", "combat-kill", "drive-burnout"];
+    const lostModules = new Set(), affectedHulls = new Set();
+    for (const loss of report?.hardwareLoss || []) {
+      lostModules.add(loss.moduleId);
+      affectedHulls.add(loss.shipIdAtStart);
+    }
+    if (report && !Array.isArray(report.hardwareLoss) && ctx.finite(start))
+      for (const { event } of ctx.eventRecords(view)) {
+        const at = event.at ?? event.time;
+        if (at > start && at <= end && damageTypes.includes(event.type)) affectedHulls.add(event.shipId ?? event.ownBodyId);
+      }
+    const damaged = (report ? view.own : surviving).filter(ship => {
+      if (!report) return ship.inventory?.some(m => m.hp <= 0 ||
+        ctx.finite(m.maxHp) && m.hp < m.maxHp || ctx.finite(m.burnedOutAt));
+      const counts = report.ships?.[ship.id]?.counts;
+      return affectedHulls.has(ship.id) || damageTypes.some(type => counts?.[type] > 0) ||
+        ship.inventory?.some(m => lostModules.has(m.id) || m.burnedOutAt > start && m.burnedOutAt <= end);
+    });
+    const affected = new Set([...damaged.map(ship => ship.id), ...unpowered]);
+    if (affected.size) {
       const shipIds = unpowered.slice(0, 4);
       warnings.splice(board.mustSee?.code === "CARGO_DEPARTURE_REVIEW" ? 1 : 0, 0,
         { code: "OWN_DAMAGED_HARDWARE", ...(shipIds.length ? {
           message: "These hulls still have live warheads but cannot take a new powered strike: all drives lost.",
           newPoweredStrikeUnavailable: { shipIds, omittedHulls: unpowered.length - shipIds.length },
-        } : {}), shipIds: damaged.map(s => s.id), inspect: inspect(shipIds[0] ?? damaged[0].id, "resources") });
+        } : {}), shipIds: [...affected], inspect: inspect(shipIds[0] ?? damaged[0].id, "resources") });
     }
-    const failed = view.own.filter(s => ["failed", "stale", "invalid"].includes(s.flightProgress?.status)).map(s => s.id);
+    const failed = surviving.filter(s => ["failed", "stale", "invalid"].includes(s.flightProgress?.status)).map(s => s.id);
     if (failed.length) warnings.push({ code: "OWN_ORDERS_NEED_REVIEW", shipIds: failed, inspect: inspect(failed[0], "full", "flight") });
-    if (s.transitionFailure || s.saved === false) warnings.push({
-      code: s.transitionFailure?.code || "SAVE_PENDING", blocking: true,
-      ...ctx.pick(s.transitionFailure || {}, ["message", "recovery"]), inspect: inspect(null, "report", "events") });
+    if (s.transitionFailure) warnings.push({
+      code: s.transitionFailure.code || "TRANSITION_FAILED", blocking: true,
+      ...ctx.pick(s.transitionFailure, ["message", "recovery"]), inspect: inspect(null, "report", "events") });
     const priority = w => w.code === "MATERIAL_CHANGE_REVIEW" ? -1 : w.code === "CARGO_DEPARTURE_REVIEW" ? 0 :
       /HARDWARE|DAMAGE|CAPABILITY|OWN_STRIKE_(OUTCOME|RECEIPTS)/.test(w.code) ? 1 :
       /THREAT|UNDER_FIRE|PAYLOAD|SHIELD|NOISE|SECURING|CAPTURE_BLOCKED/.test(w.code) ? 2 :
@@ -2892,16 +3109,25 @@ function decisionTurnBrief(view, context = {}) {
           { tool: "continue_orders", arguments: { snapshotId: ctx.snapshot(view),
             ...(board.mustSee?.code === "MATERIAL_CHANGE_REVIEW" && s.hypotheses?.length ? { hypothesesStill: true } : {}) } },
         recovery: "Validate current edits, then seal if valid. Seal an already validated current draft; otherwise continue standing orders." });
-    const threats = Object.fromEntries(Object.entries(ctx.pick(board.threats, ["ranged", "unranged", "changes", "timeToThreat"]))
+    const threats = Object.fromEntries(Object.entries(ctx.pick(board.threats, ["ranged", "unranged", "changes", "timeToThreat", "payloadHints"]))
       .filter(([key, value]) => value !== 0 && value !== null && value?.count !== 0 &&
         !(key === "changes" && value.status === "unavailable" && value.reason === "first-publication")));
     const newEvidenceSince = s.hypotheses?.length ? threats.changes : null;
     if (newEvidenceSince) delete threats.changes;
+    if (!threats.ranged?.currentEnemy && !threats.ranged?.agingEnemy && !threats.ranged?.currentNearOwn)
+      delete threats.ranged;
+    if (threats.changes?.status === "compared" && !threats.changes.newRelevant && !threats.changes.lostRelevantSupport)
+      delete threats.changes;
     return { schema: "commander-turn/1", role: "fleet commander", rulesVersion: view.rules.version,
       snapshotId: ctx.snapshot(view), epoch: view.time, turn: s.turn, phase: s.phase,
       decisionBrief: { ...(s.hypotheses?.length ? { hypotheses: s.hypotheses, ...(newEvidenceSince ? { newEvidenceSince } : {}) } : {}),
+        ...(!board.window && s.commandLimits?.syncGridSeconds ? { cadence: fixedCadence(view) } : {}),
+        ...(s.wakeRules ? { wakeRules: "Inspect kind:wakes; orders.wakeRules changes your mid-window triggers, not sync notices." } : {}),
         ...(warnings.length ? { mustSee: warnings[0] } : {}), exceptions: warnings.slice(1),
+        ...(board.interventions ? { interventions: board.interventions } : {}),
+        ...(board.watchReviews ? { watchReviews: board.watchReviews } : {}),
         ...(board.activeStrikeReview ? { activeStrikeReview: board.activeStrikeReview } : {}),
+        ...(board.squadrons ? { squadrons: board.squadrons } : {}),
         ...(Object.keys(threats).length ? { threats } : {}),
         commitment: { status: context.pendingMutation ? "receipt-uncertain" : s.resolving ? "resolving" : s.submitted ? "sealed" : "unsealed",
           ...(s.planningClock ? { clock: ctx.pick(s.planningClock, ["remainingSeconds", "incrementSeconds", "state", "flagFall"]) } : {}),
@@ -2912,11 +3138,16 @@ function decisionTurnBrief(view, context = {}) {
             { tool: context.draft.valid ? "seal_draft" : "validate_draft", draftId: context.draft.id, snapshotId: ctx.snapshot(view) } :
             { tool: "orders", snapshotId: ctx.snapshot(view) },
           atomicCommit: { tool: "orders" } },
-        tasks: ownHullDecisions(view),
+        overview: ctx.compactOverview(ctx.strategicOverview(view, context)),
+        tasks: ctx.ownHullDecisions(view),
+        ...(board.objective.carrierRace ? { objective: { carrierRace: board.objective.carrierRace } } : {}),
         ...(board.objectiveClock ? { objectiveClock: board.objectiveClock } : {}) },
-      history: { ...ctx.pick(board, ["window"]), receivedDirectedEnergyEvents: board.threats.receivedDirectedEnergyEvents,
+      history: { ...(board.window ? { window: board.window } : {}),
+        ...(board.threats.receivedDirectedEnergyEvents ? { receivedDirectedEnergyEvents: board.threats.receivedDirectedEnergyEvents } : {}),
         ...(board.weapons.ownPulsesEmitted > 0 ? { ownPulsesEmitted: board.weapons.ownPulsesEmitted,
           ownFire: { kind: "board", facet: "briefing" } } : {}),
+        ...(doctrineLogs ? { doctrineLogs } : {}),
+        ...(squadronNotices ? { squadronNotices } : {}),
         inspect: inspect(null, "report", "events") } };
   }
 function savedPreviewStatus(view, draft, preview, shipId) {
@@ -2929,21 +3160,18 @@ function savedPreviewStatus(view, draft, preview, shipId) {
     return { ...preview, status, automaticForecast: false,
       inspect: { tool: "inspect_preview", previewId: preview.previewId, facet: "coordination" } };
   }
-function strikeCoverageCommand(draft) {
-    const command = draft.input.command || {};
-    return command.patternStrike && draft.strikeContinuedShipIds?.length ?
-      { ...command, continue: [...(command.continue || []), ...draft.strikeContinuedShipIds] } : command;
-  }
 function commitmentLedger(view, draft, context = {}) {
-    const command = strikeCoverageCommand(draft), strikeShipIds = command.patternStrike ? draft.strikeShipIds : undefined;
-    const coverage = deps.Commands.orderCoverage(view.own, command, view.time, strikeShipIds);
+    const command = draft.input.command || {};
+    const patternShipIds = command.patternStrike ? draft.strikeShipIds :
+      command.patternDetach ? draft.sortieShipIds : undefined;
+    const coverage = deps.Commands.orderCoverage(view.own, command, view.time, patternShipIds, view);
     const sealed = view.source.submitted || view.source.resolving;
     const current = draft.snapshotId === ctx.snapshot(view), validated = current && draft.valid === true &&
       draft.validation?.hash === draft.hash && draft.validation?.snapshotId === draft.snapshotId;
     const paths = (value, prefix = "") => Object.entries(value || {}).flatMap(([key, v]) => {
       if (key === "shipIds") return [];
       const path = prefix ? `${prefix}.${key}` : key;
-      return !["flight", "captain", "damageResponse"].includes(path) && v && typeof v === "object" &&
+      return !["flight", "captain"].includes(path) && v && typeof v === "object" &&
         !Array.isArray(v) && Object.keys(v).length ? paths(v, path) : [path];
     });
     const changed = new Map();
@@ -2954,7 +3182,8 @@ function commitmentLedger(view, draft, context = {}) {
       if (!changed.has(key)) changed.set(key, { shipIds: [], fields });
       changed.get(key).shipIds.push(...group.shipIds);
     }
-    const changes = [...changed.values(), ...(strikeShipIds?.length ? [{ shipIds: strikeShipIds, fields: ["patternStrike"] }] : [])];
+    const changes = [...changed.values(), ...(patternShipIds?.length ?
+      [{ shipIds: patternShipIds, fields: [command.patternStrike ? "patternStrike" : "patternDetach"] }] : [])];
     const ownership = (command.groups || []).filter(g => Object.keys(g).some(k => k !== "shipIds")).flatMap(g =>
       g.shipIds.flatMap(id => {
         const ship = view.own.find(s => s.id === id);
@@ -3034,7 +3263,7 @@ function taskInspection(view, ship, facet, context) {
       return [common, { record: "cargo", status: slots.status, loaded: slots.loaded, capacity: slots.capacity,
         moduleIds: [...slots.occupied], ownCargo: (view.relic.ownCargo || []).filter(r => ship.inventory?.some(m => m.id === r.moduleId)) },
         { record: "route", flight: ship.flight, progress: ship.flightProgress ?? null, goal: m.goal,
-          task: deps.Commands.taskSummary(ship, view.time), geometry: ctx.geometry(view, ship),
+          task: deps.Commands.taskSummary(ship, view.time, view), geometry: ctx.geometry(view, ship),
           recovery: ship.flightRecovery || ship.captain?.flightRecovery || null },
         { record: "extraction", layer: 0, outerRadiusKm: view.rules.outerRadius ?? 4000000,
           ownLayer: ship.layer, ownRadiusKm: Math.hypot(ship.x, ship.y), geometryOnly: true },
@@ -3048,7 +3277,7 @@ function taskInspection(view, ship, facet, context) {
         "bearingSigma", "origin", "observationId", "sourceId", "observerId", "provenance"]),
       ageSeconds: ctx.contactAge(view, c), geometry: ctx.geometry(view, ship, { mode: "strike", contactId: c.id }),
       inspect: { kind: "contact", id: c.id, shipId: ship.id, facet: "fire-control" } }));
-    return [common, { record: "capability", ...deps.Commands.taskSummary(ship, view.time),
+    return [common, { record: "capability", ...deps.Commands.taskSummary(ship, view.time, view),
       currentStandingFireBlocker: ctx.fireBlocker(view, ship, ctx.receiverFireTargets(view, ship, ctx.laserIntents(ship)), ctx.laserIntents(ship)),
       inspect: { kind: "ship", id: ship.id, facet: "fire-control" } },
       ...table.rows.filter(r => ["laser", "shield", "sensor"].includes(r.type)).map(row => ({ record: "module", ...row })),
@@ -3119,9 +3348,33 @@ function outcomeSummary(observation) {
         opposingMaterielDestroyedBy: ctx.pick(totals, ["a", "b"]),
         materielMeaning: "Destroyed hardware purchase points credited to each side; warheads count zero." } : {}) };
   }
-const officerFailing = ship => !!(ship.doctrineState?.error || ship.captain?.doctrineState?.error) ||
-    ["fallback", "unresolved", "partial"].includes(ship.captain?.lastDecision?.status) ||
-    !!ship.captain?.lastDecision?.error;
+function currentOfficerResult(view, ship, result) {
+    if (!result) return false;
+    const revision = ship.captain?.commandRevision;
+    if (ctx.finite(revision) && ctx.finite(result.commandRevision) && result.commandRevision < revision) return false;
+    const { turn, turnReport } = view.source, at = result.time ?? result.lastAt;
+    if (!ctx.finite(result.commandRevision) && ship.captain?.fleetDirective?.issuedAt > at) return false;
+    const start = turnReport?.startTime ?? turnReport?.from;
+    if (ctx.finite(turn) && result.turn === turn) return true;
+    // SYSTEM publishes the next planning turn after recording the execution turn.
+    if (ctx.finite(turn) && ctx.finite(result.turn) && result.turn < turn &&
+        (result.turn !== turn - 1 || !ctx.finite(start) || !ctx.finite(at) ||
+          at < start || at > (turnReport.endTime ?? turnReport.to ?? view.time))) return false;
+    return !ctx.finite(start) || !ctx.finite(at) || at >= start;
+  }
+function captainAttention(ship, view) {
+    const { attention, lastDecision } = ship.captain || {};
+    const result = attention && typeof attention === "object" &&
+      (ctx.finite(attention.turn) || ctx.finite(attention.time) || ctx.finite(attention.commandRevision)) ? attention : lastDecision;
+    return attention && (!result || currentOfficerResult(view, ship, result)) ? attention : null;
+  }
+function officerFailureDecision(ship, view) {
+    const last = ship.captain?.lastDecision;
+    return (last?.error || ["fallback", "unresolved", "partial"].includes(last?.status)) &&
+      currentOfficerResult(view, ship, last) ? last : null;
+  }
+const officerFailing = (ship, view) => !!(ship.doctrineState?.error || ship.captain?.doctrineState?.error ||
+  officerFailureDecision(ship, view));
 const officerRecovery = {
     CAPTAIN_INPUT_LIMIT: "The watch was not consulted: even its minimal representation (own state, directive, authority, options and a few nearest contacts; other evidence is compacted automatically) exceeded the Decision1 input budget; prepared responses and standing orders still ran. Shorten the orders, options or responses, or use fewer text wakeWhen conditions; set_captain_orders and validate_draft report the per-field budget.",
     CAPTAIN_PARTIAL_ORDERS: "Feasible systems/module parts were applied; the flight part was not. Give this hull a feasible flight or change the response.",
@@ -3156,16 +3409,15 @@ function compileOutcome(ship) {
     return { ...c, superseded: later ? "later-program-revision" : explicit.length ? "explicit-program-active" : null, explicit };
   }
 const tAt = at => Number.isFinite(at) ? ` t=${Math.round(at * 100) / 100}` : "";
-function captainPolicy(ship, compact = false, draft = false) {
-    const context = { compilation: ship.captain?.compilation, conversation: ship.officerRouting?.mode === "captain-default", installed: !draft };
+function captainPolicy(view, ship, compact = false, draft = false) {
+    const available = ship.officerRouting?.available || ship.captain?.lastDecision?.routing?.available;
+    const context = { compilation: ship.captain?.compilation, conversation: available?.conversation, installed: !draft };
     const tier = deps.CaptainOrders.programClass(ship.captain?.program, context).tier;
     if (tier === "hold" || tier === "captain-default") return programPolicy(ship.captain?.program, context);
     const text = compact ? compactPolicy(ship.captain?.program, context) : programPolicy(ship.captain?.program, context);
     const last = ship.captain?.lastDecision;
     const compilation = ship.captain?.compilation, outcome = compileOutcome(ship);
-    const available = ship.officerRouting?.available || last?.routing?.available;
-    const state = tier !== "deterministic" && available?.conversation === false ? "no captain available" :
-      ship.captain?.pending ? `installed program retained; staged captain result at t=${ship.captain.pending.applyAt}` :
+    const state = ship.captain?.pending ? `installed program retained; staged captain result at t=${ship.captain.pending.applyAt}` :
       outcome?.superseded ? `text compile failed${tAt(compilation.at)} (${compilation.reason || "invalid program"}), superseded: ${
         outcome.superseded === "later-program-revision" ? "later program installed" : `explicit ${outcome.explicit.slice(0, 2).join(",")} active`}` :
       compilation?.status === "failed" ? `compile failed${tAt(compilation.at)}: ${compilation.reason || last?.error?.code || "invalid program"}; standing orders and reflexes retained; recovery: preset evade-and-shield (instant, no model) or re-seal shorter orders` :
@@ -3173,21 +3425,22 @@ function captainPolicy(ship, compact = false, draft = false) {
       last?.status === "dropped" ? `captain result dropped: ${last.dropReason}` :
       compilation?.status === "compiled" ? `compiled program: ${compilation.options} options/${compilation.wakes} wakes` : null;
     const policy = state ? `${state}; ${text}` : text;
-    return officerFailing(ship) ? `${policy} !${last?.error?.code || last?.status}` : policy;
+    const failure = ship.doctrineState?.error || ship.captain?.doctrineState?.error;
+    const decision = officerFailureDecision(ship, view);
+    return failure || decision ? `${policy} !${failure?.code || decision?.error?.code || decision?.status}` : policy;
   }
 function compactPolicy(program, context = {}) {
     const cls = deps.CaptainOrders.programClass(program, context), watch = program?.watch;
     const responses = (program?.responses || []).map(r => `${responseTrigger(r)}→${r.id}`);
     const prepared = responses.length ? ` [${responses.slice(0, 3).join(",")}${responses.length > 3 ? `,+${responses.length - 3}` : ""}]` : "";
-    const watchText = () => `watch ${watch?.options?.length || 0}opt ${watch?.wakeWhen?.length || 0}wake /${watch?.decisionSeconds ?? program.reviewSeconds}s${prepared}`;
+    const watchText = () => `watch ${watch?.options?.length || 0}opt ${watch?.wakeWhen?.length || 0}wake /${deps.CaptainOrders.watchDecisionSeconds(program)}s${prepared}`;
     switch (cls.tier) {
-      case "hold": return `hold/no-captain${prepared}`;
-      case "md1-watch": return watchText();
+      case "hold": return `${cls.posture}${prepared}`;
+      case "md1-watch": return `${cls.posture}; ${watchText()}`;
       case "prose-pending-compile": return cls.compile === "pending-validate" ? `uncompiled prose; flight/systems retained${prepared}` :
         cls.compile === "unavailable" ? `prose cannot compile${prepared}` : `prose compilation ${cls.compile}; ${watchText()}`;
-      case "deterministic": return `deterministic${prepared}`;
-      case "captain-default": return "captain-default";
-      default: return "core only";
+      case "deterministic": return `${cls.posture}${prepared}`;
+      default: return cls.posture;
     }
   }
 function programPolicy(program, context = {}) {
@@ -3198,16 +3451,16 @@ function programPolicy(program, context = {}) {
     const options = watch?.options?.length || 0, wakes = watch?.wakeWhen?.length || 0, escalations = watch?.escalations?.length || 0;
     const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
     const watchText = () => `watch ${plural(options, "option")}, ${plural(wakes, "wake")}${escalations ? `, ${plural(escalations, "escalation")}` : ""}; ` +
-      `Decision1 reviews on trigger changes, then every ${watch?.decisionSeconds ?? program.reviewSeconds}s while a trigger is live; continue/wake-captain always offered${prepared ? `; ${prepared}` : ""}`;
+      `Decision1 reviews on material changes, then every ${deps.CaptainOrders.watchDecisionSeconds(program)}s while an ongoing trigger remains live and an option or wake is eligible${prepared ? `; ${prepared}` : ""}`;
     switch (cls.tier) {
-      case "hold": return `hold/no-captain; no model wakes; ${prepared ? `${prepared} (only on their triggers)` : "0 reflexes"}`;
+      case "hold": return `${cls.posture}; no model wakes; ${prepared ? `${prepared} (only on their triggers)` : "0 reflexes"}`;
       case "prose-pending-compile": return cls.compile === "unavailable" ? `${cls.line}${prepared ? `; ${prepared}` : ""}` : cls.compile === "pending-validate" ?
         `uncompiled prose; current flight and systems remain in force; validate_draft to compile${prepared ? `; ${prepared}` : ""}` :
         `prose compilation ${cls.compile}; installed flight, systems and reflexes act now${watch ? `; ${watchText()}` : ""}`;
-      case "md1-watch": return watchText();
-      case "deterministic": return prepared ? `${prepared}; no model consult` : `deterministic preset ${program.preset}; no model consult`;
-      case "captain-default": return "captain-default: no reflexes or standing orders; material event first, no commander intent; urgent wake reserve independent of routine";
-      default: return "no captain program: core reactions only";
+      case "md1-watch": return `${cls.posture}; ${watchText()}`;
+      case "deterministic": return prepared ? `${cls.posture}; ${prepared}` : cls.posture;
+      case "captain-default": return `${cls.posture}: material events only; no flight delegation by default`;
+      default: return cls.posture;
     }
   }
 function programSummary(program, context = {}) {
@@ -3231,6 +3484,7 @@ function resolvedPolicy(ship, program, authored, status) {
         authored?.entrySources?.[field]?.[entry.id] || "commander/explicit" : "text-compilation/captain-amendment";
     };
     const templateEffects = action => {
+      if (!action?.verb) return null;
       const a = action, verb = a.verb, orders = {}, modules = type =>
         (ship.inventory || []).filter(m => m.hp > 0 && m.type === type);
       const flights = { evade: "burn", "break-off": "waypoint/orbit", rendezvous: "waypoint/orbit",
@@ -3258,8 +3512,16 @@ function resolvedPolicy(ship, program, authored, status) {
         resolvedAt: "Each review binds the unchanged action's receiver-local target, heading and destination references." };
     };
     const actions = status === "installed" ? policyActions(ship, program) : [];
+    const doctrines = deps.CaptainOrders.doctrineSummaries(program, status === "installed" ?
+      ship.doctrineState ?? ship.captain?.doctrineState : undefined);
+    const doctrineEffects = id => {
+      const doctrine = doctrines.find(d => d.id === id);
+      return doctrine ? { switchTo: id, description: doctrine.description ??
+        "The selected doctrine computes its patches from receiver-local evidence when evaluated.", symbolic: true } : null;
+    };
     return { status, ...(status === "installed" ? { trace: actions.map(a => `${a.what} ${a.state}${a.reason ? ` (${a.reason})` : ""}` +
         `${tAt(a.at)}${Number.isFinite(a.until) ? ` until t=${a.until}` : ""}`).join("; ") || "no officer activity", actions } : {}),
+      ...(doctrines.length ? { doctrines } : {}),
       orders: program?.orders ?? null, ...(program?.briefing ? { briefing: program.briefing } : {}), reviewSeconds: program?.reviewSeconds ?? null,
       authority: program?.authority ?? null, compilation: ship.captain?.compilation ? { ...ship.captain.compilation,
         ...(compileOutcome(ship)?.superseded ? { superseded: compileOutcome(ship).superseded } : {}) } : null,
@@ -3271,7 +3533,10 @@ function resolvedPolicy(ship, program, authored, status) {
       md1: { builtins: program?.watch ? ["continue", "wake-captain"] : [],
         options: (program?.watch?.options || []).map(o => ({ ...o, source: source("options", o),
           condition: { kind: "model-judgment-not-hard-gate", text: o.chooseWhen },
-          ...(o.change ? { effects: effects(o.change) } : { template: o.action,
+          ...(o.change ? { effects: effects(o.change) } : o.doctrine !== undefined ? {
+            effects: doctrineEffects(o.doctrine),
+            binding: "Selects the named doctrine subject to its switch dwell; orders are computed by that doctrine, not by the option."
+          } : { template: o.action,
             effects: templateEffects(o.action),
             binding: "Delivered hooks and current fire-control eligibility are checked at each review." }) })) },
       wakes: (program?.watch?.wakeWhen || []).map(w => ({ ...w, source: source("wakeWhen", w) })),
@@ -3291,7 +3556,7 @@ function policyActions(ship, program) {
         { state: "active", what: `reflex ${r.id}`, reason: `armed: ${responseTrigger(r)}${recovery}` });
     }
     if (watchActive(program?.watch)) out.push({ state: "active", what: "Decision1 watch",
-      reason: `${program.watch.options?.length || 0} options/${program.watch.wakeWhen?.length || 0} wakes, review ${program.watch.decisionSeconds ?? program.reviewSeconds}s` });
+      reason: `${program.watch.options?.length || 0} options/${program.watch.wakeWhen?.length || 0} wakes, review ${deps.CaptainOrders.watchDecisionSeconds(program)}s` });
     const c = captain.compilation, outcome = compileOutcome(ship);
     if (c?.status === "pending" || c?.status === "compiling") out.push({ state: "pending", what: "text compilation",
       reason: c.status === "pending" ? "awaiting next captain wake" : "captain compiling", at: c.at ?? null });
@@ -3396,9 +3661,18 @@ const concern = e => {
       ...(skipped.length ? [`applied alt${x.chosen}${x.derived ? " (derived away-from-delivered-threat)" : ""} after skipping ${skipped.join(", ")}`] : [])];
     return parts.length ? `t=${Math.round(e.at)} ${e.id || e.source}: ${parts.join("; ")}` : null;
   };
+function doctrineNotices(report) {
+    const logs = report?.notices?.filter(n => n.type === "captain-doctrine-log") || [];
+    const count = report?.counts?.["captain-doctrine-log"] ?? logs.length;
+    if (!count) return;
+    const rows = logs.slice(-2).map(n => ctx.pick(n, ["at", "shipId", "doctrineId", "message", "changedOrders"]));
+    return { rows, omitted: Math.max(0, count - rows.length),
+      inspect: { kind: "events", facet: "report", eventTypes: ["captain-doctrine-log"] } };
+  }
 function captainTrace(view, limit = 6, perShip = 4, exceptionalOnly = false) {
     const report = view.source.turnReport?.captainActivity || {};
     const line = (e, shipId) => {
+      if (e.source === "doctrine:log") return `t=${Math.round(e.at)} ${e.id}: ${e.reason}${e.applied ? ` (applied ${e.applied})` : ""}`;
       const ship = view.own.find(s => s.id === shipId);
       const notice = ship && ["delayed-result-dropped", "wake-suppressed"].includes(e.source) ? officerNotice(ship, e) : null;
       if (notice) return `t=${Math.round(e.at)} ${notice.what}: ${notice.why} ${notice.recovery}`;
@@ -3410,13 +3684,15 @@ function captainTrace(view, limit = 6, perShip = 4, exceptionalOnly = false) {
       const ship = view.own.find(s => s.id === shipId);
       if (!ship) return [];
       const operational = ship.alive !== false && ship.inventory?.some(m => m.hp > 0);
-      // A lost hull's current-window dropped report or suppressed wake still explains what never applied.
+      // Keep retained notes and current-window wake outcomes for a lost hull.
       const boundary = operational ? original : { ...original, entries: original.entries.filter(e =>
-        e.source === "delayed-result-dropped" || e.source === "wake-suppressed") };
-      const trace = exceptionalOnly ? { ...boundary, entries: boundary.entries.filter(e => notDone(e) ||
-        e.retarget || e.trigger?.rejectedWrites?.length || e.applied?.includes("flight:") || e.source === "response:return" && e.status === "cancelled") } : boundary;
+        e.source === "delayed-result-dropped" || e.source === "wake-suppressed" || e.source === "doctrine:log") };
+      const trace = exceptionalOnly ? { ...boundary, entries: boundary.entries.filter(e => e.source !== "doctrine:log" &&
+        (notDone(e) || e.retarget || e.trigger?.rejectedWrites?.length || e.applied?.includes("flight:") ||
+          e.source === "response:return" && e.status === "cancelled")) } : boundary;
       if (!trace.entries.length) return [];
       const couldNot = trace.entries.filter(notDone).slice(-perShip).map(e => line(e, shipId));
+      const logs = trace.entries.filter(e => e.source === "doctrine:log").slice(-perShip).map(e => line(e, shipId));
       const rejected = trace.entries.filter(e => e.trigger?.rejectedWrites?.length).slice(-perShip).flatMap(e =>
         e.trigger.rejectedWrites.map(r => `t=${Math.round(e.at)} ${e.id}: ${r.field} rejected ${r.code} ${r.reason}; applied ${e.applied || "nothing"}`));
       const retarget = trace.entries.filter(e => e.retarget).slice(-perShip).flatMap(e => {
@@ -3434,7 +3710,8 @@ function captainTrace(view, limit = 6, perShip = 4, exceptionalOnly = false) {
       const owners = operational && couldNot.length && ship.captain?.program ? deps.Commands.ownerView(ship, null, ship.captain.program).lines : null;
       const clocks = operational && (ship.captain?.clocks || ship.captainClocks);
       return [{ shipId, ...(!operational ? { status: "hull-unavailable" } : {}),
-        fired: trace.entries.filter(e => !notDone(e)).slice(-perShip).map(e => line(e, shipId)), ...(couldNot.length ? { couldNot } : {}),
+        fired: trace.entries.filter(e => e.source !== "doctrine:log" && !notDone(e)).slice(-perShip).map(e => line(e, shipId)),
+        ...(logs.length ? { doctrineLogs: logs } : {}), ...(couldNot.length ? { couldNot } : {}),
         ...(rejected.length ? { rejected } : {}),
         ...(retarget.length ? { retarget } : {}),
         ...(operational && couldNot.length && ship.captain?.wakeBudget ? { wakeBudget: ship.captain.wakeBudget } : {}),
@@ -3467,7 +3744,7 @@ function effectiveOrderOverview(view, ship, patch = null, program = ship.captain
     const recovery = ship.flightRecovery || ship.captain?.flightRecovery;
     const hull = patch?.flight ? { ...ship, flight: patch.flight, flightProgress: null } : ship, f = hull.flight || { mode: "coast" };
     const leg = ctx.active(hull), target = leg?.bodyId || leg?.cargoId || leg?.contactId || leg?.nodeId || leg?.targetId;
-    const task = `${deps.Commands.taskSummary(hull, view.time).task}: ${leg?.mode || "coast"}${target ? ` ${target}` : ""}` +
+    const task = `${deps.Commands.taskSummary(hull, view.time, view).task}: ${leg?.mode || "coast"}${target ? ` ${target}` : ""}` +
       `${leg?.moduleId ? ` module ${leg.moduleId}` : ""}${f.mode === "sequence" ? ` (leg ${(hull.flightProgress?.index || 0) + 1}/${f.legs?.length || 0})` : ""}`;
     // Bounded to one effective-orders page: clip progressively rather than drop the record.
     const build = (width, count) => {
@@ -3482,7 +3759,11 @@ function effectiveOrderOverview(view, ship, patch = null, program = ship.captain
         `${r.state !== "armed" && r.rearm && !r.runtime?.strikeSuspension ? `; re-arms ${r.rearm}` : ""}` +
         `${r.state === "fired-awaiting-revert" && r.recovery ? `; restores ${clip(String(r.recovery), 120)}` : ""}` +
         `${r.runtime?.lastSkip ? `; last skip ${t(r.runtime.lastSkip.at)} ${clip(String(r.runtime.lastSkip.reason), 80)}` : ""}`));
+      const lastIntervention = !patch && deps.CaptainOrders.lastIntervention(ship, view.source.turnReport);
       return { record: "overview", shipId: ship.id, status: patch ? "draft-not-installed" : "standing", at: view.time,
+        policyCard: deps.CaptainOrders.compactPolicyCard(program, { installed: !patch, conversation: ship.officerRouting?.available?.conversation,
+          doctrineState: patch?.captain ? undefined : ship.doctrineState ?? ship.captain?.doctrineState }),
+        ...(lastIntervention ? { lastIntervention } : {}),
         task: clip(task), flightStatus: patch?.flight ? "draft" : ctx.flightStatus(ship, view.time),
         ...(failure && !patch?.flight ? { flightFailure: clip(typeof failure === "string" ? failure : failure.reason || failure.code || JSON.stringify(failure), Math.min(160, width)) } : {}),
         owners: owners.lines.slice(0, 6).map(line => clip(line)), ...(owners.conflicts ? { conflicts: owners.conflicts.slice(0, count).map(c => clip(c)) } : {}),
@@ -3550,7 +3831,7 @@ function captainCoverage(view, command, baseline) {
       const program = drafted || ship.captain?.program;
       const available = ship.officerRouting?.available || ship.captain?.lastDecision?.routing?.available;
       const cls = deps.CaptainOrders.programClass(program, { compilation: drafted ? undefined : ship.captain?.compilation, installed: !drafted,
-        conversation: ship.officerRouting?.mode === "captain-default" || !!drafted && available?.conversation === true });
+        conversation: available?.conversation });
       const watch = ["md1-watch", "prose-pending-compile"].includes(cls.tier);
       const cappedUntil = !drafted ? ship.captain?.coalescedWake?.availableAt : null;
       const tiers = [];
@@ -3559,13 +3840,13 @@ function captainCoverage(view, command, baseline) {
       const held = cls.tier === "hold", defaultCaptain = cls.tier === "captain-default";
       if (held) { counts.held++; tiers.push("hold/no-captain"); }
       if (!held && watch && available?.choice !== false) { counts.md1++; tiers.push("MD-1"); }
-      if (!held && watch && available?.conversation !== false && !(cappedUntil > view.time)) { counts.captainWake++; tiers.push("captain-wake"); }
+      if (!held && !defaultCaptain && (cls.exceptionFallback || watch && available?.conversation !== false) && !(cappedUntil > view.time)) { counts.captainWake++; tiers.push("captain-wake"); }
       if (defaultCaptain) { counts.captainDefault++; tiers.push("captain-default"); }
       if (!tiers.length) { counts.none++; gaps.push(ship.id); }
       if (cappedUntil > view.time) gaps.push(ship.id);
       return { shipId: ship.id, tiers: tiers.length ? tiers : ["none"], live,
         tier: cls.tier, program: compactPolicy(program, { compilation: drafted ? undefined : ship.captain?.compilation,
-          installed: !drafted, conversation: defaultCaptain }), compile: drafted ? cls.compile : ship.captain?.compilation?.status || "installed", installedAt: ship.captain?.installedAt ?? null,
+          installed: !drafted, conversation: available?.conversation }), compile: drafted ? cls.compile : ship.captain?.compilation?.status || "installed", installedAt: ship.captain?.installedAt ?? null,
         ...(drafted ? { draft: true } : {}), ...(cappedUntil > view.time ? { wakeCappedUntil: cappedUntil } : {}),
         ...(available ? {} : { availability: "unknown" }) };
     }).sort((a, b) => a.shipId.localeCompare(b.shipId));
@@ -3615,17 +3896,20 @@ function captainHardwareAdvisory(view, context = {}) {
 function officerFailures(view) {
     const report = view.source.turnReport?.captainAttention || {}, rows = new Map();
     for (const [shipId, row] of Object.entries(report)) {
-      if (!view.own.some(s => s.id === shipId && s.alive !== false && s.inventory?.some(m => m.hp > 0))) continue;
+      const ship = view.own.find(s => s.id === shipId);
+      if (!ship || ship.alive === false || !ship.inventory?.some(m => m.hp > 0) || !currentOfficerResult(view, ship, row)) continue;
       rows.set(shipId, { shipId,
       ...ctx.pick(row, ["error", "status", "count", "lastAt", "inputBytes", "limitBytes", "omitted", "rewakeAt"]),
       ...(row.diagnostic ? { diagnostic: ctx.clone(row.diagnostic), why: responseDiagnosticText(row.diagnostic) } : {}),
       ...(row.issue ? { issue: ctx.pick(row.issue, ["code", "path", "message"]) } : {}),
       recovery: row.recovery || row.issue?.recovery || officerRecovery[row.error] || "Inspect officers for this hull; standing orders were retained." });
     }
-    for (const ship of view.own.filter(ship => ship.alive !== false && ship.inventory?.some(m => m.hp > 0) &&
-        (ship.captain?.attention || officerFailing(ship)))) {
-      const last = ship.captain.lastDecision || {}, code = ship.captain.attention ? "attention" : last.error?.code || null;
-      if (rows.has(ship.id)) continue;
+    for (const ship of view.own) {
+      if (ship.alive === false || !ship.inventory?.some(m => m.hp > 0) || rows.has(ship.id)) continue;
+      const attention = captainAttention(ship, view), last = officerFailureDecision(ship, view) || {};
+      const doctrineError = ship.doctrineState?.error || ship.captain?.doctrineState?.error;
+      if (!attention && !last.status && !last.error && !doctrineError) continue;
+      const code = attention ? "attention" : last.error?.code || doctrineError?.code || null;
       rows.set(ship.id, { shipId: ship.id, error: code, status: last.status || null, lastAt: last.time ?? null,
         ...ctx.pick(last.error, ["inputBytes", "limitBytes"]),
         ...(last.error?.issues?.[0] ? { issue: ctx.pick(last.error.issues[0], ["code", "path", "message"]) } : {}),
@@ -3636,39 +3920,50 @@ function officerFailures(view) {
     return [...rows.values()].sort((a, b) => String(a.shipId).localeCompare(String(b.shipId)))
       .map(row => ({ ...row, inspect: { kind: "officers", id: row.shipId } }));
   }
-function consultation(program) {
+function consultation(program, conversation) {
     const watch = program?.watch;
     const shield = (program?.responses?.some(r => r.when === "shield-low") ? " shield-low responses fire once below shieldBelow; readiness follows the displayed re-arm gate (default: five percentage points above it on the same basis)." : "") +
       (program?.responses?.some(r => r.when === "shield-draining") ? " shield-draining responses fire once when own shield charge would empty within secondsToEmpty at its drain rate since the previous review, and re-arm when it would not." : "") +
       (program?.responses?.some(r => r.when === "coverage-loss") ? " coverage-loss responses are checked at every own review and fire at the first one after delivered fire or damage finds raised facing cover below coverageBelow." : "");
     if (textOnly(program)) return "No watch installed; set_captain_orders enables automatic compilation when a captain is available.";
-    if (!watch) return `No model calls. Every ${program?.reviewSeconds ?? 15}s review (shield/coverage crossings: next own review) applies a prepared response whose event fires; otherwise orders continue.${shield}`;
-    return `Reflexes first. Decision1 reviews on trigger changes and every ${watch.decisionSeconds ?? program.reviewSeconds}s while one stays live; no executable option or eligible wake means no MD1 request. Prose compiles during planning (150s wall, zero simulated time); validate then seal the recorded result. Execution captain actions cost5s/tool round (10 rounds). Default rolling60s allowances per hull: routine1, urgent2, separate; failures spend their lane. Standing orders run meanwhile; failures retain them.${shield}`;
+    const budget = " MD-1 defaults to 10 calls per hull per own turn, with 3 protected for configured reserve signals.";
+    if (!watch) return `Prepared responses run first. ${conversation ? "MD-1 reviews unhandled material events and can escalate to Luna within the existing wake budget." + budget : "Otherwise, standing orders continue."}${shield}`;
+    return `Reflexes first. Decision1 reviews on material changes and every ${deps.CaptainOrders.watchDecisionSeconds(program)}s while an ongoing trigger stays live (watch.decisionSeconds: 15–600 s); no executable option or eligible wake means no MD-1 request.${budget} Prose compiles during planning (150s wall, zero simulated time); validate then seal the recorded result. Execution captain actions cost5s/tool round (10 rounds). Default rolling60s allowances per hull: routine1, urgent2, separate; failures spend their lane. Standing orders run meanwhile; failures retain them.${shield}`;
   }
-function captainStatus(ship, command, detail = false) {
-    const captain = ship.captain || {}, program = captain.program, route = ship.officerRouting || captain.lastDecision?.routing;
+function captainStatus(view, ship, command, detail = false) {
+    const captain = ship.captain || {}, program = captain.program ?? (view.scope === "receiver" ? view.source.standingOrders : undefined);
+    const route = ship.officerRouting || captain.lastDecision?.routing;
+    const doctrineState = ship.doctrineState ?? captain.doctrineState;
+    const doctrines = deps.CaptainOrders.doctrineSummaries(program, doctrineState);
     const next = draftedCaptain(ship, command), draft = next?.policyChanged || next?.briefingStaged ? next.program : null;
-    const last = captain.lastDecision, readiness = responseReadiness(ship);
+    const draftDoctrines = deps.CaptainOrders.doctrineSummaries(draft, next?.policyChanged ? undefined : doctrineState);
+    const last = captain.lastDecision, readiness = responseReadiness(ship), failed = officerFailureDecision(ship, view);
+    const error = ship.doctrineState?.error || captain.doctrineState?.error || failed?.error;
     const installed = program?.mode === "hold" ? "hold/no-captain" : ship.officerRouting?.mode === "captain-default" ? "captain-default" : program?.watch ? (watchActive(program.watch) ? "watch" : "inactive-watch") :
-      program?.responses?.length ? "deterministic" : textOnly(program) ? "text-only" : "core-only";
+      program?.responses?.length || doctrines.length ? "deterministic" : textOnly(program) ? "text-only" : "core-only";
     return { orders: (program?.orders || "").slice(0, 120), preset: program?.preset || null,
+      ...(doctrines.length ? { doctrines } : {}),
       ...(program?.briefing ? { briefing: { text: program.briefing.slice(0, 160), omittedCharacters: Math.max(0, program.briefing.length - 160),
         inspect: { kind: "officers", id: ship.id, facet: "directive" } } } : {}),
       notices: [...(captain.decisions || []).filter(d => d.status === "dropped").slice(-1),
         ...(last?.routing?.suppressedWake ? [last] : [])].map(e => officerNotice(ship, e)).filter(Boolean),
-      policy: captainPolicy(ship), ...(readiness.length ? { responses: readiness } : {}),
+      policy: captainPolicy(view, ship), ...(readiness.length ? { responses: readiness } : {}),
       ...(captain.wakeBudget || ship.captainWakeBudget ? { wakeBudget: captain.wakeBudget || ship.captainWakeBudget } : {}),
+      ...(captain.md1Budget || ship.captainMd1Budget ? { md1Budget: captain.md1Budget || ship.captainMd1Budget } : {}),
       ...(program ? { owners: deps.Commands.ownerView(ship, null, program).lines } : {}),
-      ...(detail ? { consulted: consultation(program) } : {}),
-      ...(officerFailing(ship) ? { failure: { code: last?.error?.code || last?.status,
-        ...(last?.error?.diagnostic ? { why: responseDiagnosticText(last.error.diagnostic) } : {}),
+      ...(detail ? { consulted: consultation(program, route?.available?.conversation),
+        policyCard: deps.CaptainOrders.compactPolicyCard(program, { installed: true, compilation: captain.compilation, doctrineState,
+          conversation: route?.available?.conversation }) } : {}),
+      ...(failed || error ? { failure: { code: error?.code || failed?.status,
+        ...(error?.diagnostic ? { why: responseDiagnosticText(error.diagnostic) } : {}),
         ...(captain.coalescedWake?.failure ? { rewakeAt: captain.coalescedWake.availableAt, consecutive: captain.coalescedWake.failures } : {}),
-        recovery: last?.error?.recovery || last?.error?.issues?.[0]?.recovery || officerRecovery[last?.error?.code] ||
+        recovery: error?.recovery || error?.issues?.[0]?.recovery || officerRecovery[error?.code] ||
           "Inspect officers history; standing orders were retained." } } : {}),
       installed, ...(Number.isFinite(captain.installedAt) ? { installedAt: captain.installedAt } : {}),
       ...(captain.compilation ? { compile: detail ? captain.compilation : captain.compilation.status } : {}),
       drafted: draft ? { status: "not-installed", orders: draft.orders.slice(0, 120),
         ...(draft.briefing ? { briefing: draft.briefing.slice(0, 160), omittedBriefingCharacters: Math.max(0, draft.briefing.length - 160) } : {}),
+        ...(draftDoctrines.length ? { doctrines: draftDoctrines } : {}),
         preset: draft.preset || null, watch: !!draft.watch, ...programSummary(draft, { conversation: route?.available?.conversation === true }) } : null,
       routing: { ...ship.officerRouting, ...(ship.officerRouting?.lastReason ? { lastReason: routingWhy(ship.officerRouting.lastReason, program) } : {}),
         available: route?.available || null,
@@ -3687,29 +3982,6 @@ function captainStatus(ship, command, detail = false) {
       recent: (captain.decisions || []).slice(-3).map(d => ({ at: d.time, officer: d.officer, status: d.status,
         why: routingWhy(d.reason || "", program).slice(0, 120), ...(d.routing?.wakeConditions ? { wakes: d.routing.wakeConditions.map(w => w.id) } : {}) })),
       inspect: { kind: "officers", id: ship.id, facet: "history" } };
-  }
-function ownHullDecisions(view, command = view.source.ownPending || {}) {
-    const rounded = (n, digits) => ctx.finite(n) ? Number(n.toFixed(digits)) : null;
-    const priority = ship => Number(!!ship.flightProgress?.failure) * 8 +
-      Number(!!ship.captain?.attention || ship.captain?.lastDecision?.status === "unresolved") * 4 +
-      Number(ctx.captureSlots(view, ship).loaded > 0) * 2 + Number(["failed", "complete-coasting"].includes(ctx.flightStatus(ship, view.time)));
-    const own = view.own.filter(s => s.alive !== false).sort((a, b) => priority(b) - priority(a));
-    const orders = new Map(orderStatus(view, command).rows.map(row => [row[0], row]));
-    return { columns: ["shipId", "layer", "posKm", "velKmS", "hp", "cargo", "activeFlight", "status", "task", "goal", "reserve",
-      "decision", "atBoundary", "captain"],
-      total: own.length, omitted: Math.max(0, own.length - 12),
-      ...(own.length > 12 ? { inspect: { tool: "inspect", arguments: { kind: "ship" } } } : {}),
-      rows: own.slice(0, 12).map(ship => {
-        const task = deps.Commands.taskSummary(ship, view.time), reserve = ctx.holdStatus(view, ship);
-        const hp = key => ship[key] ?? (ship.inventory?.every(m => ctx.finite(m[key])) ?
-          ship.inventory.reduce((n, m) => n + m[key], 0) : null);
-        return [ship.id, ship.layer, [rounded(ship.x, 1), rounded(ship.y, 1)],
-          [rounded(ship.vx, 3), rounded(ship.vy, 3)], [hp("hp"), hp("maxHp")], ctx.captureSlots(view, ship).loaded,
-          ctx.active(ship).mode, ctx.flightStatus(ship, view.time),
-          task.task === "idle-coast" ? reserve ? "deliberate-reserve" : "idle-no-task" : task.task,
-          ctx.mission(view, ship).goal, reserve ? ctx.pick(reserve, ["purpose", "due", "reviewAt", "reviewTurn"]) : null,
-          ...orders.get(ship.id).slice(4)];
-      }) };
   }
 function captainOwnState(view) {
     const ship = view.own[0];
@@ -3749,8 +4021,11 @@ function captainOwnState(view) {
 function situation(view, context = {}) {
     const degradedCoverage = captainHardwareAdvisory(view, context);
     const s = view.source;
+    const md1Budget = view.scope === "commander" ? md1BudgetNotices(view) : null;
+    const reportWarnings = s.turnReport?.notices?.filter(n => n.type !== "captain-doctrine-log" && !ctx.squadronBlockEventTypes.includes(n.type)) || [];
+    const doctrineLogs = doctrineNotices(s.turnReport), squadronNotices = ctx.squadronBlockNotices(s.turnReport);
     const coverage = view.scope === "commander" && s.phase === "planning" ?
-      deps.Commands.orderCoverage(view.own, context.command || s.ownPending || {}, view.time) : null;
+      deps.Commands.orderCoverage(view.own, context.command || s.ownPending || {}, view.time, [], view) : null;
     const targets = new Set(view.own.map(ctx.active).flatMap(f => [f.contactId, f.cargoId]).filter(Boolean));
     const distance = c => Math.min(Infinity, ...view.own.filter(o => o.layer === c.layer && ctx.finite(c.x) && ctx.finite(c.y))
       .map(o => Math.hypot(o.x - c.x, o.y - c.y)));
@@ -3776,8 +4051,11 @@ function situation(view, context = {}) {
       .sort((a, b) => b.epoch - a.epoch).map(row => ({ ...ctx.pick(row, ["shipId", "moduleId", "bodyId", "status", "blocked", "epoch"]),
         scope: ctx.currentBubbleCaptureReport(view, row) ? "shared-bubble" : row.shipId === view.own[0]?.id ? "own-report" : "off-bubble",
         label: row.blocked ? "last reported blocked" : `last reported ${row.status}` })) : [];
+    const squadrons = view.scope === "commander" && s.phase !== "deployment" && squadronRollup(view, context);
     const result = { ...(outcomeSummary(s) ? { result: outcomeSummary(s) } : {}),
       schemaVersion: 1, snapshotId: ctx.snapshot(view), scope: view.scope, epoch: view.time,
+      ...(squadrons ? { squadrons } : {}),
+      ...(view.scope === "commander" && s.wakeRules ? { wakes: WakeRules.counts(s.wakeRules) } : {}),
       // The bounded board briefing already leads notices with ownDamage; non-board commander situations surface it first.
       ...(view.scope === "commander" && context.board !== true && lossesSinceBoundary(view) ? { lossesSinceBoundary: lossesSinceBoundary(view) } : {}),
       ...(view.scope === "commander" && ctx.securingProgress(view)?.marginTrend ? { securingMargin: (({ bodyId, marginSeconds, marginTrend }) =>
@@ -3801,7 +4079,7 @@ function situation(view, context = {}) {
       ...(view.rules.signalPropagation === "instant-v1" ? { experiment: view.rules.experiment, signalPropagation: "instant-v1" } : {}),
       ...(view.rules.signalStrategy ? { signalStrategy: view.rules.signalStrategy } : {}),
       units: "local km, km/s, s, rad; cross-layer distances require public gateway routes", phase: s.phase ?? "execution",
-      ...(ctx.finite(s.timeLimit ?? view.rules.timeLimit) && view.rules.version >= 13 ?
+      ...(ctx.finite(s.timeLimit ?? view.rules.timeLimit) ?
         { timeLimit: s.timeLimit ?? view.rules.timeLimit, timeRemaining: Math.max(0, (s.timeLimit ?? view.rules.timeLimit) - view.time) } : {}),
       ...(s.phase === "complete" ? { outcome: s.outcome ?? null } : {}),
       ...(s.turn !== undefined ? { turn: s.turn } : {}),
@@ -3814,7 +4092,7 @@ function situation(view, context = {}) {
         ...(captainCoverage(view, context.command, context.baseline) ? { captainCoverage: captainCoverage(view, context.command, context.baseline) } : {}) } : {}),
       ...(view.publicRelicSites?.length ? { publicRelicSites: view.publicRelicSites } : {}),
       ships: ownPriority.slice(0, 12).map(ship => ({ ...compactMission(view, ship),
-        captain: Object.fromEntries(Object.entries(captainStatus(ship, context.command))
+        captain: Object.fromEntries(Object.entries(captainStatus(view, ship, context.command))
           .filter(([, value]) => value !== null && value !== "" && (!Array.isArray(value) || value.length))),
         captainAuthority: deps.CaptainOrders.autonomySummary(ship).line,
         ...(view.scope === "commander" ? (report => report.rows.length ? { captainTriggerMisses: report } : {})
@@ -3849,6 +4127,7 @@ function situation(view, context = {}) {
         nearOwnCount: bins.reduce((n, b) => n + b.nearOwnCount, 0), nearOwnRange: view.rules.engagementRange ?? 2000,
         meaning: "Fresh delivered track/hypothesis records only, not physical enemy counts. Same-layer reported/CV ranges, not bounds; bearing ranges unknown." },
       notices: { ...ctx.pick(s, ["transitionFailure", "urgent", "alerts", "hpLoss"]),
+        ...(md1Budget?.total ? { md1Budget } : {}),
         ...(view.own.some(ship => ship.doctrineState?.error || ship.captain?.doctrineState?.error) ? {
           doctrineErrors: { rows: view.own.flatMap(ship => {
             const error = ship.doctrineState?.error || ship.captain?.doctrineState?.error;
@@ -3872,14 +4151,16 @@ function situation(view, context = {}) {
           basis: "Latest reported state per extractor, at its original epoch; not a live off-bubble reading.",
           inspect: { kind: "evidence", facet: "full" } } } : {}),
         ...(s.turnReport ? { previous: ctx.pick(s.turnReport, ["startTime", "endTime", "counts", "hardwareLoss"]),
-          warnings: (s.turnReport.notices || []).slice(-8).map(n => ctx.pick(n, ["time", "type", "shipId", "bodyId", "status", "reason", "error", "inputBytes", "limitBytes",
+          ...(doctrineLogs ? { doctrineLogs } : {}),
+          ...(squadronNotices ? { squadronNotices } : {}),
+          warnings: reportWarnings.slice(-8).map(n => ctx.pick(n, ["time", "type", "shipId", "bodyId", "status", "reason", "error", "inputBytes", "limitBytes",
             "code", "system", "id", "targetId", "fallback", "recovery"])),
           ...(view.scope === "commander" && officerFailures(view).length ? { officerAttention: officerFailures(view).slice(0, 6) } : {}),
           ...(view.scope === "commander" && captainTrace(view, 6, 4, true).rows.length ? { captainActivity: captainTrace(view, 6, 4, true) } : {}),
-          omittedWarnings: (s.turnReport.omittedNotices || 0) + Math.max(0, (s.turnReport.notices?.length || 0) - 8) } : {}),
+          omittedWarnings: (s.turnReport.omittedNotices || 0) + Math.max(0, reportWarnings.length - 8) } : {}),
         ...(s.rollout ? { rollout: { ...rolloutExplanation(view), ...ctx.pick(s.rollout, ["windowDuration", "windowsExecuted", "authorizedWindows"]),
           ...(s.rollout.notices ? { notices: s.rollout.notices.slice(0, 8), omittedNotices: Math.max(0, s.rollout.notices.length - 8) } : {}) } } : {}) },
-      legend: "Prerequisites [actual,limit/required,met]; cargo [loaded,slots]; driveHeat [peak heat min, next-minute emergency burnout risk, burned-out drives]. Capture timeline stages [travel,excavation,coupling,escape] seconds: current-speed/frozen-target/radial-escape estimates, uncontested dwell; unknown is not zero. rangeRate<0 closes, not ETA. Display rounded; inspect exact.",
+      legend: "Prerequisites [actual,limit/required,met]; cargo [loaded,slots]; driveHeat [peak heat min, next-minute emergency burnout risk, burned-out drives]. Capture stages [travel,excavation,coupling,escape] in seconds: powered accel/brake travel via fastest public route (else current-speed reference), frozen targets, uncontested dwell, radial current-speed escape. Unknown is not zero. rangeRate<0 closes, not ETA. Display rounded; inspect exact.",
       counts: { ships: view.own.length, contactHypotheses: view.contacts.length, surveyBodies: bodies.length, regions: bins.length,
         meaning: "contactHypotheses are receiver-local tracks/bearings/reports, not enemy ships." },
       omitted: { ships: Math.max(0, view.own.length - 12), contacts: Math.max(0, (picture ? current.length : contacts.length) - 3),
@@ -3901,7 +4182,7 @@ function situation(view, context = {}) {
       next: { kind: "map", facet: "deployment" },
       optionalExamples: { kind: "map", facet: "catalogue" } };
     if (view.scope === "commander" && s.phase === "planning" && context.board === true) {
-      result.board = situationBoard(view, context);
+      result.board = ctx.situationBoard(view, context);
       delete result.board.changes.values;
       if (!result.board.changes.total) delete result.board.changes.bySubject;
       delete result.board.changes.inspect.snapshotId;
@@ -3919,10 +4200,10 @@ function situation(view, context = {}) {
       }
       result.next = [{ kind: "board" }, { kind: "ship" }, { kind: "contact" }, { kind: "events", facet: "groups" }, { kind: "map" }];
       for (const site of result.board.sites) {
-        const omitted = Object.entries({ tasks: site.ownTasks.length - 2, cargo: site.ownCargo.length - 2,
+        const omitted = Object.entries({ tasks: site.ownTasks.length - 4, cargo: site.ownCargo.length - 2,
           losses: site.ownLosses.length - 2, enemyEvidence: site.enemyEvidence.length - 1 }).filter(([, n]) => n > 0);
         if (omitted.length) site.omitted = Object.fromEntries(omitted);
-        site.ownTasks = site.ownTasks.slice(0, 2); site.ownCargo = site.ownCargo.slice(0, 2);
+        site.ownTasks = site.ownTasks.slice(0, 4); site.ownCargo = site.ownCargo.slice(0, 2);
         site.ownLosses = site.ownLosses.slice(0, 2); site.enemyEvidence = site.enemyEvidence.slice(0, 1);
       }
       for (const group of result.board.hullGroups) {
@@ -3993,7 +4274,7 @@ function situation(view, context = {}) {
     return {
       acceptedStrikeReceipts, activeStrikeReview, activeStrikeSlotReview, armingEvidenceMeaning,
       attentionKinds, attentionRollup, boundaryReviewFacts, boundedInspectionRows, captainBriefings,
-      captainCoverage, captainHardwareAdvisory, captainOwnState, captainPolicy, captainPolicyCard,
+      captainAttention, captainCoverage, captainHardwareAdvisory, captainOwnState, captainPolicy, captainPolicyCard,
       captainPolicyProbe, captainStatus, captainTrace, captainTriggerReport, coalesceReviews,
       coalescedReviews, combatSummary, commanderDecisionBrief, commitmentLedger, compactCommitment,
       compactMission, compactNumbers, compactPolicy, compactSealReview, compileOutcome, concern,
@@ -4002,17 +4283,17 @@ function situation(view, context = {}) {
       firstPlanningGaps, flightLabel, guidanceRefreshExample, idleHullBrief, incomingBeams,
       incomingPayloadWarning, isStrikeExecutionReceipt, isSurfaceImpact, laserListWarning,
       lossesSinceBoundary, lostStrikePropulsion, materialReview, missingStandingGuidance, notDone,
-      officerBoundary, officerFailing, officerFailures, officerFlightForecast, officerNotice,
-      officerPlanningSource, officerRecovery, officerRollout, operational, orderStatus,
-      outcomeSummary, ownCombatHulls, ownDamageSummary, ownHullDecisions, ownIncoming,
+      officerBoundary, officerFailing, officerFailureDecision, officerFailures, officerFlightForecast, officerNotice,
+      officerPlanningSource, officerRecovery, officerRollout, operational,
+      outcomeSummary, ownCombatHulls, ownDamageSummary, ownIncoming,
       ownStrikeExecution, ownStrikeOutcome, ownStrikeReceiptNotice, passiveRangeQualification,
       pauseOwners, payloadHypotheses, payloadSummary, planHazards, planSummary, planningSensing,
       policyActions, policyLine, previousReview, processWarnings, programPolicy, programSummary,
       projectStrikeReceipts, pruneCaptainCall, r1, regionId, regions, requiresCaptainBrief,
       resolvedPolicy, responseDiagnosticText, responseReadiness, responseTrace, responseTrigger,
       retainGuidanceRefresh, reviewSubjects, rolloutExplanation, routingWhy, savedPreviewStatus,
-      sealReview, sensingStagnationWarning, shieldSummary, shieldTerm, situation, situationBoard,
-      situationSummary, stagedProgram, strikeCoverageCommand, strikeExecutionReceipts,
+      sealReview, sensingStagnationWarning, shieldSummary, shieldTerm, situation,
+      situationSummary, stagedProgram, strikeExecutionReceipts,
       strikeExecutionTypes, strikeFuseWarning, strikeReceiptAt, strikeReceiptFields,
       strikeReceiptIndex, strikeReceiptMeaning, tAt, taskInspection, taskOrderTable,
       terminalDecisionInput, terminalExplanation, terminalReasonText, textOnly, timeToThreat,

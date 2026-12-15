@@ -72,6 +72,8 @@ body[data-forensic=true] #selection { right:384px }
 #selection .inventory { display:flex; flex-wrap:wrap; gap:7px }
 .module-pip { display:inline-flex; align-items:center; gap:3px; font:var(--fs-number) var(--font-data) }
 .module-pip .glyph { width:17px; height:17px }
+.module-pip.damaged { color:var(--amber); text-decoration:underline dashed }
+.module-pip.destroyed { color:var(--bad); text-decoration:line-through }
 .cargo { color:var(--violet) }
 dialog.instrument-dialog { width:min(620px,calc(100% - 24px)); max-height:82dvh; padding:18px }
 dialog header { display:flex; align-items:center; justify-content:space-between; gap:10px }

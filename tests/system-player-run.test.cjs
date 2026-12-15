@@ -3,7 +3,7 @@ require("../dev-flags.cjs").setDevFlags({ experiment: true });
 const test = require("node:test"), assert = require("node:assert/strict");
 const fs = require("node:fs/promises"), path = require("node:path"), crypto = require("node:crypto");
 const { execFile } = require("node:child_process"), { promisify } = require("node:util");
-const { prepare, submit, status, runPlayer, playerBrief, debriefBrief } = require("../system-player-run.cjs");
+const { prepare, submit, status, runPlayer, playerBrief, playerBriefForPhase, debriefBrief } = require("../system-player-run.cjs");
 const { cli } = require("../system-ai.cjs");
 const exec = promisify(execFile), secret = "synthetic-own-secret";
 test("terminal closeout leads with the delivered own result and public materiel totals", async t => {
@@ -78,13 +78,25 @@ test("offline closeout reports only exact accepted own strike receipts and retri
   assert.deepEqual(await prepare({ ...options, out }), legacy);
   assert.deepEqual(await fs.readFile(out), original);
 });
-test("common gameplay brief contains only mechanics; reflection rubric is supplied only on closeout", async t => {
-  assert.match(playerBrief, /^cbeams: command your fleet/);
+test("commander brief explains shared mechanics and planning workflow, leaving reflection for closeout", async t => {
+  const deployment = playerBriefForPhase("deployment"), planning = playerBriefForPhase("planning"),
+    additions = playerBriefForPhase("planning", { additions: true });
+  for (const brief of [playerBrief, deployment, planning, additions]) {
+    assert.match(brief, /^cbeams: command your fleet in a fictional 2D relic-retrieval strategy game\./);
+    assert.doesNotMatch(brief, /debrief|reflect|gameplay deadline|debrief deadline|finally|\bhost\b|READY|reconnect|privacy|credentials/i);
+  }
+  for (const brief of [deployment, planning]) {
+    assert.match(brief, /Public gateways link layers for cross-system travel/);
+    assert.match(brief, /Separated receivers can fix range passively/);
+    assert.match(brief, /Wide passive coverage helps detect carried relic beacons across layer 0/);
+  }
+  for (const brief of [planning, additions]) {
+    assert.match(brief, /preview_draft to check trajectories and clearances before sealing/);
+    assert.match(brief, /Batch independent reads or edits in parallel/);
+  }
   assert.match(playerBrief, /report_game_defect/);
   assert.match(playerBrief, /actual objective, budget, rulesVersion/);
   assert.doesNotMatch(require("../play-state.js").basicRules, /doctrines|deployment/);
-  assert.doesNotMatch(playerBrief, /debrief|reflect|gameplay deadline|debrief deadline|finally|\bhost\b|READY|reconnect|privacy|credentials/i);
-  assert.match(playerBrief, /compilation[\s\S]*deadline/i);
   assert.match(debriefBrief, /WHY/);
   const f = await fixture(t);
   const pending = await prepare({ ...f, terminalReason: "decision_limit", lastObservation: f.observation });
@@ -347,6 +359,28 @@ test("expired gameplay sends no requests but invokes offline reflection; agent e
   assert.equal(error.closeout.terminalReason, "error"); assert.equal(error.debriefStatus, "complete");
 });
 
+test("the legacy player receives no experiment deadline from callback arguments or I/O timing", async t => {
+  const f = await fixture(t), start = Date.parse("2026-10-11T03:00:00Z");
+  let time = start, requests = 0, rejectedAfterStop = false;
+  const timing = [];
+  const result = await runPlayer({ ...f, playDeadline: new Date(start + 1000).toISOString(),
+    debriefDeadline: new Date(start + 2000).toISOString(),
+    runtime: { now: () => time, timing: record => timing.push(record),
+      fetch: async () => { requests++; return Response.json(f.observation); } },
+    play: async ({ io, ...context }) => {
+      assert.deepEqual(context, { playerBrief });
+      await io("observe", ["--timing"]);
+      assert.ok(timing.length > 0);
+      assert.ok(timing.every(record => !Object.hasOwn(record, "deadlineRemainingMs")));
+      time += 1000;
+      await assert.rejects(io("observe"), /Gameplay stopped; no further game I\/O is permitted/);
+      rejectedAfterStop = true;
+    } });
+  assert.equal(result.closeout.terminalReason, "experiment_budget");
+  assert.equal(requests, 1);
+  assert.ok(rejectedAfterStop);
+});
+
 test("finite closeout budget leaves missing and late reflection pending", async t => {
   const f = await fixture(t), start = Date.parse("2026-10-11T03:00:00Z");
   let signal;
@@ -363,14 +397,18 @@ test("finite closeout budget leaves missing and late reflection pending", async 
 test("deployment/order observations are last-known evidence and terminal completion closes I/O", async t => {
   const f = await fixture(t), start = Date.parse("2026-10-11T03:00:00Z");
   let calls = 0;
-  const result = await runPlayer({ ...f, playDeadline: new Date(start + 1000).toISOString(),
+  const result = await runPlayer({ ...f, reasoningEffort: "xhigh", playDeadline: new Date(start + 1000).toISOString(),
     debriefDeadline: new Date(start + 2000).toISOString(),
     runtime: { now: () => start, fetch: async () => {
       calls++;
       return new Response(JSON.stringify({ ...f.observation, phase: "complete", turn: 3 }));
     } },
-    play: async ({ io }) => { await io("orders"); await io("observe"); },
-    reflect: request => reflection(request) });
+    play: async ({ io, reasoningEffort }) => {
+      assert.equal(reasoningEffort, "xhigh"); await io("orders"); await io("observe");
+    },
+    reflect: (request, { reasoningEffort }) => {
+      assert.equal(reasoningEffort, "xhigh"); return reflection(request);
+    } });
   assert.equal(result.closeout.terminalReason, "complete");
   assert.equal(result.closeout.lastKnown.turn, 3);
   assert.equal(result.debriefStatus, "complete");

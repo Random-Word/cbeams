@@ -11,6 +11,7 @@ const ROOT = path.resolve(__dirname, "..");
 // Every other root `.js` module (including any newly added simulation/physics/intel/
 // targeting/captain/pattern module) is automatically enforced as a Tier-1 hot module.
 const NON_HOT_JS_FILES = new Set([
+  "adjutant-live.js",
   "adjutant-ui.js",
   "adjutant-voice.js",
   "combat-training.js",
@@ -28,14 +29,15 @@ const NON_HOT_JS_FILES = new Set([
   "play-state.js",
   "replays.js",
   "sensor-lab.js",
+  "system-site-courses.js",
   "system.js",
   "tactical-ui.js",
   "tutorial-scenario.js",
   "tutorial-ui.js",
 ]);
 
-// Hot `.cjs` engine/replay/captain modules that also enforce zero JSON / structuredClone
-// and zero runtime inline require().
+// Hot `.cjs` engine/replay/captain modules also forbid serialization, deep copying
+// outside named ownership boundaries, and runtime inline require().
 const HOT_CJS_FILES = new Set([
   "captain-doctrine.cjs",
   "captain-mutual-aid-core.cjs",
@@ -45,6 +47,60 @@ const HOT_CJS_FILES = new Set([
   "officer-watch-policy.cjs",
   "replay-frames.cjs",
   "replay-sampling.cjs",
+]);
+
+const DEEP_CLONE_EXPORTS = new Set(["cloneJSON", "cloneJSONWork", "cloneJSONAsync"]);
+const HOT_COPY_RATIONALE = "Deep cloning dominated numerical kernels in two failed engine rewrites. " +
+  "Read owned or frozen records directly, reuse caller-owned scratch, or make a shallow projection at an actual escape boundary. " +
+  "Do not replace it with another deep clone.";
+
+// Each exception identifies the owner receiving the detached value. Do not allow
+// a generic copy wrapper here: every call site must name its own boundary.
+const HOT_DEEP_CLONE_ALLOWLIST = new Map([
+  ["system-core.js", new Map([
+    ["record", "stores independently retained event and turn-report details"],
+    ["patchSystemOrder", "installs caller-provided fields into mutable system orders"],
+    ["groupModuleMission", "hands reset orders private hull state for patching"],
+    ["setEffectiveFlight", "installs an independent module capture commitment"],
+    ["applySystemPatch", "installs a module-owned capture mission"],
+    ["arrivalHulls", "gives each new hull independently editable deployment orders"],
+    ["reconcileFlightCapture", "installs module-owned capture state that outlives the hull order"],
+    ["normalizeFlight", "detaches a submitted route before resolving its layers in place"],
+    ["observedOwnShip", "detaches the published hull's mutable state and shares one detached contact map"],
+    ["observe", "detaches live evidence and state into a caller-owned observation"],
+    ["detachLegacyPlanningWorld", "hands a cooperatively detached legacy world to the mutable forecast runner"],
+  ])],
+  ["module-topology.js", new Map([
+    ["saveResources", "moves editable orders from hull ownership to physical module ownership"],
+    ["standingSystems", "restores independently mutable order and owner records for the new topology"],
+  ])],
+  ["captain-safety.js", new Map([
+    ["remainingFlight", "returns an editable rejoin route without exposing the saved flight"],
+    ["returnPlan", "constructs an independent continuation order for validation and dispatch"],
+    ["evasionPlan", "hands return orders and saved route progress to later decisions"],
+  ])],
+  ["captain-mutual-aid-core.cjs", new Map([
+    ["edit", "starts a private copy-on-write response ledger on the first mutation"],
+    ["review", "detaches independent retained decisions for the runtime and recorder"],
+  ])],
+  ["officer-context.cjs", new Map([
+    ["retain", "pins exact paged tool output independent of later caller mutations"],
+  ])],
+  ["replay-frames.cjs", new Map([
+    ["pick", "detaches the selected live fields placed in a retained render frame"],
+    ["channel", "detaches delivered evidence for retention in a replay frame"],
+    ["renderRelic", "detaches delivered fixes and cargo for retention in a replay frame"],
+    ["privateSnapshot", "detaches live public sites and outcomes for the private replay frame"],
+    ["event", "detaches the authoritative event for the deferred replay writer"],
+  ])],
+  ["replay-sampling.cjs", new Map([
+    ["recordSnapshot", "retains independent cargo state for the next cadence comparison"],
+    ["visibleEvent", "detaches a live event for a retained private render frame"],
+    ["recentEvents", "detaches live events for a retained truth frame"],
+  ])],
+  ["system-preview-worker.js", new Map([
+    ["onmessage", "normalizes values at the worker wire boundary to match HTTP JSON semantics"],
+  ])],
 ]);
 
 // Modules that own `receivedIntel.contacts` and `contactAliases` storage mutations
@@ -113,6 +169,7 @@ const MODULE_LAYERS = new Map([
   ["ordinary-parameters.js", 0],
   ["ordinary-rules.js", 0],
   ["pattern-schema.js", 0],
+  ["squadron-schema.js", 0],
   ["payload-audit.cjs", 0],
   ["performance-contracts.cjs", 0],
   ["planning-checkpoints.cjs", 0],
@@ -149,6 +206,7 @@ const MODULE_LAYERS = new Map([
   ["truth-ledger-store.cjs", 0],
   ["truth-ledger-worker.cjs", 0],
   ["truth-ledger.cjs", 0],
+  ["wake-rules.js", 0],
   // Layer 1 — Combat physics & helpers
   ["attack-plans.js", 1],
   ["combat-checkpoint.js", 1],
@@ -168,6 +226,7 @@ const MODULE_LAYERS = new Map([
   ["pattern-flight.js", 3],
   ["pattern-instance.js", 3],
   ["pattern-links.js", 3],
+  ["squadron-engine.js", 3],
   ["skirmish-scenario.js", 3],
   ["system-battle.js", 3],
   ["system-catalog.js", 3],
@@ -177,6 +236,7 @@ const MODULE_LAYERS = new Map([
   ["system-navigation.js", 3],
   ["system-sensing.js", 3],
   ["system-validation.js", 3],
+  ["tutorial-drills.js", 3],
   // Layer 4 — Captain orders, safety, reflexes & command validation
   ["agent-reflection-schema.cjs", 4],
   ["captain-doctrine.cjs", 4],
@@ -188,11 +248,13 @@ const MODULE_LAYERS = new Map([
   ["captain-safety.js", 4],
   ["captain-validation.js", 4],
   ["closed-tool-schema.cjs", 4],
+  ["provider-schema.cjs", 4],
   ["game-defect.cjs", 4],
   ["order-tool-registry.cjs", 4],
   ["play-commands.js", 4],
   ["skirmish-captain-gate.cjs", 4],
   // Layer 5 — Read-only play-state / observation views & strike plans
+  ["captain-comms.js", 5],
   ["pattern-strike.js", 5],
   ["play-state-combat.js", 5],
   ["play-state-core.js", 5],
@@ -205,13 +267,23 @@ const MODULE_LAYERS = new Map([
   ["captain-mutual-aid.cjs", 6],
   ["play-state.js", 6],
   ["system-model.js", 6],
+  ["system-captain-draft.js", 6],
+  ["system-preview-client.js", 6],
+  ["system-preview-shims.js", 6],
+  ["system-preview-worker.js", 6],
   // Layer 7 — Server, persistence services, replay pipeline, officer adapters & player controllers
   ["adjutant-audio.cjs", 7],
+  ["speech-wer.cjs", 7],
   ["adjutant-bridge.cjs", 7],
   ["adjutant-http.cjs", 7],
+  ["adjutant-live.cjs", 7],
+  ["adjutant-order-fields.cjs", 7],
   ["adjutant-service.cjs", 7],
+  ["adjutant-views.cjs", 7],
   ["boundary-store.cjs", 7],
+  ["captain-ack.cjs", 7],
   ["captain-planning.cjs", 7],
+  ["captain-watch-review.cjs", 7],
   ["captain-strategies.cjs", 7],
   ["commander-map.cjs", 7],
   ["commander-tool-contract.cjs", 7],
@@ -266,12 +338,14 @@ const MODULE_LAYERS = new Map([
   ["terra-ux-sdk-player.cjs", 8],
   ["truth-ledger-benchmark.cjs", 8],
   // Layer 9 — Browser UI entrypoints
+  ["adjutant-live.js", 9],
   ["adjutant-ui.js", 9],
   ["adjutant-voice.js", 9],
   ["combat-training.js", 9],
   ["game.js", 9],
   ["pattern-workshop.js", 9],
   ["sensor-lab.js", 9],
+  ["system-site-courses.js", 9],
   ["system.js", 9],
   ["tutorial-ui.js", 9],
   ["tutorial-director.cjs", 7],
@@ -376,7 +450,7 @@ function staticString(node) {
 }
 
 function staticPropertyKey(prop) {
-  if (!prop || prop.type !== "Property") return null;
+  if (!prop || (prop.type !== "Property" && prop.type !== "MethodDefinition")) return null;
   if (!prop.computed) {
     if (prop.key.type === "Identifier") return prop.key.name;
     if (prop.key.type === "Literal") return String(prop.key.value);
@@ -778,7 +852,7 @@ function checkNoUndef(ast, relPath) {
           const loc = node.loc && node.loc.start ? node.loc.start : { line: 1, column: 0 };
           findings.push({
             file: relPath, line: loc.line, column: loc.column + 1, rule: "no-undef",
-            message: `Undeclared identifier \`${node.name}\`. Declare or pass it explicitly.`,
+            message: `Undeclared identifier \`${node.name}\` can crash this path at runtime. Declare, import, or pass it explicitly.`,
           });
         }
         return;
@@ -794,13 +868,14 @@ function checkNoUndef(ast, relPath) {
   return findings;
 }
 
-// Lexically-scoped single-hop local alias tracker for:
+// Lexically-scoped local alias tracker for:
 //  - `const s = JSON.stringify(...)` / `function ser(x) { return JSON.stringify(x); }`
 //  - `const intel = ship.receivedIntel`
 //  - `const c = Fleet.contactsOf(ship)` / `ship.receivedIntel.contacts` / `.contactAliases` / `.retiredContacts`
+//  - JSON snapshot imports, namespace members and their local aliases
 // Each function/block pushes a new lexical frame; re-declaring the same name in an inner scope
 // cleanly shadows (and clears) any outer alias, preventing cross-function false positives.
-function createAliasTracker() {
+function createAliasTracker(relPath) {
   const frames = [new Map()];
   function bind(name, entry) { frames[frames.length - 1].set(name, entry); }
   function clearPattern(pat) {
@@ -814,6 +889,15 @@ function createAliasTracker() {
   function classifyInit(init) {
     init = unwrapChain(init);
     if (!init) return null;
+    if (init.type === "Identifier") {
+      const alias = lookup(init.name);
+      if (alias?.kind === "snapshotModule" || alias?.kind === "deepClone") return alias;
+    }
+    if (init.type === "CallExpression") {
+      const spec = rawRelativeRequire(init) ??
+        (relPath === "system-preview-worker.js" && init.callee.name === "load" ? staticString(init.arguments[0]) : null);
+      if (spec && /^json-snapshot(?:\.js)?$/.test(path.posix.normalize(spec))) return { kind: "snapshotModule" };
+    }
     if (isJSONMethodCall(init, "stringify")) return { kind: "stringifyVar" };
     if ((init.type === "ArrowFunctionExpression" || init.type === "FunctionExpression") &&
         init.body && isJSONMethodCall(init.body, "stringify")) return { kind: "stringifyFn" };
@@ -823,6 +907,8 @@ function createAliasTracker() {
     if (reader) return { kind: "intelContainer", label: reader };
     if (init.type === "MemberExpression") {
       const pn = propName(init);
+      if (DEEP_CLONE_EXPORTS.has(pn) && classifyInit(init.object)?.kind === "snapshotModule")
+        return { kind: "deepClone", label: pn };
       if (pn === "contactAliases" || pn === "retiredContacts") return { kind: "intelContainer", label: pn };
       if (pn === "contacts" && init.object.type === "MemberExpression" && propName(init.object) === "receivedIntel") {
         return { kind: "intelContainer", label: "receivedIntel.contacts" };
@@ -843,6 +929,29 @@ function createAliasTracker() {
     }
     return null;
   }
+  function bindSnapshot(pat, init, set = bind) {
+    if (pat.type !== "Identifier" && pat.type !== "ObjectPattern") return;
+    const alias = classifyInit(init);
+    if (pat.type === "Identifier" && (alias?.kind === "deepClone" || alias?.kind === "snapshotModule")) {
+      set(pat.name, alias);
+    } else if (pat.type === "ObjectPattern" && alias?.kind === "snapshotModule") {
+      for (const prop of pat.properties) {
+        const label = staticPropertyKey(prop);
+        const target = prop.value?.type === "AssignmentPattern" ? prop.value.left : prop.value;
+        if (DEEP_CLONE_EXPORTS.has(label) && target?.type === "Identifier")
+          set(target.name, { kind: "deepClone", label });
+      }
+    }
+  }
+  function bindImport(node) {
+    if (!/^\.\/json-snapshot(?:\.js)?$/.test(node.source.value)) return;
+    for (const { type, local, imported } of node.specifiers) {
+      const label = imported?.name ?? imported?.value;
+      if (type === "ImportNamespaceSpecifier" || type === "ImportDefaultSpecifier")
+        bind(local.name, { kind: "snapshotModule" });
+      else if (DEEP_CLONE_EXPORTS.has(label)) bind(local.name, { kind: "deepClone", label });
+    }
+  }
   function enter(node) {
     const isScope = node.type === "BlockStatement" || node.type === "Program" ||
       node.type === "FunctionDeclaration" || node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression" ||
@@ -859,6 +968,13 @@ function createAliasTracker() {
               isJSONMethodCall(s.body.body[0].argument, "stringify");
             bind(s.id.name, isSer ? { kind: "stringifyFn" } : null);
           }
+          if (s.type === "VariableDeclaration") for (const d of s.declarations) clearPattern(d.id);
+          if (s.type === "ImportDeclaration") bindImport(s);
+        }
+        // A function body declared before its import can still run after initialization.
+        for (const s of stmts) {
+          const decl = s.type === "ExportNamedDeclaration" ? s.declaration : s;
+          if (decl?.type === "VariableDeclaration") for (const d of decl.declarations) bindSnapshot(d.id, d.init);
         }
       }
     }
@@ -867,13 +983,25 @@ function createAliasTracker() {
         bind(node.id.name, classifyInit(node.init));
       } else {
         clearPattern(node.id);
+        bindSnapshot(node.id, node.init);
       }
     }
+    if (node.type === "AssignmentExpression")
+      bindSnapshot(node.left, node.right, (name, alias) => {
+        for (let i = frames.length - 1; i >= 0; i--)
+          if (frames[i].has(name)) { frames[i].set(name, alias); break; }
+      });
     return isScope;
   }
   function leave(pushed) { if (pushed) frames.pop(); }
   return {
     enter, leave,
+    deepCloneOf: callee => {
+      callee = unwrapChain(callee);
+      const alias = classifyInit(callee) ?? (["call", "apply", "bind"].includes(propName(callee)) ?
+        classifyInit(callee.object) : null);
+      return alias?.kind === "deepClone" ? alias.label : null;
+    },
     isStringifyVar: name => lookup(name)?.kind === "stringifyVar",
     isStringifyFn: name => lookup(name)?.kind === "stringifyFn",
     isIntelAlias: name => lookup(name)?.kind === "intelAlias",
@@ -881,7 +1009,7 @@ function createAliasTracker() {
   };
 }
 
-function walkASTScoped(node, parent, key, fnDepth, inAsyncFn, umdFns, tracker, visit) {
+function walkASTScoped(node, parent, key, fnDepth, inAsyncFn, umdFns, tracker, visit, enclosing = null) {
   if (!node || typeof node !== "object") return;
   const pushed = tracker.enter(node);
   let nextDepth = fnDepth;
@@ -890,16 +1018,20 @@ function walkASTScoped(node, parent, key, fnDepth, inAsyncFn, umdFns, tracker, v
     if (!umdFns.has(node)) {
       nextDepth = fnDepth + 1;
       nextAsync = Boolean(node.async);
+      enclosing = node.id?.name ?? (
+        parent?.type === "VariableDeclarator" ? parent.id.name :
+        parent?.type === "MethodDefinition" || parent?.type === "Property" ? staticPropertyKey(parent) :
+        parent?.type === "AssignmentExpression" ? propName(parent.left) : null) ?? enclosing;
     }
   }
-  visit(node, parent, key, nextDepth, nextAsync);
+  visit(node, parent, key, nextDepth, nextAsync, enclosing);
   for (const k of Object.keys(node)) {
     if (k === "start" || k === "end" || k === "loc" || k === "range" || k === "type") continue;
     const child = node[k];
     if (Array.isArray(child)) {
-      for (const item of child) if (item && typeof item.type === "string") walkASTScoped(item, node, k, nextDepth, nextAsync, umdFns, tracker, visit);
+      for (const item of child) if (item && typeof item.type === "string") walkASTScoped(item, node, k, nextDepth, nextAsync, umdFns, tracker, visit, enclosing);
     } else if (child && typeof child.type === "string") {
-      walkASTScoped(child, node, k, nextDepth, nextAsync, umdFns, tracker, visit);
+      walkASTScoped(child, node, k, nextDepth, nextAsync, umdFns, tracker, visit, enclosing);
     }
   }
   tracker.leave(pushed);
@@ -914,7 +1046,7 @@ function lintSource(source, relPath, preParsedAst = null) {
   const liveSim = isLiveSimEngine(norm);
   const ast = preParsedAst || parseJS(source, norm);
   const umdFns = umdAllowedFunctions(ast);
-  const aliases = createAliasTracker();
+  const aliases = createAliasTracker(norm);
 
   const push = (node, rule, message) => {
     const loc = node && node.loc && node.loc.start ? node.loc.start : { line: 1, column: 0 };
@@ -927,7 +1059,7 @@ function lintSource(source, relPath, preParsedAst = null) {
     if (lineCount > MAX_ENGINE_LINES) {
       findings.push({
         file: norm, line: 1, column: 1, rule: "engine-file-size-ceiling",
-        message: `Engine module has ${lineCount} lines (ceiling ${MAX_ENGINE_LINES}). Extract cohesive responsibilities into a dedicated module.`,
+        message: `Engine module has ${lineCount} lines (ceiling ${MAX_ENGINE_LINES}); mixing responsibilities obscures state ownership and change impact. Extract a cohesive subsystem with an explicit interface.`,
       });
     }
   }
@@ -938,18 +1070,23 @@ function lintSource(source, relPath, preParsedAst = null) {
   }
 
   const checkWallClock = hot && !HOT_WALL_CLOCK_ALLOWLIST.has(norm);
-  walkASTScoped(ast, null, null, 0, false, umdFns, aliases, (node, parent, key, fnDepth, inAsyncFn) => {
+  walkASTScoped(ast, null, null, 0, false, umdFns, aliases, (node, parent, key, fnDepth, inAsyncFn, enclosing) => {
     // Tier 1: Zero JSON / structuredClone anywhere in hot simulation/tactical/replay modules.
     if (hot) {
       if (node.type === "Identifier" && BANNED_HOT_GLOBALS.has(node.name) && isValueReferenceIdentifier(node, parent, key)) {
         push(node, "hot-no-json-or-clone",
-          `Hot module references \`${node.name}\`. Use structural helpers (json-snapshot.js) or owned records instead.`);
+          `Hot module references \`${node.name}\`. ${HOT_COPY_RATIONALE}`);
       } else if (node.type === "MemberExpression" && isGlobalObject(node.object)) {
         const name = propName(node);
         if (BANNED_HOT_GLOBALS.has(name)) {
           push(node, "hot-no-json-or-clone",
-            `Hot module accesses \`${name}\` via global object. Use structural helpers (json-snapshot.js) or owned records instead.`);
+            `Hot module accesses \`${name}\` via a global object. ${HOT_COPY_RATIONALE}`);
         }
+      }
+      if (node.type === "CallExpression") {
+        const helper = aliases.deepCloneOf(node.callee);
+        if (helper && !HOT_DEEP_CLONE_ALLOWLIST.get(norm)?.has(enclosing))
+          push(node, "hot-no-deep-clone", `\`${helper}\` traverses and allocates for the entire value. ${HOT_COPY_RATIONALE}`);
       }
     }
 
@@ -964,7 +1101,7 @@ function lintSource(source, relPath, preParsedAst = null) {
             : (obj && obj.type === "MemberExpression" && isGlobalObject(obj.object) ? propName(obj) : null);
           if (objName === "Date" || objName === "performance") {
             push(node, "no-hot-date-now",
-              `Synchronous hot simulation code must not call \`${objName}.now()\`. Use simulation epochs instead of wall-clock time.`);
+              `\`${objName}.now()\` makes synchronous outcomes depend on machine speed and scheduling. Use the simulation epoch.`);
           }
         }
       } else if (node.type === "NewExpression") {
@@ -973,7 +1110,7 @@ function lintSource(source, relPath, preParsedAst = null) {
           (callee && callee.type === "MemberExpression" && isGlobalObject(callee.object) && propName(callee) === "Date");
         if (isDateCtor) {
           push(node, "no-hot-date-now",
-            "Synchronous hot simulation code must not call `new Date()`. Use simulation epochs instead of wall-clock time.");
+            "`new Date()` can introduce wall-clock values into deterministic state. Use or pass the simulation epoch.");
         }
       }
     }
@@ -982,7 +1119,7 @@ function lintSource(source, relPath, preParsedAst = null) {
     if (isJSONMethodCall(node, "parse") && node.arguments.length > 0 &&
         containsJSONStringify(node.arguments[0], aliases)) {
       push(node, "no-json-roundtrip-clone",
-        "JSON.parse(JSON.stringify(...)) round-trip cloning is banned. Use cloneJSON from json-snapshot.js or a structural copy helper.");
+        "JSON round-trip cloning traverses the value twice and silently changes unsupported values. Borrow read-only data or copy the needed fields at the ownership boundary.");
     }
 
     // Tier 3: Repo-wide encapsulation of receivedIntel, contacts, contactAliases, and retiredContacts mutations.
@@ -991,13 +1128,13 @@ function lintSource(source, relPath, preParsedAst = null) {
         const target = intelMutationTarget(node.left, aliases);
         if (target) {
           push(node, "no-direct-intel-mutation",
-            `Direct assignment to \`${target}\` bypasses evidenceRevision tracking. Use Fleet.setContact / Fleet.deleteContact / Fleet.setAlias / Fleet.storeContact.`);
+            `Direct assignment to \`${target}\` skips evidence revisions and leaves published pictures stale. Use Fleet.setContact, Fleet.setAlias, or Fleet.storeContact.`);
         }
       } else if (node.type === "UnaryExpression" && node.operator === "delete") {
         const target = intelMutationTarget(node.argument, aliases);
         if (target) {
           push(node, "no-direct-intel-mutation",
-            `Direct \`delete\` on \`${target}\` bypasses evidenceRevision tracking. Use Fleet.deleteContact / Fleet.setAlias.`);
+            `Direct deletion from \`${target}\` leaves published pictures stale by skipping evidence revisions. Use Fleet.deleteContact or Fleet.setAlias.`);
         }
       } else if (node.type === "CallExpression") {
         const callee = unwrapChain(node.callee);
@@ -1008,20 +1145,20 @@ function lintSource(source, relPath, preParsedAst = null) {
             const target = isIntelContainer(node.arguments[0], aliases);
             if (target) {
               push(node, "no-direct-intel-mutation",
-                `Direct \`Object.${method}\` on \`${target}\` bypasses evidenceRevision tracking. Use Fleet helpers.`);
+                `Direct \`Object.${method}\` on \`${target}\` skips evidence revisions and leaves cached views stale. Update it through the owning Fleet helper.`);
             }
           } else if (callee.object.type === "Identifier" && callee.object.name === "Reflect" &&
               (method === "set" || method === "deleteProperty" || method === "defineProperty") && node.arguments.length > 0) {
             const target = isIntelContainer(node.arguments[0], aliases);
             if (target) {
               push(node, "no-direct-intel-mutation",
-                `Direct \`Reflect.${method}\` on \`${target}\` bypasses evidenceRevision tracking. Use Fleet helpers.`);
+                `Direct \`Reflect.${method}\` on \`${target}\` skips evidence revisions and leaves cached views stale. Update it through the owning Fleet helper.`);
             }
           } else if (ARRAY_MUTATORS.has(method)) {
             const target = isIntelContainer(callee.object, aliases);
             if (target) {
               push(node, "no-direct-intel-mutation",
-                `Direct \`${target}.${method}(...)\` mutates owned intel storage. Use Fleet helpers.`);
+                `Direct \`${target}.${method}(...)\` rewrites shared intel without invalidating published views. Use the owning Fleet helper.`);
             }
           }
         }
@@ -1036,14 +1173,14 @@ function lintSource(source, relPath, preParsedAst = null) {
         const isPacketIntelligence = name === "contactAliases" && node.object && node.object.type === "MemberExpression" && propName(node.object) === "intelligence";
         if (name === "receivedIntel" || (name === "contactAliases" && !isPacketIntelligence)) {
           push(node, "no-unowned-intel-access",
-            `Live simulation engine module directly accesses \`.${name}\`. Route all live intel reads/writes through Fleet.* accessors in fleet-intelligence.js.`);
+            `Direct \`.${name}\` access bypasses receiver scoping and can select stale or another hull's evidence. Use the Fleet.* accessors.`);
         }
       } else if (node.type === "ObjectPattern") {
         for (const prop of node.properties) {
           const k = staticPropertyKey(prop);
           if (k === "receivedIntel" || k === "contactAliases") {
             push(prop, "no-unowned-intel-access",
-              `Live simulation engine module destructures \`${k}\`. Route all live intel reads through Fleet.* accessors in fleet-intelligence.js.`);
+              `Destructuring \`${k}\` bypasses receiver scoping and can select stale or another hull's evidence. Read through the Fleet.* accessors.`);
           }
         }
       } else if (node.type === "ObjectExpression") {
@@ -1051,7 +1188,7 @@ function lintSource(source, relPath, preParsedAst = null) {
           const k = staticPropertyKey(prop);
           if (k === "receivedIntel" || k === "contactAliases") {
             push(prop, "no-unowned-intel-access",
-              `Live simulation engine module constructs \`{ ${k}: ... }\`. Route intel container creation through Fleet.* helpers in fleet-intelligence.js.`);
+              `Building \`{ ${k}: ... }\` outside its owner can omit revision and receiver metadata. Create it through the Fleet.* helpers.`);
           }
         }
       }
@@ -1069,7 +1206,7 @@ function lintSource(source, relPath, preParsedAst = null) {
           const getterSetterPair = (prev.kind === "get" && prop.kind === "set") || (prev.kind === "set" && prop.kind === "get");
           if (!getterSetterPair) {
             push(prop, "no-duplicate-object-keys",
-              `Duplicate object key \`${k}\` silently shadows earlier property at line ${prev.loc.start.line}.`);
+              `Duplicate object key \`${k}\` silently discards the value from line ${prev.loc.start.line}. Remove or rename one definition.`);
           }
         } else {
           seen.set(k, prop);
@@ -1082,7 +1219,7 @@ function lintSource(source, relPath, preParsedAst = null) {
       const target = rawRelativeRequire(node);
       if (target) {
         push(node, "no-inline-require",
-          `Inline \`require("${target}")\` inside a runtime function hides dependencies and adds per-call lookup overhead. Hoist to module top-level or UMD prologue.`);
+          `Inline \`require("${target}")\` adds per-call lookup overhead and can hide dependencies from browser bundles. Hoist it to module scope or the UMD prologue.`);
       }
     }
   });
@@ -1257,14 +1394,14 @@ function lintCtxBindings(parsedFiles) {
           if (!provided.has(prop)) {
             findings.push({
               file: childFile, line: loc.line, column: loc.column + 1, rule: "ctx-binding-complete",
-              message: `\`ctx.${prop}\` is never populated onto ctx by \`${parentFile}\` or its sibling sub-modules.`,
+              message: `Unbound \`ctx.${prop}\` becomes undefined and can crash an untested branch. Wire it in \`${parentFile}\` or export it from the owning sibling factory.`,
             });
           }
           // Synchronous top-level read inside create(ctx) runs before parent calls Object.assign(ctx, ...)!
           if (depth === 0) {
             findings.push({
               file: childFile, line: loc.line, column: loc.column + 1, rule: "ctx-binding-complete",
-              message: `Synchronous top-level read of \`ctx.${prop}\` inside create(ctx) runs before \`${parentFile}\` populates ctx. Defer into a function.`,
+              message: `Synchronous top-level read of \`ctx.${prop}\` inside create(ctx) sees undefined before \`${parentFile}\` populates it. Defer the read until after factory wiring.`,
             });
           }
         }
@@ -1285,7 +1422,7 @@ function lintArchitectureAndManifests(root, parsedFiles) {
       const loc = m.node && m.node.loc && m.node.loc.start ? m.node.loc.start : { line: 1, column: 0 };
       findings.push({
         file: rel, line: loc.line, column: loc.column + 1, rule: "missing-local-import",
-        message: `Local require("${m.spec}") does not resolve to an existing file.`,
+        message: `Local require("${m.spec}") fails module loading because it resolves to no file. Correct the path or supply the missing module.`,
       });
     }
     const deps = new Set();
@@ -1303,7 +1440,7 @@ function lintArchitectureAndManifests(root, parsedFiles) {
     if (!MODULE_LAYERS.has(rel)) {
       findings.push({
         file: rel, line: 1, column: 1, rule: "unlayered-module",
-        message: `Root module \`${rel}\` is missing from MODULE_LAYERS in tools/lint-hot-paths.cjs. Assign an explicit architectural layer.`,
+        message: `Unlayered module \`${rel}\` would escape dependency-direction checks. Assign its owner layer in MODULE_LAYERS.`,
       });
     }
   }
@@ -1312,7 +1449,7 @@ function lintArchitectureAndManifests(root, parsedFiles) {
   for (const cycle of findDependencyCycles(graph)) {
     findings.push({
       file: cycle[0], line: 1, column: 1, rule: "no-dependency-cycle",
-      message: `Circular module dependency cycle detected (${cycle.length} modules): ${cycle.join(" -> ")} -> ${cycle[0]}.`,
+      message: `Dependency cycle can expose partially initialized exports: ${cycle.join(" -> ")} -> ${cycle[0]}. Extract shared code into a lower layer or pass the dependency explicitly.`,
     });
   }
 
@@ -1328,7 +1465,7 @@ function lintArchitectureAndManifests(root, parsedFiles) {
         const loc = node && node.loc && node.loc.start ? node.loc.start : { line: 1, column: 0 };
         findings.push({
           file: from, line: loc.line, column: loc.column + 1, rule: "layer-boundary",
-          message: `Architectural layer violation: \`${from}\` (layer ${fromLayer}) must not require \`${to}\` (layer ${toLayer}).`,
+          message: `\`${from}\` (layer ${fromLayer}) requires higher-layer \`${to}\` (layer ${toLayer}), coupling the lower layer to its callers. Move the shared primitive down or inject the dependency.`,
         });
       }
     }
@@ -1345,7 +1482,7 @@ function lintArchitectureAndManifests(root, parsedFiles) {
       if (!fs.existsSync(path.join(root, name))) {
         findings.push({
           file: "game-server.cjs", line: assetsInfo.node.loc.start.line, column: 1, rule: "build-manifest-complete",
-          message: `ASSETS references missing file \`${name}\`.`,
+          message: `ASSETS references missing file \`${name}\`, so the build manifest cannot package it. Restore the file or correct the entry.`,
         });
       }
     }
@@ -1362,7 +1499,7 @@ function lintArchitectureAndManifests(root, parsedFiles) {
       if (!assetSet.has(dep)) {
         findings.push({
           file: "game-server.cjs", line: assetsInfo.node.loc.start.line, column: 1, rule: "build-manifest-complete",
-          message: `Transitive engine dependency \`${dep}\` is missing from game-server.cjs ASSETS (breaks replay/archive builds).`,
+          message: `Missing transitive dependency \`${dep}\` leaves replay/archive builds unable to load the engine. Add it to game-server.cjs ASSETS.`,
         });
       }
     }
@@ -1435,7 +1572,7 @@ function lintArchitectureAndManifests(root, parsedFiles) {
         if (!fs.existsSync(path.join(root, clean))) {
           findings.push({
             file: entry.name, line: i + 1, column: col, rule: "build-manifest-complete",
-            message: `HTML script tag references missing file \`${src}\`.`,
+            message: `Script \`${src}\` does not exist, so the browser cannot initialize it. Correct the script URL or restore the asset.`,
           });
           continue;
         }
@@ -1457,7 +1594,7 @@ function lintArchitectureAndManifests(root, parsedFiles) {
         if (!seenIndex.has(dep)) {
           findings.push({
             file: entry.name, line, column: col, rule: "html-missing-script",
-            message: `HTML loads \`${file}\` without its required browser dependency \`${dep}\`.`,
+            message: `\`${file}\` can read an undefined browser dependency \`${dep}\`. Load the dependency in a script tag before it.`,
           });
         }
         for (const next of browserRequiredDeps.get(dep) || []) {
@@ -1474,7 +1611,7 @@ function lintArchitectureAndManifests(root, parsedFiles) {
         if (seenIndex.has(dep) && seenIndex.get(dep) > idx) {
           findings.push({
             file: entry.name, line, column: col, rule: "html-script-order",
-            message: `HTML loads \`${file}\` before its dependency \`${dep}\` (line ${scriptOrder[seenIndex.get(dep)].line}).`,
+            message: `\`${file}\` runs before \`${dep}\` initializes its browser exports (line ${scriptOrder[seenIndex.get(dep)].line}). Move the dependency's script tag first.`,
           });
         }
         for (const next of graph.get(dep) || []) {

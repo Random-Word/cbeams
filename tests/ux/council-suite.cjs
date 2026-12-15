@@ -15,6 +15,7 @@ const os = require("node:os");
 const crypto = require("node:crypto");
 const { createGameServer } = require("../../game-server.cjs");
 const S = require("../../system-model.js");
+const { startGameAgainstAutopilot } = require("../helpers/browser.cjs");
 
 function loadPlaywright() {
   const candidates = [process.env.PLAYWRIGHT, "playwright"].filter(Boolean);
@@ -522,7 +523,7 @@ async function runSuite(outDir) {
       await page.goto(url + "/system.html");
       await page.locator('#intro [data-open-dialog="scenarioDialog"]').click();
       await snap("scenario-modal", "Initial scenario setup modal");
-      await page.click("#newMatch");
+      await startGameAgainstAutopilot(page);
       await page.waitForFunction(() => window.__systemUI?.state?.view?.phase === "deployment");
       await page.waitForTimeout(300);
       await snap("deployment-default", "125-pt Armed Pathfinders fleet assembly & arrival ring");
@@ -647,7 +648,7 @@ async function runSuite(outDir) {
     await runWorkflow("04-layer-transits", "Gateway transits between L2, L1, L0 & cross-layer projection", async ({ page, snap, url }) => {
       await page.goto(url + "/system.html");
       await page.locator('#intro [data-open-dialog="scenarioDialog"]').click();
-      await page.click("#newMatch");
+      await startGameAgainstAutopilot(page);
       await page.waitForFunction(() => window.__systemUI?.state?.view?.phase === "deployment");
       await page.click("#deploy");
       await page.waitForFunction(() => window.__systemUI?.state?.view?.phase === "planning", { timeout: 20000 });
@@ -793,7 +794,6 @@ async function runSuite(outDir) {
       await page.waitForTimeout(150);
       await page.selectOption("#captainPosture", "evade-and-shield");
       await page.fill("#captainDirective", "Hold range; screen Vanguard on flank");
-      await page.click("#stageCaptainOrder");
       await page.waitForTimeout(250);
       const standingCap = await page.locator("#captainStanding").textContent();
       const compiledKeys = await page.evaluate(() => {

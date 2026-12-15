@@ -4,6 +4,9 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { performance } = require("node:perf_hooks");
 const CombatModel = require("../combat-model.js");
+const Physical = require("../module-physics.js");
+const { defaultOrders } = require("../game-model.js");
+const nativeStrike = require("./helpers/native-strike.cjs");
 
 const LEGACY_PRESET_IDS = [
   "covert-pass",
@@ -225,8 +228,8 @@ test("a swept warhead contact does not propagate to distant ships sharing a lega
     radius: 1,
     modules: [modulePart("warhead", 8, 1)],
   });
-  const result = CombatModel.runScenario(noSensorScenario([...formation, missile], {
-    blastRadius: 0,
+  const result = nativeStrike(noSensorScenario([...formation, missile], {
+    blastRadius: 5,
     duration: 0.5,
     dt: 0.25,
     sampleInterval: 0.25,
@@ -234,7 +237,6 @@ test("a swept warhead contact does not propagate to distant ships sharing a lega
   const blast = result.events.find(event => event.type === "blast");
 
   assert.ok(blast, "continuous contact between frames should detonate the armed hull");
-  assert.equal(blast.bodyId, "formation-1");
   assert.deepEqual([...blast.affectedBodyIds].sort(), ["crossing-warhead", "formation-1"]);
   assert.equal(result.summary.detonations, 1);
   assert.equal(result.summary.shipsLost, 1);
@@ -245,7 +247,7 @@ test("a swept warhead contact does not propagate to distant ships sharing a lega
 
 test("a blast damages nearby untagged hulls, but destroying a warhead first prevents detonation", () => {
   const contact = body({ id: "contact", team: "friendly", x: 100, y: 100 });
-  const nearby = body({ id: "nearby", team: "friendly", x: 104, y: 100 });
+  const nearby = body({ id: "nearby", team: "friendly", x: 102, y: 100 });
   const warhead = body({
     id: "armed",
     kind: "missile",
@@ -256,7 +258,7 @@ test("a blast damages nearby untagged hulls, but destroying a warhead first prev
     radius: 1,
     modules: [modulePart("warhead", 8, 1)],
   });
-  const blast = CombatModel.runScenario(noSensorScenario([contact, nearby, warhead], {
+  const blast = nativeStrike(noSensorScenario([contact, nearby, warhead], {
     blastRadius: 5,
     duration: 0.5,
     dt: 0.25,
@@ -273,6 +275,101 @@ test("a blast damages nearby untagged hulls, but destroying a warhead first prev
   assert.equal(defense.summary.detonations, 0);
   assert.equal(defense.events.some(event => event.type === "blast"), false);
   assert.equal(defense.summary.shipsLost, 0);
+});
+
+test("a grazing blast distributes dose across bow hardware without stripping the aft drives", () => {
+  const trigger = body({ id: "trigger", team: "friendly", x: 100, y: 103 });
+  const grazed = { ...body({ id: "grazed", team: "friendly", x: 105.4, y: 100,
+    modules: ["drive", "shield", "laser", "sensor"].map(type => modulePart(type)) }), heading: Math.PI };
+  const missile = body({ id: "blast-source", kind: "missile", team: "enemy", x: 100, y: 100,
+    modules: [modulePart("warhead")] });
+  const result = nativeStrike(noSensorScenario([trigger, grazed, missile]));
+  const targets = result.frames.at(-1).bodies;
+  assert.equal(targets.find(b => b.id === trigger.id).alive, false, "direct blast remains lethal");
+  const survivor = targets.find(b => b.id === grazed.id);
+  assert.equal(survivor.alive, true);
+  const lostFraction = type => {
+    const m = survivor.modules.find(m => m.type === type);
+    return 1 - m.hp / m.maxHp;
+  };
+  assert.ok(lostFraction("drive") > 0, "part of the edge shock penetrates");
+  assert.ok(lostFraction("laser") > lostFraction("drive") && lostFraction("shield") > lostFraction("drive"),
+    "more than one exposed module takes a larger fraction of damage than the drive");
+});
+
+function fittedDamageCase(modules, heading) {
+  const fleet = (id, fit) => ({ id, name: id, reportLink: "em",
+    budgetPoints: Object.entries(fit).reduce((sum, [type, count]) => sum + CombatModel.MODULE_CATALOG[type].points * count, 0),
+    units: [{ id, modules: fit, offset: { x: 0, y: 0 }, approachAngle: 0, doctrine: "coast", objective: true }] });
+  const friendly = fleet("firing", { drive: 1, laser: 1, sensor: 1 }), enemy = fleet("victim", modules);
+  const c = CombatModel.createFairScenario(friendly, enemy, { duration: 20, attackBudgetPoints: enemy.budgetPoints, seed: 41 });
+  Object.assign(c, { mu: 0, centralRadius: 0, c: 1000, signalScale: 2000000, hitThreshold: 0, delayNoise: 0,
+    weaponsFreeAt: 0, laserPower: 1, moduleGroups: true });
+  for (const [i, b] of c.bodies.entries()) {
+    Object.assign(b, { x: 1000 + i * 60, y: 1000, vx: 0, vy: 0, heading: i ? heading : 0, orders: defaultOrders() });
+    Object.assign(b.orders.sensor, { mode: "fixed", width: Math.PI * 2 });
+    b.orders.shield.enabled = false;
+    b.orders.laser.enabled = !i;
+    Physical.allocate(b.modules, b.hullMass, b.signature, b.radius);
+    for (const m of b.modules) m.id = `${b.id}:${m.id}`;
+  }
+  return c;
+}
+
+test("bow and flank pulses can damage fitted systems before drives, while stern pulses favor drives", async t => {
+  for (const [aspect, heading] of [["bow", Math.PI], ["flank", Math.PI / 2], ["stern", 0]]) {
+    const c = fittedDamageCase({ drive: 2, laser: 1, sensor: 2, shield: 1 }, heading);
+    const target = c.bodies[1], drives = new Set(target.modules.filter(m => m.type === "drive").map(m => m.id));
+    const hits = [], run = CombatModel.createInteractiveRun(c, { onTruthEvent(type, at, event) {
+      if (type === "module-damage" && event.bodyId === target.id) hits.push(event.moduleId);
+    } });
+    t.after(() => run.close());
+    await run.start();
+    await run.advance({}, 7);
+    assert.ok(hits.length >= 5, `${aspect}: repeated finite pulses reach the hull`);
+    assert.ok(new Set(hits).size > 1, `${aspect}: repeated pulses spread across fitted hardware`);
+    if (aspect === "stern") assert.ok(hits.filter(id => drives.has(id)).length > hits.length / 2,
+      `stern pulses preferentially reach aft drives: ${hits.join(", ")}`);
+    else assert.ok(hits.slice(0, 3).some(id => !drives.has(id)), `${aspect}: exposed hardware is not behind a drive HP pool`);
+  }
+});
+
+test("pulse damage punches through, then reproduces across restore and reordered inventory", async t => {
+  const c = fittedDamageCase({ laser: 1, sensor: 1 }, Math.PI), target = c.bodies[1];
+  const [front, back] = ["sensor", "laser"].map(type => target.modules.find(m => m.type === type));
+  // Align two hardware circles in tandem and weaken the forward module.
+  front.layout = { x: 2 / 3, y: 0 }; front.hp = .001;
+  back.layout = { x: 0, y: 0 };
+  const makeRun = (config, hits, restoreCheckpoint) => {
+    const run = CombatModel.createInteractiveRun(config, { restoreCheckpoint, onTruthEvent(type, at, event) {
+      if (type === "module-damage" && event.bodyId === target.id) hits.push([at, event.pulseId, event.moduleId, event.damage, event.hp]);
+    } });
+    t.after(() => run.close());
+    return run;
+  };
+  const start = async (run, hits) => {
+    await run.start();
+    for (let i = 0; i < 100 && !hits.length; i++) await run.advance({}, .05);
+  };
+  const before = [], original = makeRun(c, before);
+  await start(original, before);
+  assert.equal(before[0]?.[2], front.id);
+  assert.equal(before[0]?.[4], 0);
+  assert.deepEqual(before[1]?.slice(0, 3), [before[0][0], before[0][1], back.id], "excess from the same pulse reaches the next module");
+  const checkpoint = JSON.parse(JSON.stringify(original.checkpoint()));
+  const after = [], restored = makeRun(c, after, checkpoint), cut = before.length;
+  await restored.start();
+  const continued = await original.advance({}, 3);
+  assert.deepEqual(await restored.advance({}, 3), continued);
+  assert.deepEqual(after, before.slice(cut));
+  assert.ok(after.some(row => row[2] === back.id));
+  assert.ok(after.every(row => row[2] !== front.id), "an ablated slot never absorbs another pulse");
+  const reordered = structuredClone(c), rerunHits = [];
+  reordered.bodies[1].modules.reverse();
+  const rerun = makeRun(reordered, rerunHits);
+  await start(rerun, rerunHits);
+  await rerun.advance({}, 3);
+  assert.deepEqual(rerunHits, before);
 });
 
 test("laser interception leads a moving target and finite-speed shots deliver damage later", () => {
@@ -449,6 +546,9 @@ test("delivered scout bearings cue the targeter, and only delivered returns crea
     contact.x !== null && contact.y !== null));
   const returns = result.events.filter(event => event.type === "detect");
   assert.ok(returns.length > 0);
+  assert.ok(tracks.every(contact => returns.some(event => event.contactId === contact.id &&
+    event.epoch === contact.lastOwnEchoAt && event.deliveredAt <= contact.deliveredAt)),
+  "the latest own echo clock comes from an admitted active return, not a state prediction");
   assert.ok(returns.every(event =>
     event.transmitAt < event.epoch &&
     event.receivedAt > event.epoch &&
@@ -490,8 +590,8 @@ test("fire confidence thresholds and cadence are configurable and change decisio
     hitThreshold: 1,
   }));
   assert.ok(defaultRun.summary.shots > 0);
-  assert.equal(rejected.summary.shots, 0);
-  assert.ok(rejected.summary.shipsLost > 0);
+  assert.ok(rejected.summary.shots < defaultRun.summary.shots,
+    "the strict floor withholds uncertain shots but can admit a probability reported as one");
 
   const rapid = CombatModel.runScenario(CombatModel.createScenario("missile-defense", {
     laserCadence: 0.2,

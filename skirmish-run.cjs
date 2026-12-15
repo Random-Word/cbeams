@@ -4,6 +4,7 @@ const path = require("node:path");
 const { setTimeout: sleep } = require("node:timers/promises");
 const { atomicJSON, readJSON, privateDirectory, lock } = require("./durable-store.cjs");
 const Match = require("./system-acp-match.cjs"), Player = require("./system-acp-player.cjs");
+const { commanderReasoningEffort } = require("./system-player-run.cjs");
 const Scenario = require("./skirmish-scenario.js");
 const OrdinaryRules = require("./ordinary-rules.js");
 const scenarioId = kind => kind === "skirmish" ? Scenario.ID : kind;
@@ -22,14 +23,12 @@ function defaultDebriefBriefing(scenarioKind, officers) {
 }
 function scenarioConfiguration({ scenarioKind = "skirmish", seed = 1573, budget = 125,
   decisionCadence = scenarioKind === "relic-run" ? "fixed-planning" : "standard",
-  rulesVersion = scenarioKind === Scenario.V3_ID ? 21 : OrdinaryRules.DEFAULT_VERSION,
+  rulesVersion = OrdinaryRules.DEFAULT_VERSION,
   timeLimit, excavationDone, engagementMargin, attackerDistance, attackerSpeed } = {}) {
-  const law = OrdinaryRules.forVersion(rulesVersion);
-  if (!law) throw fail(OrdinaryRules.versionError);
+  if (!OrdinaryRules.forVersion(rulesVersion)) throw fail(OrdinaryRules.versionError);
   if (scenarioKind === "relic-run") return { id: "relic-run", timeLimit: timeLimit ?? 86400 };
   const id = scenarioId(scenarioKind);
   if (!Scenario.secureSkirmish(id)) throw fail("Choose scenario skirmish|skirmish-v3|relic-run.");
-  if (!law.skirmishScenarios.includes(id)) throw fail(`${id} is unavailable under rules v${rulesVersion}.`);
   return { id, ...Scenario.parameters({ scenario: id, seed, budget, decisionCadence,
     excavationDone, engagementMargin, attackerDistance, attackerSpeed, timeLimit }) };
 }
@@ -284,10 +283,11 @@ async function closeHost(dir, manifest, host, runtime) {
   }
 }
 async function run({ dir = ".test-work/skirmish-baseline", logDir = path.join(dir, "logs"),
-  models = { a: "gpt-6-luna", b: "gpt-6-luna" }, provider = "sdk", seed = 1573, budget = 125,
+  models = { a: "gpt-6-luna", b: "gpt-6-luna" }, provider = "sdk", reasoningEfforts = {}, seed = 1573, budget = 125,
   scenario: scenarioKind = "skirmish", defenderSide = "a",
-  rulesVersion = scenarioKind === Scenario.V3_ID ? 21 : OrdinaryRules.DEFAULT_VERSION,
+  rulesVersion = OrdinaryRules.DEFAULT_VERSION,
   decisionCadence = scenarioKind === "relic-run" ? "fixed-planning" : "standard",
+  planningClock,
   timeLimit = scenarioKind === "relic-run" ? 86400 : undefined,
   excavationDone, engagementMargin, attackerDistance, attackerSpeed,
   briefings = {}, notebooks = {}, campaign = false, playMinutes = 40, debriefMinutes = 5, port = 0, heapMB = 12288,
@@ -316,6 +316,10 @@ async function run({ dir = ".test-work/skirmish-baseline", logDir = path.join(di
   if (!["sdk", "acp"].includes(provider) || !models || ["a", "b"].some(side =>
       typeof models[side] !== "string" || !models[side].trim()) || !Number.isInteger(port) || port < 0 || port > 65535 || port === 8793)
     throw fail("Choose sdk|acp, nonempty side models, and an owned port (0 selects ephemeral; 8793 is reserved).");
+  if (!reasoningEfforts || typeof reasoningEfforts !== "object" || Array.isArray(reasoningEfforts) ||
+      Object.keys(reasoningEfforts).some(side => !["a", "b"].includes(side)))
+    throw fail("reasoningEfforts must identify commander sides a and/or b.");
+  for (const effort of Object.values(reasoningEfforts)) commanderReasoningEffort(effort, provider, "SKIRMISH_CONFIGURATION");
   if (!["a", "b"].includes(defenderSide) || !["standard", "fixed-planning"].includes(decisionCadence))
     throw fail("Choose defender a|b and cadence standard|fixed-planning.");
   await privateDirectory(dir);
@@ -327,9 +331,11 @@ async function run({ dir = ".test-work/skirmish-baseline", logDir = path.join(di
     manifest = { version: 1, matchId: null, logDir, controllerDir, runnerPid: process.pid, hostPid: null,
       seed, budget, defenderSide: isCombat(scenarioKind) ? defenderSide : null,
       scenario, decisionCadence, models, provider, campaign, heapMB, debriefMinutes, startedAt: Date.now(), phase: "starting",
+      ...(planningClock !== undefined ? { planningClock } : {}),
+      ...(Object.values(reasoningEfforts).some(effort => effort !== undefined) ? { reasoningEfforts } : {}),
       ...(requireCaptainOrders ? { requireCaptainOrders: true } : {}),
       ...(patternWorkshop ? { patternWorkshop: true } : {}),
-      officers: officerConfiguration, decisionAuthRoot: officerConfiguration ? path.resolve(decisionAuthRoot) : null,
+      officers: officerConfiguration, decisionAuthRoot: decisionAuthRoot ? path.resolve(decisionAuthRoot) : null,
       notification: { statusFile: path.join(dir, "status.json"), watch: `node skirmish-run.cjs watch --dir ${dir}`,
         planningStallMs: 600000, executionStall: "unavailable on ordinary engine; no liveness-only execution cancellation" } };
     startup = startupPublication(dir, manifest, signal);
@@ -352,7 +358,7 @@ async function run({ dir = ".test-work/skirmish-baseline", logDir = path.join(di
       ...(requireCaptainOrders ? { requireCaptainOrders: true } : {}) });
     const url = host.url;
     manifest.url = url; manifest.hostPid = host.pid;
-    if (patternWorkshop && !officerConfiguration) manifest.officers = host.officers;
+    manifest.officers = host.officers ?? null;
     await startup.save();
     if (signal?.aborted) return manifest;
     const html = await (await request(url + "/system.html", { signal: AbortSignal.timeout(30000) })).text();
@@ -362,11 +368,11 @@ async function run({ dir = ".test-work/skirmish-baseline", logDir = path.join(di
       headers: { "Content-Type": "application/json", "X-Cbeams-Token": token },
       signal: AbortSignal.timeout(30000),
       body: JSON.stringify({ seed, budget, decisionCadence, timeLimit: scenario.timeLimit,
-        ...(rulesVersion !== OrdinaryRules.DEFAULT_VERSION ? { rulesVersion } : {}),
+        ...(planningClock !== undefined ? { planningClock } : {}),
         ...(patternWorkshop ? { patternSorties: true } : {}),
         ...(isCombat(scenarioKind) ? { scenario: scenario.id, defenderSide,
           ...Object.fromEntries(Scenario.PARAMETERS.map(key => [key, scenario[key]])) } : {}),
-        controllers: { a: "external", b: "external" } }) });
+        controllers: { a: "external", b: "external" }, automatedSides: ["a", "b"] }) });
     const made = await response.json();
     if (!response.ok) throw fail(made.error || "Match creation failed.");
     manifest.matchId = made.matchId; manifest.buildId = made.buildId; manifest.archive = made.logPath;
@@ -377,7 +383,7 @@ async function run({ dir = ".test-work/skirmish-baseline", logDir = path.join(di
       await atomicJSON(players[side], { ...made.players[side], url, matchId: made.matchId,
         ...(authored ? { patternReadCapability: authored.capabilities[side] } : {}) });
     }
-    await match.initialize({ dir: controllerDir, players, models, provider, playMinutes, debriefMinutes, logDir,
+    await match.initialize({ dir: controllerDir, players, models, provider, reasoningEfforts, playMinutes, debriefMinutes, logDir,
       notebooks, campaign, briefings: briefingPlan.briefings, debriefBriefing,
       ...(requireCaptainOrders ? { requireCaptainOrders: true } : {}) });
     const configuration = await readJSON(path.join(controllerDir, "manifest.json"));
@@ -494,10 +500,12 @@ async function replay(dir, { port = 0 } = {}) {
 async function main(argv) {
   const usage = `node skirmish-run.cjs run --dir .test-work/RUN [--scenario skirmish|relic-run --model-a gpt-6-luna --model-b gpt-6-luna --provider sdk|acp --seed 1573 --budget 125 --defender a|b --cadence standard|fixed-planning --excavation-done ${Scenario.DEFAULTS.excavationDone} --attacker-distance ${Scenario.DEFAULTS.attackerDistance} --attacker-speed ${Scenario.DEFAULTS.attackerSpeed} --engagement-margin ${Scenario.DEFAULTS.engagementMargin} --time-limit N --play-minutes 40 --debrief-minutes 5 --heap-mb 12288 --log-dir .test-work/RUN/logs --port 0]\nRelic Run defaults: fixed-planning, time-limit 86400. Skirmish defaults: standard, time-limit ${Scenario.DEFAULTS.timeLimit}.\nResume interrupted run: resume --dir .test-work/RUN (original port, sessions and deadlines; stop surviving controllers explicitly first).\nOther actions: watch|status|summary --dir .test-work/RUN\nView captured replay: replay --dir .test-work/RUN [--port 0]\nRun records live frames and a native combat summary; it never runs a cold audit.\nManual full cold audit: node skirmish-audit.cjs --dir .test-work/RUN [--timeout-ms N] (no timeout by default).`;
   if (argv.includes("--help")) return console.log(usage +
+    "\nSDK commander effort: --reasoning-effort low|medium|high|xhigh|max; --reasoning-effort-a and --reasoning-effort-b override each side." +
     "\nSelect --scenario skirmish-v3 for the extended approach and private defender deployment (opts in to --rules-version 21)." +
     "\nOptional run --pattern-workshop lets each SDK commander author its own tactical patterns before play." +
     "\nOptional run/resume --require-captain-orders persists the first-planning-seal captain experiment gate; missing orders close unfinished with same-session blocker debriefs.");
   const action = argv.shift(), options = {};
+  const effortFlags = ["--reasoning-effort", "--reasoning-effort-a", "--reasoning-effort-b"];
   while (argv.length) {
     const key = argv.shift();
     if (key === "--pattern-workshop" && action === "run") {
@@ -510,7 +518,8 @@ async function main(argv) {
     }
     if (!["--dir", "--scenario", "--model-a", "--model-b", "--provider", "--seed", "--budget", "--defender", "--cadence", "--heap-mb",
       "--time-limit", "--excavation-done", "--attacker-distance", "--attacker-speed", "--engagement-margin", "--rules-version",
-      "--play-minutes", "--debrief-minutes", "--log-dir", "--port"].includes(key) || !argv.length)
+      "--play-minutes", "--debrief-minutes", "--log-dir", "--port",
+      ...(action === "run" ? effortFlags : [])].includes(key) || !argv.length)
       throw fail(usage);
     options[key.slice(2)] = argv.shift();
   }
@@ -528,6 +537,8 @@ async function main(argv) {
     return console.log(JSON.stringify(result, null, 2));
   }
   if (!["run", "resume"].includes(action)) throw fail(usage);
+  const provider = options.provider ?? "sdk";
+  for (const flag of effortFlags) commanderReasoningEffort(options[flag.slice(2)], provider, "SKIRMISH_CONFIGURATION");
   const stop = new AbortController();
   const sigint = () => stop.abort("SIGINT"), sigterm = () => stop.abort("SIGTERM");
   process.once("SIGINT", sigint); process.once("SIGTERM", sigterm);
@@ -536,7 +547,9 @@ async function main(argv) {
       requireCaptainOrders: options["require-captain-orders"], signal: stop.signal })));
     console.log(JSON.stringify(await run({ dir, logDir: options["log-dir"] ?? path.join(dir, "logs"),
       models: { a: options["model-a"] ?? "gpt-6-luna", b: options["model-b"] ?? "gpt-6-luna" },
-      provider: options.provider ?? "sdk", seed: Number(options.seed ?? 1573), budget: Number(options.budget ?? 125),
+      reasoningEfforts: Object.fromEntries(["a", "b"].map(side =>
+        [side, options[`reasoning-effort-${side}`] ?? options["reasoning-effort"]])),
+      provider, seed: Number(options.seed ?? 1573), budget: Number(options.budget ?? 125),
       scenario: options.scenario ?? "skirmish",
       defenderSide: options.defender ?? "a", decisionCadence: options.cadence,
       timeLimit: options["time-limit"] === undefined ? undefined : Number(options["time-limit"]),

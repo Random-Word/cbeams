@@ -3,6 +3,88 @@ const test = require("node:test"), assert = require("node:assert/strict");
 const fs = require("node:fs/promises"), path = require("node:path");
 const P = require("../play-state.js"), C = require("../play-commands.js");
 const OrderTools = require("../order-tool-registry.cjs");
+test("the human commit status labels private planning wakes and standard shorter windows", async () => {
+  const source = await fs.readFile(path.join(__dirname, "../system.js"), "utf8");
+  const extract = (start, end) => source.slice(source.indexOf(`  function ${start}(`), source.indexOf(`  const ${end} =`));
+  const sandbox = { state: { view: null }, captureRows: () => [] };
+  const { humanRolloutCauses, commitPhase } = require("node:vm").runInNewContext(
+    `${extract("humanRolloutCauses", "turnEventLabels")} ${extract("commitPhase", "clockText")}
+      ({ humanRolloutCauses, commitPhase });`, sandbox);
+  for (const [reason, label, status] of [
+    ["opponent-shortened", "opponent requested a shorter window", "PLANNING · SHORTER WINDOW"],
+    ["sync-grid", "shared sync grid", "PLANNING · SYNC GRID"],
+    ["brief-flyby", "requested brief-flyby review", "PLANNING · BRIEF FLYBY"],
+    ["mid-window-wake", "own mid-window review", "INTERRUPTED · MID-WINDOW WAKE"],
+  ]) {
+    const view = { phase: "planning", own: [], rollout: { stopReason: reason, causes: [{ reason }] } };
+    sandbox.state.view = view;
+    assert.equal(humanRolloutCauses(view)[0].text, label);
+    assert.equal(commitPhase(), status);
+  }
+  const agreed = { phase: "planning", own: [], rollout: { shortenedByAgreement: true, causes: [{ reason: "agreed-window" }] } };
+  sandbox.state.view = agreed;
+  assert.equal(humanRolloutCauses(agreed)[0].text, "opponent requested a shorter window");
+  assert.equal(commitPhase(), "PLANNING · SHORTER WINDOW");
+});
+test("dropping a contact from a running sequence never reissues a completed burn", () => {
+  const ghost = { id: "ghost", kind: "track" };
+  const burn = { mode: "burn", heading: 1, power: .5, duration: 30 };
+  const target = { mode: "intercept", contactId: ghost.id, timeout: 100, onFailure: 2 };
+  const wing = { ...burn, heading: 2 };
+  const ship = { id: "own", flight: { mode: "sequence", legs: [burn, target, wing] },
+    flightProgress: { index: 1, startedAt: 30, status: "active" } };
+  const view = { own: [ship], time: 70 };
+  const [edit] = P.contactPins(view, ghost, [], true);
+  assert.deepEqual(edit.flight, { mode: "sequence", legs: [{ mode: "coast", duration: 60, onFailure: 1 }, wing] });
+  ship.flightProgress = { index: 0, startedAt: 50, status: "active" };
+  assert.equal(P.contactPins(view, ghost, [], true)[0].flight.legs[0].duration, 10);
+  ship.flightProgress = { index: 2, startedAt: 65, status: "active" };
+  assert.deepEqual(P.contactPins(view, ghost), [], "A completed intercept is not an active pin");
+  const [draft] = P.contactPins(view, ghost, [{ shipIds: [ship.id], flight: ship.flight }], true);
+  assert.deepEqual(draft.flight.legs[0], burn, "A new draft has no standing leg progress");
+});
+
+test("dropping a later target keeps the active moving waypoint on its original trajectory", () => {
+  const ghost = { id: "ghost", kind: "track" };
+  const point = { x: 100, y: 200, vx: 4, vy: -2 };
+  const waypoint = { mode: "waypoint", point, timeout: 100 };
+  const ship = { id: "own", flight: { mode: "sequence", legs: [waypoint, { mode: "intercept", contactId: ghost.id, timeout: 60 }] },
+    flightProgress: { index: 0, startedAt: 30, status: "active" } };
+  const [edit] = P.contactPins({ own: [ship], time: 70 }, ghost, [], true);
+  assert.deepEqual(edit.flight.legs[0], { mode: "waypoint", point: { ...point, x: 260, y: 120 }, timeout: 60 });
+  assert.deepEqual(waypoint.point, { x: 100, y: 200, vx: 4, vy: -2 });
+});
+
+test("dropping a completed formation's maintained contact sends it straight to coast", () => {
+  const ghost = { id: "ghost", kind: "track" };
+  const last = { mode: "formation", maintainStation: true, objective: { contactId: ghost.id } };
+  const ship = { id: "own", flight: { mode: "sequence", legs: [{ mode: "burn", duration: 60 }, last] },
+    flightProgress: { index: 1, startedAt: 60, status: "complete" } };
+  const view = { own: [ship], time: 100 };
+  assert.deepEqual(P.contactPins(view, ghost, [], true)[0].flight, { mode: "coast" });
+  last.maintainStation = false;
+  assert.deepEqual(P.contactPins(view, ghost), []);
+});
+
+test("dropping a contact clears hull and group pointing independently", () => {
+  const ghost = { id: "ghost", kind: "track" };
+  const pointing = { targetId: ghost.id, mode: "track", heading: .5, width: 1 };
+  const sensor = { ...pointing, id: "radar", name: "Radar", active: true, policy: "coverage", focusWidth: .2, moduleIds: ["s1"] };
+  const other = { ...sensor, id: "scout", name: "Scout", targetId: "retained", moduleIds: ["s2"] };
+  const deception = { ...pointing, id: "decoy", name: "Decoy", moduleIds: ["d1"], effect: "jam", signalTargetId: "self",
+    schedule: { phase: .5, period: 10, duty: .6 } };
+  const ship = { id: "own", systems: { sensor: { ...pointing, groups: [sensor, other] },
+    deceiver: { ...pointing, targetId: "retained", effect: "jam", groups: [deception] } } };
+  const [edit] = P.contactPins({ own: [ship] }, ghost, [], true);
+  assert.deepEqual(edit.tasks, ["sensor", "deceiver"]);
+  const radar = C.mergeMission(ship.systems.sensor, edit.systems.sensor);
+  assert.equal(radar.targetId, null);
+  assert.deepEqual(radar.groups, [{ ...sensor, mode: "fixed", targetId: null }, other]);
+  const deceiver = C.mergeMission(ship.systems.deceiver, edit.systems.deceiver);
+  assert.equal(deceiver.targetId, "retained");
+  assert.deepEqual(deceiver.groups, [{ ...deception, mode: "fixed", targetId: null }]);
+});
+
 test("game-framed payload warning preserves delivered band and CPA uncertainty facts", () => {
   const warning = P.incomingPayloadWarning([{ contactId: "local-contact", evidence: {
     drive: { state: "present" }, warhead: { state: "weak" },
@@ -16,38 +98,35 @@ test("game-framed payload warning preserves delivered band and CPA uncertainty f
   assert.match(P.commanderBrief, /^cbeams is a fictional turn-based tactics board game/);
   assert.equal(P.incomingPayloadWarning([]), null);
 });
+test("bearing-only payload bands remain an inspection hint, not a must-see threat", () => {
+  const time = 7860, o = { phase: "planning", side: "a", turn: 8, time,
+    own: [{ id: "a-1", alive: true, layer: 0, x: 100, y: 0,
+      inventory: [{ id: "damaged-drive", type: "drive", hp: 4, maxHp: 10 }] }],
+    contacts: [{ id: "hint", kind: "bearing", ownerId: "a-1", layer: 0, bearing: .5,
+      epoch: time, deliveredAt: time, bands: { warhead: { epoch: time, state: "weak", confidence: .2 } } }] };
+  const view = P.commander(o);
+  assert.equal(P.payloadHypotheses(view)[0].status, "payload-like-unranged");
+  const { decisionBrief: brief } = P.decisionTurnBrief(view);
+  assert.equal(brief.mustSee.code, "OWN_DAMAGED_HARDWARE");
+  assert.ok(!brief.exceptions.some(w => w.code === "POSSIBLE_INCOMING_PAYLOAD"));
+  const [hint] = brief.threats.payloadHints.rows;
+  assert.deepEqual(hint.exposed, []);
+  assert.deepEqual(hint.inspect, { kind: "contact", id: "hint", shipId: "a-1", facet: "payload-risk" });
+});
 const S = require("../system-model.js"), Captains = require("../captain-model.js");
-test("G38 one-call staging recipes expand to ordinary editable guidance with the rated 94.4s braking burn", () => {
-  const body = { id: "site", layer: 0, x: 0, y: 0, vx: -29.86, vy: -6.31 };
-  const ship = { id: "a-3", layer: 0, mass: 11, x: 6000, y: 0, vx: body.vx - 75.52 * Math.cos(2.107),
-    vy: body.vy - 75.52 * Math.sin(2.107), inventory: [
-      ...Array.from({ length: 8 }, (_, i) => ({ id: `drive-${i}`, type: "drive", hp: 18 })),
-      { id: "sensor", type: "sensor", hp: 35 }, { id: "warhead", type: "warhead", hp: 10 },
-      { id: "shield", type: "shield", hp: 35 }] };
-  const context = { own: [ship], bodies: [body] }, input = { phase: "orders", turn: 6, command: { groups: [] } };
-  const result = C.compose(input, { shipId: ship.id, patch: { flightPreset: {
-    kind: "brake-then-station", bodyId: body.id, offset: { x: 2000, y: 500 } } } }, context);
-  const flight = result.command.groups[0].flight;
-  assert.equal(flight.mode, "sequence");
-  assert.ok(Math.abs(flight.legs[0].duration - 94.4) < 1e-10);
-  assert.ok(Math.abs(flight.legs[0].heading - 2.107) < 1e-10);
-  assert.equal(flight.legs[1].mode, "station");
-  assert.equal(flight.legs[1].bodyId, body.id);
-  assert.equal(result.command.groups[0].systems, undefined);
-  const staged = C.compose(input, { shipId: ship.id, patch: { flightPreset: {
-    kind: "coast-then-strike", contactId: "delivered-track", coastSeconds: 30, horizon: 240 } } }, context);
-  assert.deepEqual(staged.command.groups[0].flight.legs, [{ mode: "coast", duration: 30 },
-    { mode: "strike", contactId: "delivered-track", horizon: 240, timeout: 240, arm: "terminal", armRange: 100 }]);
-  ship.inventory.filter(m => m.type === "drive").forEach(m => { m.hp = 0; });
-  assert.throws(() => C.compose(input, { shipId: ship.id, patch: { flightPreset: {
-    kind: "brake-then-station", bodyId: body.id } } }, context), e =>
-      e.code === "INVALID_COMMAND" && e.issues[0].code === "BRAKING_STATE_UNAVAILABLE");
+test("drafts preserve ordinary staging fields for authoritative post-topology validation", () => {
+  const input = { phase: "orders", turn: 6, command: { groups: [] } };
+  for (const flight of [{ mode: "station", brakeFirst: true, bodyId: "site" },
+    { mode: "strike", contactId: "delivered-track", coastSeconds: 30, horizon: 240, emergencyPower: true }]) {
+    const staged = C.compose(input, { shipId: "a-3", patch: { flight } });
+    assert.deepEqual(staged.command.groups, [{ shipIds: ["a-3"], flight }]);
+  }
 });
 test("sensor re-cue expands only on projected live own hardware and refuses competing writes", () => {
   const ship = { id: "parent", inventory: [{ id: "sensor", type: "sensor", hp: 35 }],
     systems: { sensor: { mode: "auto", targetId: null, active: true, heading: 0, width: 1,
       policy: "coverage", focusWidth: 1, schedule: { period: 2, duty: .5, phase: .2 } } } };
-  const context = { phase: "planning", own: [ship], bodies: [], rules: { version: 18 } };
+  const context = { phase: "planning", own: [ship], bodies: [], rules: { version: 21 } };
   const input = { phase: "orders", command: { reconfigure: [
     { kind: "separate", shipId: ship.id, childId: "probe", moduleIds: ["sensor"] },
   ] } };
@@ -65,7 +144,7 @@ test("sensor re-cue expands only on projected live own hardware and refuses comp
   assert.throws(() => C.compose(input, edit, context), e => e.issues?.[0].code === "SENSOR_CUE_MODULE");
 });
 test("G32 shared route safety agrees across compact coordination and path views without certifying unassessed geometry", () => {
-  const view = P.commander({ time: 323.25, phase: "planning", rules: { version: 18 }, bodies: [], contacts: [],
+  const view = P.commander({ time: 323.25, phase: "planning", rules: { version: 21 }, bodies: [], contacts: [],
     own: [{ id: "reserve", alive: true, inventory: [{ id: "drive", type: "drive", hp: 35 }],
       flight: { mode: "coast" }, x: 0, y: 0, vx: 0, vy: 0, layer: 0 }] });
   const path = { id: "reserve", collision: false, points: [
@@ -99,7 +178,7 @@ test("G32 shared route safety agrees across compact coordination and path views 
 });
 test("G32 crowded preview keeps pre-arm risk and shared safety bounded with explicit omitted hulls", () => {
   const ids = Array.from({ length: 19 }, (_, i) => `payload-${i}`);
-  const view = P.commander({ time: 0, phase: "planning", rules: { version: 18 }, bodies: [], contacts: ids.map(ownerId => ({
+  const view = P.commander({ time: 0, phase: "planning", rules: { version: 21 }, bodies: [], contacts: ids.map(ownerId => ({
     id: `laser-${ownerId}`, ownerId, kind: "track", layer: 0, x: 1000, y: 0, vx: 0, vy: 0,
     epoch: 0, measurementEpoch: 0, deliveredAt: 0, positionSigma: 1, velocitySigma: .1,
     bands: { laser: { state: "present", epoch: 0 } },
@@ -232,7 +311,7 @@ test("G17 direct commander jamming retasks existing groups and passes engine val
     effect: "conceal", heading: 1, width: .4, schedule: { period: 2, duty: 1, phase: 0 } }];
   const input = { phase: "orders", turn: o.turn, command: { duration: 60, groups: [], continue: o.own.map(s => s.id) } };
   const before = clone(input);
-  const draft = C.compose(input, { shipId: ship.id, patch: { jamming: { heading: 0, width: .35 } } },
+  const draft = C.compose(input, { shipId: ship.id, patch: { systems: { deceiver: { mode: "jam", heading: 0, width: .35 } } } },
     { own: o.own, observation: o });
   assert.deepEqual(input, before);
   const group = draft.command.groups[0];
@@ -241,11 +320,28 @@ test("G17 direct commander jamming retasks existing groups and passes engine val
   const effective = C.mergeMission(ship.systems.deceiver, group.systems.deceiver);
   assert.equal(effective.groups[0].effect, "jam");
   assert.deepEqual(effective.groups[0].moduleIds, [id]);
-  assert.deepEqual(group.systems.deceiver.schedule, { period: 2, duty: 1, phase: 0 });
+  assert.equal(group.systems.deceiver.schedule, null);
   assert.equal(S.validateCommands(w, "a", draft.command, { assess: false }).valid, true);
+  const live = w.ships.find(s => s.id === ship.id), flight = live.flight, targetId = w.bodies[0].id;
+  Object.assign(live, { layer: 0, x: w.bodies[0].radius + 2000, y: 0 });
+  const schedule = { period: 10, duty: .5, phase: 0 };
+  const jam = enabled => ({ groups: [{ shipIds: [ship.id], systems: { deceiver: {
+    mode: "jam", targetId, width: .35, schedule, enabled,
+  } } }] });
+  S.applyCommands(w, "a", jam(true), { assess: false });
+  S.remember(w, live);
+  assert.equal(live.flight, flight);
+  assert.equal(live.systems.deceiver.mode, "track");
+  assert.equal(live.systems.deceiver.targetId, targetId);
+  assert.deepEqual(live.systems.deceiver.schedule, schedule);
+  assert.ok(w.history[ship.id].at(-1).effects.some(effect => effect.effect === "jam"));
+  S.applyCommands(w, "a", jam(false), { assess: false });
+  S.remember(w, live);
+  assert.equal(live.flight, flight);
+  assert.equal(w.history[ship.id].at(-1).effects.some(effect => effect.effect === "jam"), false);
   assert.throws(() => C.compose(input, { shipId: ship.id, patch: {
     jamming: { heading: 0, width: .35 }, systems: { deceiver: { effect: "conceal" } },
-  } }, { own: o.own }), /not both/);
+  } }, { own: o.own }), { code: "INVALID_COMMAND" });
 });
 test("G24 drive-only deployment defaults absent and disabled systems without modifying the input", () => {
   const w = S.create(1573, 12, { budget: 25 }), plan = S.observe(w, "a").plan;
@@ -330,6 +426,22 @@ test("G31 installed deployment settings use documented defaults, report them, an
   assert.throws(() => S.validateDeployment(w, "a", plan), error =>
     error.issues.some(i => i.path.endsWith("laser.width") && i.actual === 0));
 });
+test("New laser-armed hulls default to synchronized shields, without replacing an authored strategy", () => {
+  const Game = require("../game-model.js"), armed = { drive: 2, laser: 1, shield: 1 };
+  const plan = { ships: [
+    { modules: armed, systems: { shield: { enabled: false } } },
+    { modules: { drive: 2, shield: 1 }, systems: { shield: {} } },
+    { modules: armed, systems: { shield: { enabled: false, strategy: "steady" } } },
+    { modules: armed, systems: { shield: { strategy: "cycle" } } },
+  ] };
+  const [unset, unarmed, steady, cycle] = C.normalizeDeployment(plan, Game.defaultOrders()).ships.map(s => s.systems.shield);
+  assert.equal(unset.enabled, false);
+  assert.equal(unset.strategy, "sync-open");
+  assert.equal(unset.syncSystem, "laser");
+  assert.equal(unarmed.strategy, "steady");
+  assert.equal(steady.strategy, "steady");
+  assert.equal(cycle.strategy, "cycle");
+});
 test("G27 module overrides clear back to the hull default per module (null) or per kind (resetModuleMissions), with a grouped preview", () => {
   const w = S.create(1573, 12);
   for (const side of ["a", "b"]) {
@@ -393,7 +505,7 @@ test("G14 shield edits disclose ignored schedules, synchronized phase resets and
   const program = require("../captain-orders.js").compile({ preset: "hold-site", params: { shieldMode: "steady" } }, ship);
   const suspended = C.shieldScheduleDiagnostics(ship, null, program);
   assert.ok(suspended.some(d => d.code === "CAPTAIN_SHIELD_CYCLE_SUSPENDED" && d.responseId === "hold-site-fire"));
-  const view = P.commander({ time: 0, turn: 0, phase: "planning", own: [ship], contacts: [], bodies: [], rules: { version: 18 } });
+  const view = P.commander({ time: 0, turn: 0, phase: "planning", own: [ship], contacts: [], bodies: [], rules: { version: 21 } });
   const review = P.decisionReview(view, { groups: [{ shipIds: [ship.id], ...patch, captain: program }] });
   assert.ok(review.ships[0].information.some(d => d.code === "SHIELD_SCHEDULE_INACTIVE"));
   assert.ok(review.ships[0].warnings.some(d => d.code === "SHIELD_PHASES_SYNCHRONIZED"));
@@ -466,15 +578,10 @@ test("G28 order ownership: per-system owners, per-response overrides/preserves a
   assert.match(C.moduleOrderPreview(ship).ownership.owners.shield, /hull commander; reflex:evade\(strategy\)/);
   assert.match(C.moduleOrderLine(C.moduleOrderPreview(ship)), /held by shield reflex:evade\(strategy\)/);
 });
-test("G31 match-site-velocity authors a body-relative station, not zero barycentric velocity", () => {
+test("body-relative station velocity is not zero barycentric velocity", () => {
   const body = { id: "moving-site", x: 100, y: 200, vx: -29.86, vy: -6.31, radius: 20, mu: 1 };
   const ship = { id: "a-1", layer: 0, x: 200, y: 200, vx: 0, vy: 0, radius: 1, inventory: [] };
   const context = { bodies: [body], own: [ship], rules: { captureAltitude: 160, captureSpeed: 8 } };
-  const input = { phase: "orders", turn: 0, command: { groups: [] } };
-  const authored = C.compose(input, { shipId: ship.id,
-    patch: { flightPreset: { kind: "match-site-velocity", bodyId: body.id } } }, context);
-  assert.deepEqual(authored.command.groups[0].flight, { mode: "sequence", legs: [
-    { mode: "orbit", bodyId: body.id, hold: "station", altitude: 80, arrivalAngle: 0, timeout: 1200 }] });
   const geometry = C.captureConditions(ship, body, context.rules);
   assert.equal(geometry.geometryMet, false);
   assert.equal(geometry.velocityFrame, "body-relative");
@@ -482,10 +589,6 @@ test("G31 match-site-velocity authors a body-relative station, not zero barycent
   assert.deepEqual(geometry.bodyVelocity, { x: -29.86, y: -6.31 });
   assert.ok(geometry.captureSpeedResidual > 30);
   assert.equal(C.captureConditions({ ...ship, vx: body.vx, vy: body.vy }, body, context.rules).captureSpeedResidual, 0);
-  for (const broken of [{ ...context, bodies: [] }, { ...context, own: [{ ...ship, layer: 1 }] }])
-    assert.throws(() => C.compose(input, { shipId: ship.id,
-      patch: { flightPreset: { kind: "match-site-velocity", bodyId: body.id } } }, broken),
-    e => e.code === "INVALID_COMMAND" && e.issues[0].code === "MATCH_SITE_VELOCITY" && !!e.issues[0].recovery);
 });
 test("G31 compact preview keeps first eligibility and altitude/speed residuals outside paged route details", () => {
   const o = observation();
@@ -555,6 +658,10 @@ test("G27 awaiting capture rows name the unmet own-state conditions and a concre
   assert.match(row.recovery, /Leg 1 \(orbit\) must reach its goal before capture leg 2 starts: altitude [0-9.]+ km > 160/);
   assert.match(row.recovery, /capture-approach/);
   assert.match(row.recovery, /moduleMissions.*armed now.*never steers or excavates outside/);
+  ship.flight = { ...flight, legs: [{ mode: "coast" }, flight.legs[1]] };
+  const blocked = P.decisionSituation(P.commander(S.observe(w, "a")), {}).changes.capture.rows.find(r => r.shipId === ship.id);
+  assert.ok(blocked.unmet.some(u => u.condition === "capture-leg-reachable" && u.met === false));
+  assert.match(blocked.recovery, /preceding legs cannot lead to this capture/);
   ship.flight = { mode: "coast" }; ship.flightProgress = null;
   ship.inventory.find(m => m.type === "capture").captureState = { flight: { mode: "capture", bodyId: body.id } };
   const coast = P.decisionSituation(P.commander(S.observe(w, "a")), {}).changes.capture.rows.find(r => r.shipId === ship.id);
@@ -653,7 +760,7 @@ test("removed planning and module-task controls reject with working alternatives
       e => e.issues?.some(i => i.code === "MODULE_TASK_FIELD" && i.path.endsWith("." + field) && alternative.test(i.recovery)));
   }
   const ignored = { groups: [{ shipIds: [ship.id], moduleMissions: { [laser.id]: { active: false } } }] };
-  assert.throws(() => C.validate(ignored, C.command), e => e.issues?.some(i => i.path.endsWith(".active") && /enabled/.test(i.message)));
+  // The generic schema has no inventory; active is valid for a sensor, not this laser.
   assert.throws(() => S.validateCommands(w, "a", ignored, { assess: false }),
     e => e.issues?.some(i => i.path.endsWith(".active") && /enabled/.test(i.message)));
   const valid = { groups: [{ shipIds: [ship.id], moduleMissions: { [laser.id]: { enabled: false } } }] };
@@ -1095,13 +1202,28 @@ test("fire-control table packs prioritized receiver-local targets inline and pag
 test("rollout explanations distinguish bilateral shortening from tactical and private-side interrupts", () => {
   const o = midgameBoardFixture();
   o.rollout = { requestedDuration: 60, agreedDuration: 20, actualDuration: 20, interrupted: false, shortenedByAgreement: true };
-  assert.match(P.situation(P.commander(o)).notices.rollout.meaning, /shorter sealed request/);
+  const shortened = P.situation(P.commander(o)).notices.rollout;
+  assert.match(shortened.meaning, /shorter sealed request/);
+  assert.equal(shortened.shortenedByOpponentRequest, true);
+  assert.equal(shortened.noOwnTriggeredInterrupt, true);
+  assert.match(shortened.note, /opponent's shorter sealed request.*No own-side evidence/);
   o.rollout = { ...o.rollout, actualDuration: .5, interrupted: true,
     causes: [{ reason: "other-side-decision", message: "Other side reached a decision; its evidence remains private." }] };
   const result = P.situation(P.commander(o)).notices.rollout;
   assert.match(result.meaning, /not a transport failure/);
   assert.equal(result.causes[0].reason, "other-side-decision");
   assert.match(result.recovery, /do not resend accepted orders/);
+  assert.equal(result.stoppedForOpponentDecision, true);
+  assert.match(result.note, /opponent reached a decision point/);
+  assert.equal(P.decisionTurnBrief(P.commander(o)).history.window.note, result.note);
+  o.rollout = { requestedDuration: 60, agreedDuration: 60, actualDuration: 20, interrupted: true, ownInterrupts: [] };
+  const unspecified = P.rolloutExplanation(P.commander(o));
+  assert.equal(unspecified.noOwnTriggeredInterrupt, true);
+  assert.equal(unspecified.shortenedByOpponentRequest, undefined, "do not invent the opponent's request");
+  o.rollout = { ...o.rollout, stopReason: "opponent-shortened" };
+  assert.equal(P.rolloutExplanation(P.commander(o)).shortenedByOpponentRequest, true);
+  o.rollout.ownInterrupts = [{ reason: "own-material-damage" }];
+  assert.equal(P.rolloutExplanation(P.commander(o)).noOwnTriggeredInterrupt, undefined);
   o.rollout = { requestedDuration: 60, agreedDuration: 59.99999999999994, actualDuration: 59.99999999999994,
     interrupted: false, shortenedByAgreement: true };
   const normal = P.rolloutExplanation(P.commander(o));
@@ -1112,8 +1234,29 @@ test("rollout explanations distinguish bilateral shortening from tactical and pr
     causes: [{ reason: "new-contact" }] };
   const quietStop = P.situation(P.commander(o)).notices.rollout;
   assert.equal(quietStop.shortenedByAgreement, true); assert.equal(quietStop.continuationStopped, true);
+  assert.equal(quietStop.noOwnTriggeredInterrupt, undefined);
   assert.match(quietStop.meaning, /full agreed horizon did not execute/);
   assert.equal(quietStop.causes[0].reason, "new-contact");
+});
+test("the own fixed-grid header distinguishes a snapped evidence wake from a short normal sync window", () => {
+  const o = midgameBoardFixture();
+  o.decisionCadence = "fixed-planning";
+  o.time = 8820;
+  o.commandLimits = { syncGridSeconds: 600, nextSyncAt: 9000, midWindowWakesRemaining: 2, maxMidWindowWakes: 3 };
+  o.planningClock = { remainingSeconds: 300, incrementSeconds: 90, incrementApplied: 0 };
+  o.rollout = { endTime: 8820, requestedDuration: 600, agreedDuration: 600, actualDuration: 420, interrupted: true,
+    stopReason: "mid-window-wake", causes: [{ originalEventAt: 8803, at: 8820 }],
+    deferred: [{ snappedFrom: 8794, deliveredAt: 8820 }] };
+  const header = () => P.decisionTurnBrief(P.commander(o)).history.window;
+  assert.deepEqual([header().wake, header().wakeAt, header().originalEventAt, header().nextIncrementAt,
+    header().midWindowWakesRemaining, header().maxMidWindowWakes], ["mid-window-wake", 8820, 8794, 9000, 2, 3]);
+  o.time = 9000;
+  o.commandLimits.nextSyncAt = 9600;
+  o.planningClock.incrementApplied = 90;
+  o.rollout = { endTime: 9000, requestedDuration: 600, agreedDuration: 180, actualDuration: 180, interrupted: false, stopReason: "sync-grid" };
+  assert.deepEqual([header().wake, header().actualDuration, header().interrupted, header().incrementApplied,
+    header().nextIncrementAt], ["sync-grid", 180, false, 90, 9600]);
+  assert.equal(header().noOwnTriggeredInterrupt, undefined);
 });
 test("commander board makes an outward-coasting remote reserve visible, pages every hull and never invents site occupancy", () => {
   const o = midgameBoardFixture(); o.bodies[0].name = "Morrow";
@@ -1318,6 +1461,31 @@ test("SA coverage judges the group union, not a deliberately sensorless member, 
   lone.inventory.push({ id: "a-9:laser-1", type: "laser", hp: 10 });
   assert.match(coverageGap(P.commander(o)).message, /^coverage gap: hull a-9 \(L0\), 84% of bearings uncovered/);
 });
+test("SA keeps planned gaps inspectable when all group apertures point at a target", () => {
+  const o = coverageFixture(), [a, b, c] = o.own;
+  const body = o.bodies.find(b => b.id === a.flight.bodyId);
+  Object.assign(body, { x: 30000, y: 0 });
+  for (const ship of [a, b]) Object.assign(ship.systems.sensor, { mode: "track", targetId: body.id });
+  const view = P.commander(o);
+  assert.equal(coverageGap(view), undefined);
+  const [row] = P.inspect(view, { kind: "ship", id: a.id, facet: "sensing" }).data.coverage.rows;
+  assert.equal(row.deliberatelyPointed, true);
+  assert.equal(row.uncoveredFraction, .75);
+  c.systems.sensor.heading = Math.PI;
+  assert.ok(coverageGap(P.commander(o)), "an unrelated fixed sector does not suppress uncovered bearings");
+  c.systems.sensor = { mode: "track", targetId: "missing", active: true, width: 1 };
+  assert.ok(coverageGap(P.commander(o)), "a lost cue does not count as deliberate coverage");
+  o.own = Array.from({ length: 5 }, (_, i) => ({ ...a, id: `scout-${i}`, x: a.x - i * 50000,
+    inventory: [...a.inventory, { id: `laser-${i}`, type: "laser", hp: 10 }] }));
+  const unfocused = o.own.at(-1);
+  unfocused.systems = { ...a.systems, sensor: { mode: "auto", active: false, width: Math.PI } };
+  assert.deepEqual(coverageGap(P.commander(o)).shipIds, [unfocused.id],
+    "four narrow tasked groups cannot crowd an untasked gap out of the warning");
+  unfocused.systems.sensor = { ...a.systems.sensor, width: Math.PI };
+  const dispersedView = P.commander(o);
+  assert.ok(!P.sensorCoverage(dispersedView).rows.some(row => row.shipIds.includes(unfocused.id)));
+  assert.equal(P.inspect(dispersedView, { kind: "ship", id: unfocused.id, facet: "sensing" }).data.coverage.rows[0].deliberatelyPointed, true);
+});
 test("G29 hold purposes: engine records purpose/review points; bare holds stay valid and purposeless", () => {
   const w = S.create(1573, 12);
   for (const side of ["a", "b"]) S.deploy(w, side, S.initialPlan(side, w.entryBearings[side], w.arrival));
@@ -1483,6 +1651,42 @@ test("board preserves module-bound own cargo, delivered contest, and explicit la
   const published = new ResultStore().publish(state, 16384);
   assert.ok(Buffer.byteLength(JSON.stringify(published)) <= 16384);
 });
+test("board shows one prioritized handoff row per hull and labels a retained crossing as a forecast", () => {
+  const o = midgameBoardFixture(), carrier = o.own[0], relief = o.own.at(-1), bodyId = "body-1";
+  for (const ship of o.own.slice(2, 8)) ship.flight = { mode: "orbit", bodyId };
+  carrier.flight = { mode: "escape", heading: 0 };
+  carrier.inventory[1].cargo = true;
+  o.relic.ownCargo = [{ moduleId: carrier.inventory[1].id, bodyId, carrierId: relief.id }];
+  carrier.captain = { program: { responses: [{ id: "escape-on-pickup", when: "cargo-acquired", pickupEscape: { allowFlightChange: true } }] } };
+  relief.flight = { mode: "sequence", legs: [{ mode: "orbit", bodyId, timeout: 900 }, { mode: "escape", heading: 0 }] };
+  relief.flightProgress = { index: 0, status: "running" };
+  relief.captain = { program: { responses: [{ id: "relief-departure", when: "cargo-acquired", orders: { flight: { mode: "escape", heading: 0 } } }] } };
+  relief.inventory[1].captureState = { flight: { mode: "capture", bodyId },
+    extraction: { bodyId, active: true, status: "working", excavation: 3600, coupling: 150 } };
+  const view = P.commander(o), snapshotId = P.snapshot(view), draftHash = "draft", crossing = o.time + 100;
+  const guidedManeuvers = P.savedManeuvers(view, { paths: [
+    { id: carrier.id, extraction: { time: crossing } }, { id: relief.id, extraction: { time: crossing + 250 } },
+  ] }, {}, { draftHash });
+  const context = { draft: { hash: draftHash }, guidedManeuvers,
+    savedPreview: { snapshotId, draftHash, scope: "draft-command", shipIds: [carrier.id, relief.id] } };
+  const read = ctx => P.briefing(view, ctx).state.board.sites.find(row => row.bodyId === bodyId);
+  const site = read(context);
+  assert.equal(site.ownTasks.length, 4);
+  assert.equal(site.omitted.tasks, 3);
+  assert.equal(site.ownTasking.status, "coupling");
+  assert.equal(site.ownTasking.hulls, 7);
+  assert.deepEqual(site.ownTasks[0], { shipId: relief.id, mission: "orbit", stage: "coupling", moduleId: relief.inventory[1].id,
+    excavation: 3600, coupling: 150, departureWatch: "relief-departure", escapeStatus: "queued",
+    escapeCrossingAt: crossing + 250, escapeCrossingBasis: "conditional draft forecast" });
+  assert.deepEqual(site.ownCargo, [{ shipId: carrier.id, moduleId: carrier.inventory[1].id, departureWatch: "escape-on-pickup",
+    escapeStatus: "escaping", escapeCrossingAt: crossing, escapeCrossingBasis: "conditional draft forecast" }]);
+  const stale = read({ ...context, draft: { hash: "edited" } });
+  assert.equal(stale.ownCargo[0].escapeCrossingAt, null);
+  assert.equal(stale.ownTasks[0].escapeCrossingAt, null);
+  assert.equal(read({ ...context, savedPreview: { ...context.savedPreview, scope: "propulsion-loss-counterfactual" } })
+    .ownCargo[0].escapeCrossingAt, null);
+  assert.equal(P.inspect(view, { kind: "board", id: bodyId, facet: "full" }, context).data.ownTasks.filter(r => r.shipId === relief.id).length, 1);
+});
 test("planning memory preserves idle and nominal coverage epochs, coalesces repeated navigation cues and re-arms on change", () => {
   const o = midgameBoardFixture(), view = P.commander(o);
   o.own[2].inventory.push({ id: "reserve-sensor", type: "sensor", hp: 10, mission: { mode: "auto" } });
@@ -1518,7 +1722,7 @@ test("whole-decision review warns before flight replacement and own-shield/targe
   const review = P.decisionReview(P.commander(o), { groups: [{ shipIds: [ship.id], flight: { mode: "coast" } }] }, [issue]);
   assert.equal(review.commitOccurred, false);
   assert.deepEqual(review.ships[0].blockers, [issue]);
-  assert.deepEqual(review.ships[0].warnings.map(w => w.code), ["WEAPON_RANGE_INADEQUATE", "OWN_SHIELD_FIRE_OBSTRUCTION", "NO_ELIGIBLE_TARGET"]);
+  assert.deepEqual(review.ships[0].warnings.map(w => w.code), ["WEAPON_RANGE_INADEQUATE", "OWN_SHIELD_FIRE_OBSTRUCTION"]);
   assert.deepEqual(review.ships[0].information.map(w => w.code), ["FLIGHT_PROGRAM_REPLACED"]);
   const summary = P.validationSummary({ valid: false, review });
   assert.equal(summary.byCode.find(w => w.code === "FLIGHT_PROGRAM_REPLACED").severity, "information");
@@ -1539,7 +1743,7 @@ test("board retains flight failure attention and decision review distinguishes t
   assert.ok(failed.attention.includes("flight-failed"));
   assert.equal(failed.ships[0].failure.code, "GOAL_TIMEOUT");
   assert.equal(board.sites[0].ownTasks[0].stage, "flight-failed");
-  const reviewed = P.decisionReview(P.commander(o), { groups: [], reconfigure: [{ kind: "transfer", shipId: "a-3", targetId: "a-4", moduleIds: ["owned-module"] }] });
+  const reviewed = P.decisionReview(P.commander(o), { groups: [], reconfigure: [{ kind: "dock", shipId: "a-3", targetId: "a-4", moduleIds: ["owned-module"] }] });
   const rows = new Map(reviewed.ships.map(s => [s.shipId, s]));
   assert.equal(rows.get("a-3").change, "changed"); assert.ok(rows.get("a-3").fields.includes("topology"));
   assert.equal(rows.get("a-4").change, "changed"); assert.equal(rows.get("a-5").change, "unaddressed");
@@ -1869,6 +2073,27 @@ test("G32 paged program audit resolves per-module values, named replaced owners,
   assert.deepEqual(flightConflict.values.map(v => v.responseIds), [["left"], ["right"]],
     "same-mode conflicting flight fields remain visible alongside module conflicts");
 });
+test("Clearing sensor groups does not resurrect them in corrections or ownership views", () => {
+  const sensor = { id: "sensor", type: "sensor", hp: 10 };
+  const hull = { mode: "fixed", heading: 1, active: false, width: .5 };
+  const ship = {
+    id: "scout", inventory: [sensor],
+    systems: { sensor: { ...hull, groups: [{ ...hull, id: "old-cue", moduleIds: [sensor.id], heading: 2, active: true }] } },
+    systemOwners: { sensor: { groups: { kind: "reflex", id: "old-policy" } } },
+    captain: { fleetDirective: { systems: { sensor: { ...hull, active: true } } } },
+  };
+  const patch = { systems: { sensor: { heading: 0, groups: null } } };
+  assert.deepEqual(C.shadowCorrection(ship, patch), { moduleMissions: { sensor: { active: true } } });
+
+  const at = 60, owner = { kind: "commander", status: "staged-not-installed", at };
+  assert.deepEqual(C.moduleOwner(ship, sensor, "active", patch, at), owner);
+  const diff = C.effectiveOrderDiff(ship, { patch, time: at }).find(r => r.moduleId === sensor.id);
+  assert.deepEqual(diff.fields.find(f => f.path === "active"), {
+    path: "active", value: false, authored: true, owner, ownershipClass: "commander-draft", retainedOverride: false,
+  });
+  assert.deepEqual(diff.changes.find(change => change.path === "heading"),
+    { path: "heading", before: 2, after: 0, operation: "replace" });
+});
 test("C2G3 owner view lists hull patch vs module overrides, armed triggers with cooldowns, and a valid reset per system", () => {
   const o = observation(1), ship = o.own[0], Orders = require("../captain-orders.js");
   ship.systems = { shield: { enabled: true, mode: "fixed", heading: 0, width: 1.2 } };
@@ -1942,14 +2167,22 @@ test("G33 validation makes unprepared hulls and deterministic corrective calls v
   }
   const before = JSON.stringify(o), warnings = P.reflexWarnings(P.commander(o));
   assert.equal(warnings.length, 2);
-  assert.equal(warnings.find(w => w.shipIds.includes(o.own[0].id)).correctiveCall.preset, "hold-site");
+  const Registry = require("../order-tool-registry.cjs");
+  const { orders } = Registry.planning({ commitFields: {}, duration: require("../play-commands.js").command.properties.duration });
+  const programs = ({ correctiveCall: { tool, arguments: args } }) => {
+    assert.equal(tool, "orders");
+    assert.equal(args.stage, true);
+    return orders.decode(args).programs;
+  };
+  assert.deepEqual(programs(warnings.find(w => w.shipIds.includes(o.own[0].id))),
+    [{ ships: [o.own[0].id], preset: "hold-site", params: {} }]);
   const shieldless = warnings.find(w => w.shipIds.includes(o.own[1].id));
-  assert.equal(shieldless.correctiveCall.preset, "evade-on-fire");
+  assert.deepEqual(programs(shieldless), o.own.slice(1).map(s => ({ ships: [s.id], preset: "evade-on-fire", params: {} })));
   assert.ok(shieldless.validPresets.includes("evade-and-shield"));
   const review = P.decisionReview(P.commander(o), { continue: o.own.map(s => s.id) });
   const summary = P.validationSummary({ valid: true, review, warnings: review.warnings });
   assert.ok(summary.byCode.some(r => r.code === "NO_PREPARED_REFLEXES" && r.shipIds.length === 3));
-  assert.ok(summary.reflexGaps.groups.some(w => w.correctiveCall.tool === "set_captain_orders"));
+  assert.deepEqual(summary.reflexGaps.groups.flatMap(programs), warnings.flatMap(programs));
   assert.ok(Buffer.byteLength(JSON.stringify(summary)) <= 4096);
   const deploy = P.reflexWarnings(view, {}, { ships: [{ id: "proposal", modules: { drive: 3 } }] });
   assert.deepEqual(deploy, []);
@@ -2108,6 +2341,35 @@ test("public cross-layer routes use endpoint chains, stable IDs and bounded snap
   assert.equal(P.publicRoutes(view, ship, "target").status, "blocked");
   ship.cargoCount = 0; o.gateways = [];
   assert.equal(P.publicRoutes(P.commander(o), ship, "target").status, "unavailable");
+});
+test("powered capture travel carries speed across the fastest public gateway route", () => {
+  const o = observation(1), s = o.own[0];
+  const bodyId = "body-1";
+  Object.assign(o.bodies[0], { x: 900760, y: 0 });
+  Object.assign(s, { x: 100000, y: 0, vx: 0, vy: 1, acceleration: .5, maxSpeed: 100 });
+  const view = P.commander(o), travel = () => P.captureTimelines(view, s)[0].travel;
+  assert.equal(travel(), 800500 / 100 + 100 / (2 * .5), "direct transfer uses the hull's cap, not its orbital speed");
+  const gates = (id, x, lower) => [lower, lower + 1].map(layer => ({
+    id, layer, toLayer: layer === lower ? layer + 1 : lower, anchor: { x, y: 0 },
+  }));
+  o.gateways = [...gates("entry", 100000, 0), ...gates("exit", 900000, 0), ...gates("deep", 900000, 1)];
+  assert.equal(travel(), 200500 / 100 + 100 / (2 * .5));
+  let route = P.publicRoutes(view, s, bodyId).routes[0];
+  assert.deepEqual(route.steps.map(g => [g.nodeId, g.fromLayer, g.toLayer]), [["entry", 0, 1], ["exit", 1, 0]]);
+  assert.equal(route.steps.at(-1).eta + 500 / 100, route.eta);
+  assert.match(P.publicRoutes(view, s, bodyId).assumptions, /carry speed through instant gateway crossings/);
+  for (const [layer, x, expected] of [[1, 225000, ["exit"]], [2, 56250, ["deep", "exit"]]]) {
+    Object.assign(s, { layer, x });
+    route = P.publicRoutes(view, s, bodyId).routes[0];
+    assert.deepEqual(route.steps.map(g => g.nodeId), expected);
+    assert.equal(travel(), Math.sqrt(2 * 500 / .5), "no unscaled distances are added across layers");
+  }
+  s.acceleration = 0;
+  assert.equal(travel(), null, "an unpowered hull cannot use a gateway");
+  Object.assign(s, { layer: 0, x: 100000 });
+  assert.equal(travel(), 800500, "only the current-speed reference is available");
+  s.vy = 0;
+  assert.equal(travel(), null, "stationary unpowered transit is unknown");
 });
 test("capture timelines compare site-specific remaining work and public escape geometry with the actual time limit", () => {
   const o = observation(1), ship = o.own[0];
@@ -2377,8 +2639,17 @@ test("tactics rules list a bounded public topic identical across sides and recei
   assert.deepEqual(captainGuide.counterplay.slice(0, -1), guide.counterplay.slice(0, -1));
   assert.equal(captainGuide.recipes, undefined);
   assert.deepEqual(P.inspect(view, { kind: "rules", id: "tactics" }).data, guide);
+  assert.equal(guide.mechanics.rulesVersion, 21);
+  assert.equal(guide.mechanics.jamCeiling, 120);
+  assert.equal(guide.mechanics.maxTaskBands, 7);
+  assert.match(guide.mechanics.sensing, /excludeFromFusion/);
+  const { tournamentV3, ...historical } = guide.evidence;
+  assert.equal(tournamentV3.source, "elo-tournament-2026-12-09");
+  assert.equal(tournamentV3.originalGames + tournamentV3.postMd1FixReruns, tournamentV3.games);
+  assert.equal(tournamentV3.debriefs, 2 * tournamentV3.games);
+  assert.deepEqual(Object.keys(historical), ["tournament", "salvoSweep", "liveTrials"]);
   assert.ok(Buffer.byteLength(JSON.stringify(guide)) <= 16384);
-  assert.doesNotMatch(JSON.stringify(guide), /PRIVATE_TARGET|PRIVATE_WORLD/);
+  assert.doesNotMatch(JSON.stringify(guide), /PRIVATE_TARGET|PRIVATE_WORLD|jam.?ceiling\W+15\b|6998f610/i);
   assert.deepEqual([a, b], before);
   guide.recipes[0].snippet = "client mutation";
   assert.notEqual(P.rules(view, "tactics").recipes[0].snippet, guide.recipes[0].snippet,
@@ -2476,9 +2747,10 @@ test("commander MCP delivers consolidated contact gates inline with snapshot-bou
 });
 test("typed schemas preserve every engine flight field and reject unknown fields, nested bad types and missing goal timeouts", () => {
   for (const [mode, fields] of Object.entries(S.flightFields)) {
-    const variant = C.flight.oneOf.find(s => s.properties.mode.const === mode);
-    assert.ok(variant, mode);
-    assert.deepEqual(Object.keys(variant.properties).filter(k => k !== "mode").sort(), [...fields].sort(), mode);
+    const variants = C.flight.oneOf.filter(s => s.properties.mode.const === mode);
+    assert.ok(variants.length, mode);
+    assert.deepEqual([...new Set(variants.flatMap(s => Object.keys(s.properties)))].filter(k => k !== "mode").sort(),
+      [...fields, ...(mode === "strike" ? ["coastSeconds"] : mode === "station" ? ["brakeFirst"] : [])].sort(), mode);
   }
   const flights = [
     { mode: "coast" }, { mode: "burn", heading: 1, power: .5, duration: 60 }, { mode: "escape", heading: 2 },
@@ -2488,6 +2760,7 @@ test("typed schemas preserve every engine flight field and reject unknown fields
     { mode: "strike", contactId: "received-1", horizon: 180 },
     { mode: "waypoint", layer: 2, point: { x: 0, y: 1, vx: 2, vy: 3, layer: 2 } },
     { mode: "translate", nodeId: "public-gate", toLayer: 1 }, { mode: "crash-translate", toLayer: 0 },
+    { mode: "breach-intercept", contactId: "received-1", leadSeconds: 2, armRange: 100 },
     { mode: "sequence", legs: [{ mode: "orbit", bodyId: "body-1", timeout: 600 }, { mode: "coast" }] },
   ];
   for (const f of flights) {
@@ -2501,17 +2774,17 @@ test("typed schemas preserve every engine flight field and reject unknown fields
     e => e.issues.some(i => i.path === "input.legs[0].timeout"));
   assert.throws(() => C.validate({ mode: "teleport" }, C.flight), { code: "INVALID_COMMAND" });
 });
-test("typed advanced command covers all topology, null damage/capture missions, continuation and full standing systems", () => {
+test("typed advanced command covers unified topology, capture cancellation, continuation and standing systems", () => {
   const w = S.create(1573), plan = S.initialPlan("a", w.entryBearings.a, w.arrival);
   C.validate(plan, C.deployment);
   const command = { duration: 600, continueWindows: 6, reconfigure: [
     { kind: "separate", shipId: "a-1", moduleIds: ["a-1:drive-1"], childId: "a-child" },
-    { kind: "transfer", shipId: "a-1", targetId: "a-2", moduleIds: ["a-1:laser-1"] },
+    { kind: "dock", shipId: "a-1", targetId: "a-2", moduleIds: ["a-1:laser-1"] },
     { kind: "dock", shipId: "a-child", targetId: "a-2" }, { kind: "cancel-dock", shipId: "a-1" },
-  ], groups: [{ shipIds: ["a-1"], damageResponse: null, moduleMissions: { "a-1:capture-1": null },
+  ], groups: [{ shipIds: ["a-1"], moduleMissions: { "a-1:capture-1": null },
     systems: Object.fromEntries(["sensor", "shield", "deceiver", "laser"].map(key => [key, plan.ships[0].systems[key]])) }] };
   C.validate(command, C.command);
-  C.validate({ groups: [{ shipIds: ["a-1"], damageResponse: { hpLoss: 5, heading: 1 },
+  C.validate({ groups: [{ shipIds: ["a-1"],
     systems: { laser: { firePolicy: "eliminate", mode: "track", targetId: "received", targetIds: ["received", "alternate"] }, shield: { strategy: "sync-closed", syncSystem: "laser" },
       deceiver: { effect: "conceal", concealBands: ["drive"], projectBands: ["shield"] }, sensor: { groups: [{ id: "narrow", name: "Narrow", moduleIds: ["sensor-1"],
         mode: "fixed", heading: 1, width: .8, active: true, policy: "precision", focusWidth: .4,
@@ -2637,6 +2910,22 @@ test("briefing-only orders address hulls without showing staged text as installe
   assert.equal(effective.status, "staged");
   assert.equal(effective.directive.briefing, briefing);
   assert.equal(effective.directive.source.kind, "default", "A brief does not take ownership of policy.");
+});
+test("officer policy detail describes a named MD-1 doctrine switch without treating it as an order patch", () => {
+  const o = observation(1), ship = o.own[0];
+  const description = "Switch the sensor to passive when its watch sector is clear.";
+  ship.inventory.push({ id: "a-1:sensor-1", type: "sensor", hp: 10 });
+  ship.captain = { program: require("../captain-orders.js").compile({
+    doctrine: "keep",
+    doctrines: [{ id: "keep", source: "s => s.hold()" },
+      { id: "listen", description, source: "s => ({systems:{sensor:{active:false}}})" }],
+    watch: { options: [{ id: "listen", label: "Listen", chooseWhen: "The watch sector is clear.", doctrine: "listen" }] },
+  }, ship) };
+  const { installed } = P.inspect(P.commander(o), { kind: "officers", id: ship.id, facet: "policy-detail" }).data;
+  const [option] = installed.md1.options;
+  assert.equal(option.doctrine, "listen");
+  assert.deepEqual(option.effects, { switchTo: "listen", description, symbolic: true });
+  assert.equal(option.template, undefined);
 });
 test("oversized order indexes explicitly count omitted idle hulls and retain lossless rows at both publication bounds", () => {
   const o = observation(300);
@@ -2811,6 +3100,22 @@ test("G28 exact local captain schema errors remain discoverable across controlle
   } } }).step();
   assert.equal(f.submitted, null);
 });
+test("editing a contact watch briefing updates intent without reinstalling its policy", () => {
+  const { compileContactWatch } = require("../captain-orders.js");
+  const ship = { id: "watch-hull", inventory: ["drive", "sensor", "laser", "shield"].map((type, i) =>
+    ({ id: `watch-module-${i}`, type, hp: 10 })) };
+  const program = compileContactWatch(ship);
+  ship.captain = { program, revision: 1, fleetDirective: { program } };
+  const briefing = "Guard the flank. Range east. Break west after 20% hull damage.";
+  const result = C.effectiveCaptainDirective(ship, { briefing }, 68);
+  assert.equal(result.policyChanged, false);
+  assert.equal(result.briefingChanged, true);
+  assert.equal(result.directive.program.briefing, briefing);
+  assert.equal(result.program.watch, program.watch);
+  assert.deepEqual(result.program.authority.systems, ["shield", "sensor"]);
+  assert.deepEqual(result.program.responses.map(r => r.id), ["shield-on-fire", "shield-on-damage"]);
+});
+
 test("set_captain_orders atomically composes group drafts, checks hardware and requires ordinary validation/sealing", async t => {
   const initial = observation(2);
   for (const ship of initial.own) ship.captain = { program: Captains.standingOrders(), revision: 0 };
@@ -2824,10 +3129,11 @@ test("set_captain_orders atomically composes group drafts, checks hardware and r
       const d = await tools.draft_edit.call({ snapshotId, shipId: "a-1",
         patch: { flight: { mode: "burn", heading: 1, power: .5, duration: 60 } } });
       const text = "Keep excavating.\n  Break off if received fire makes it unsafe. ";
-      const next = await tools.set_captain_orders.call({ snapshotId, ships: ["a-1", "a-2"], orders: text,
+      const next = await tools.set_captain_orders.call({ snapshotId, ships: ["a-1", "a-2"], orders: text, watch: {
         options: [{ id: "evade", label: "Evade", chooseWhen: "A delivered enemy threatens excavation",
           action: { verb: "evade", from: "nearestContact", seconds: 20 } }],
-        wakeWhen: [{ id: "beam", condition: { type: "incoming-beams" } }] });
+        wakeWhen: [{ id: "beam", condition: { type: "incoming-beams" } }],
+      } });
       assert.equal(next.draftId, d.draftId);
       assert.equal(f.submitted, null);
       const exact = await tools.read_draft.call({ draftId: next.draftId, shipId: "a-1", facet: "input" });
@@ -2866,10 +3172,11 @@ test("G14 regression: editing a captain program keeps the installed watch unless
   await playerRuntime(f.controller, { request: f.request, provider: { async run({ tools }) {
     try {
       const { snapshotId } = await tools.situation.call({});
-      const staged = await tools.set_captain_orders.call({ snapshotId, ships: ["a-1"], orders: "Hold the site.",
+      const staged = await tools.set_captain_orders.call({ snapshotId, ships: ["a-1"], orders: "Hold the site.", watch: {
         options: [{ id: "evade", label: "Evade", chooseWhen: "A delivered enemy threatens us",
           action: { verb: "evade", from: "nearestContact", seconds: 20 } }],
-        wakeWhen: [{ id: "beam", condition: { type: "incoming-beams" } }] });
+        wakeWhen: [{ id: "beam", condition: { type: "incoming-beams" } }],
+      } });
       const installed = (await tools.read_draft.call({ draftId: staged.draftId, shipId: "a-1", facet: "input" })).patch.captain;
       assert.ok(installed.watch);
       f.current.own[0].captain = { program: installed, revision: 1 };
@@ -2925,7 +3232,7 @@ test("G15 regression: stage an oversized watch, then reject at submission valida
         action: { verb: "evade", from: "nearestContact", seconds: 20 } });
       const { id } = initial.own[0];
       const over = await tools.set_captain_orders.call({ snapshotId, ships: [id], orders: "x".repeat(4000),
-        options: Array.from({ length: 16 }, (_, i) => option(i)) });
+        watch: { options: Array.from({ length: 16 }, (_, i) => option(i)) } });
       assert.equal(validated, 0);
       await assert.rejects(tools.validate_draft.call({ snapshotId, draftId: over.draftId, detail: true }), error => {
         const issue = error.issues?.find(i => i.code === "CAPTAIN_INPUT_LIMIT");
@@ -2937,7 +3244,7 @@ test("G15 regression: stage an oversized watch, then reject at submission valida
       assert.equal(validated, 1);
       const wake = i => ({ id: `text-${i}`, condition: { type: "text", text: "A delivered enemy approaches." } });
       const batch = await tools.set_captain_orders.call({ snapshotId, ships: [id], orders: "Hold.",
-        wakeWhen: [1, 2, 3, 4].map(wake) });
+        watch: { wakeWhen: [1, 2, 3, 4].map(wake) } });
       const checked = await tools.validate_draft.call({ snapshotId, draftId: batch.draftId });
       assert.equal(checked.valid, true);
       return {};
@@ -3030,6 +3337,11 @@ test("G26 captain installation uses ordered transfers and rejects authority on h
   }
   initial.own[1].inventory.push({ id: "loaned-shield", type: "shield", hp: 10 });
   initial.own[2].inventory.push({ id: "merged-shield", type: "shield", hp: 10 });
+  const [receiver, ...sources] = initial.own;
+  for (const source of sources) {
+    Object.assign(source, { x: receiver.x, y: receiver.y, vx: receiver.vx, vy: receiver.vy, layer: receiver.layer,
+      localFleet: { members: [{ shipId: receiver.id, sameFleet: true, ready: true, dwell: 10 }] } });
+  }
   const before = clone(initial.own), f = await controllerFixture(t, initial);
   let problem;
   await playerRuntime(f.controller, { request: f.request, provider: { async run({ tools }) {
@@ -3039,8 +3351,8 @@ test("G26 captain installation uses ordered transfers and rejects authority on h
       const unchanged = await tools.inspect.call({ kind: "ship", id: "a-1", facet: "captain-timeline" });
       assert.equal(unchanged.data[0].boundary.liveModules, 2, "Cancelling a dock does not project new hardware.");
       const d = await tools.draft_edit.call({ snapshotId, draftId: docking.draftId, reconfigure: [
-        { kind: "transfer", shipId: "a-2", targetId: "a-1", moduleIds: ["loaned-shield"] },
-        { kind: "transfer", shipId: "a-3", targetId: "a-1", moduleIds: initial.own[2].inventory.map(m => m.id) },
+        { kind: "dock", shipId: "a-2", targetId: "a-1", moduleIds: ["loaned-shield"] },
+        { kind: "dock", shipId: "a-3", targetId: "a-1", moduleIds: initial.own[2].inventory.map(m => m.id) },
       ] });
       const edited = await tools.set_captain_orders.call({ snapshotId, draftId: d.draftId, ships: ["a-1"],
         responses: [{ id: "protect", when: "incoming-beams", description: "Protect the joined hardware.",
@@ -3052,7 +3364,6 @@ test("G26 captain installation uses ordered transfers and rejects authority on h
       const timeline = await tools.inspect.call({ kind: "ship", id: "a-1", facet: "captain-timeline" });
       assert.equal(timeline.data[0].staged, true);
       assert.equal(timeline.data[0].boundary.status, "not-installed");
-      assert.equal(timeline.data[0].boundary.forecastUnavailable, "DOCK_LAYER");
       assert.ok(timeline.data[0].boundary.systems.includes("shield"));
       assert.equal(timeline.data[0].last, null, "A staged shield response has no applied receipt.");
       assert.equal(timeline.draft.id, d.draftId);
@@ -3448,11 +3759,11 @@ test("direct physical strike previews give retained route failures precedence ov
   const path = { id: ship.id, points: [{ time: 0, x: 0, y: 0, vx: 1, vy: 0, layer: 0 },
     { time: 57, x: 57, y: 0, vx: 1, vy: 0, layer: 0 }],
     collision: true, failure, fallbacks: [fallback], strikeForecast: { legIndex: 0, startedAt: 0 } };
-  const summary = (version, retained = path, hull = ship) => P.previewSummary({ previewId: "surface", forecast: P.compactAgentPreview(
+  const summary = (retained = path, hull = ship) => P.previewSummary({ previewId: "surface", forecast: P.compactAgentPreview(
     { start: 0, end: retained.points.at(-1).time, paths: [retained] }, { terminalDecisions: true, view: P.commander({
-      time: 0, phase: "planning", rules: { version }, own: [hull], contacts: [], bodies: [],
+      time: 0, phase: "planning", rules: { version: 21 }, own: [hull], contacts: [], bodies: [],
     }) }) });
-  const result = summary(21), route = result.decisionRoutes[0];
+  const result = summary(), route = result.decisionRoutes[0];
   assert.equal(route.result, "Forecast route failure. Armed physical trigger not evaluated.");
   assert.equal(route.status, "predicted-failure");
   assert.equal(route.clearance, "impact");
@@ -3460,19 +3771,14 @@ test("direct physical strike previews give retained route failures precedence ov
   assert.deepEqual(route.terminal.issue.fallback, { toLeg: 1, at: 55 });
   assert.equal(route.terminal.heldTargetGeometry, undefined);
   assert.ok(Buffer.byteLength(JSON.stringify(result)) <= 4096);
-  const legacy = summary(20).decisionRoutes[0];
-  assert.equal(legacy.result, undefined);
-  assert.equal(legacy.status, "predicted-failure");
-  assert.deepEqual(legacy.terminal.nominalPass, { status: "not-applicable", reason: "fixed-radius" });
-  assert.equal(legacy.terminal.issue.condition, fallback.failure.condition);
-  const runout = summary(21, { ...path, points: [path.points[0], { ...path.points[1], time: 55, x: 55 }],
+  const runout = summary({ ...path, points: [path.points[0], { ...path.points[1], time: 55, x: 55 }],
     collision: false, failure: fallback.failure, fallbacks: [] });
   assert.equal(runout.decisionRoutes[0].result,
     "Armed physical trigger not evaluated. If no detonation, forecast guidance ends at the cap.");
   assert.equal(runout.decisionRoutes[0].status, undefined);
   assert.equal(runout.failures, undefined);
   assert.equal(runout.decisionRoutes[0].terminal.issue.code, "GOAL_TIMEOUT");
-  const completed = summary(21, { ...path, collision: false, status: "complete", failure: null, fallbacks: [],
+  const completed = summary({ ...path, collision: false, status: "complete", failure: null, fallbacks: [],
     strikeForecast: { legIndex: 0, startedAt: 0, initial: { at: 0, reasons: ["outside-active-strike"] },
       closestEstimate: { at: 0, rangeKm: 3 } } }).decisionRoutes[0];
   assert.equal(completed.result, "Armed physical trigger not evaluated. No active strike leg sampled in this forecast.");
@@ -3480,22 +3786,18 @@ test("direct physical strike previews give retained route failures precedence ov
   assert.equal(completed.terminal.heldTargetGeometry, undefined);
 
   const predictiveShip = { ...ship, flight: { mode: "sequence", legs: [{ ...strike, onFailure: 1 }, ship.flight.legs[1]] } };
-  const predictiveRoute = summary(21, path, predictiveShip).decisionRoutes[0];
+  const predictiveRoute = summary(path, predictiveShip).decisionRoutes[0];
   assert.equal(predictiveRoute.status, "predicted-failure");
   assert.deepEqual(predictiveRoute.failure, failure);
   assert.equal(predictiveRoute.terminal.issue.scope, "held-evidence-guidance");
   assert.deepEqual(predictiveRoute.terminal.issue.fallback, { toLeg: 1, at: 55 });
-  const earlier = summary(21, { ...path, collision: false, fallbacks: [], strikeForecast: null,
+  const earlier = summary({ ...path, collision: false, fallbacks: [], strikeForecast: null,
     failure: { code: "GOAL_TIMEOUT", legIndex: 0, time: 5, condition: "wait for fresh range" } },
   { ...ship, flight: { mode: "sequence", legs: [{ mode: "coast", duration: 5 }, strike] } });
   assert.equal(earlier.decisionRoutes[0].status, "predicted-failure");
   assert.deepEqual(earlier.decisionRoutes[0].terminal.issue, { code: "GOAL_TIMEOUT", legIndex: 0, at: 5,
     condition: "wait for fresh range" });
   assert.equal(earlier.failures.total, 1);
-  const legacyPredictive = summary(20, { ...path, collision: false, fallbacks: [], failure: fallback.failure }, predictiveShip);
-  assert.equal(legacyPredictive.decisionRoutes[0].result, undefined);
-  assert.equal(legacyPredictive.decisionRoutes[0].status, "predicted-failure");
-  assert.equal(legacyPredictive.failures.total, 1);
 });
 test("typed durable draft edits and exact validation survive reconnect; corrections invalidate seal authorization", async t => {
   const f = await controllerFixture(t); let draftId, snapshotId, time = Date.now();
@@ -4003,7 +4305,7 @@ test("a no-patch durable continuation explicitly enumerates every hull and retai
   S.applyCommands(w, "a", f.submitted.command);
   assert.deepEqual(clone(own.map(s => ({ flight: s.flight, flightProgress: s.flightProgress, captureSince: s.captureSince, extraction: s.extraction }))), before);
   const guide = P.rules(P.commander(observation()), "cadence").text;
-  assert.match(guide, /600-second/); assert.match(guide, /both sides/); assert.match(guide, /not extra planning decisions/);
+  assert.match(guide, /600-second sync grid/); assert.match(guide, /your next 1–6 grid marks/); assert.match(guide, /own eligible events/);
 });
 test("actual MCP mutation schemas resolve every nested reference and reject malformed edits without relying on client validation", async t => {
   const f = await controllerFixture(t);

@@ -1,4 +1,6 @@
 "use strict";
+const { replaceDeliveredContacts } = require("./helpers/delivered-contact.cjs");
+const Fleet = require("../fleet-intelligence.js");
 const restoreBoundary = require("./helpers/native-boundary.cjs");
 const test = require("node:test"), assert = require("node:assert/strict");
 const C = require("../combat-model.js"), S = require("../system-model.js"), B = require("../system-battle.js"), I = require("../system-intercept.js");
@@ -12,7 +14,7 @@ test("ordinary rule parameters and delivered-estimate fire verdicts survive nati
     ["aged covariance with native process noise", .5, 6, true, true],
     ["process noise withholds an aging estimate", .5, 8, true, false],
   ]) await t.test(name, async () => {
-    const w = S.create(1573, 12, { rulesVersion: 19 });
+    const w = S.create(1573, 12, { rulesVersion: 21 });
     for (const side of ["a", "b"]) {
       const plan = S.observe(w, side).plan;
       plan.ships = [plan.ships[0]]; plan.speed = 0;
@@ -72,7 +74,7 @@ async function battleConfig(w) {
   return config;
 }
 test("each finite pulse reaches its target hull once", async () => {
-  const w = S.create(1573, 12, { rulesVersion: 19 });
+  const w = S.create(1573, 12, { rulesVersion: 21 });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.ships = plan.ships.slice(0, side === "a" ? 1 : 2);
@@ -106,7 +108,7 @@ test("each finite pulse reaches its target hull once", async () => {
 });
 test("physical pulse energy and engagement forecasts use the same default and explicit configuration", async t => {
   for (const power of [undefined, 125, 0]) {
-    const w = S.create(1573, 12, { rulesVersion: 19 });
+    const w = S.create(1573, 12, { rulesVersion: 21 });
     for (const side of ["a", "b"]) {
       const p = S.initialPlan(side, w.entryBearings[side], w.arrival);
       p.ships = [p.ships[0]]; p.speed = 0;
@@ -143,7 +145,7 @@ test("physical pulse energy and engagement forecasts use the same default and ex
       assert.ok(shots.every((e, i) => !i || e.time - shots[i - 1].time >= config.laserCadence - 1e-8));
       assert.ok(body.modules.filter(m => m.type === "laser").every(m => m.laserCharge === undefined));
       w.time = result.frame.time;
-      w.intel.a.contacts = result.frame.contacts.filter(c => c.ownerId === "a-1");
+      replaceDeliveredContacts(w, "a", result.frame.contacts.filter(c => c.ownerId === "a-1"));
       w.engagement = { config, originTime: 0, shipIds: w.ships.map(ship => ship.id) };
       const path = S.preview(w, "a", { duration: S.RULES.minimumCommanderWindow, groups: [{ shipIds: ["a-1"],
         flight: { mode: "intercept", contactId: track.id, profile: "least-time", horizon: 1 } }] },
@@ -158,7 +160,7 @@ test("physical pulse energy and engagement forecasts use the same default and ex
   }
 });
 async function fixture({ shield = false, friend = false, world = false, lasers = 1 } = {}) {
-  const w = S.create(1573, 12, { rulesVersion: 19 });
+  const w = S.create(1573, 12, { rulesVersion: 21 });
   for (const side of ["a", "b"]) {
     const p = S.observe(w, side).plan; p.ships = [p.ships[0]]; p.speed = 0;
     p.ships[0].modules = side === "a" ? { drive: 1, sensor: 1, laser: lasers, ...(shield ? { shield: 1 } : {}), ...(world ? { capture: 1 } : {}) } : { drive: 1 };
@@ -481,14 +483,15 @@ test("independent physically bounded unseen evasion has broader finite-pulse cov
   } finally { run.close(); }
 });
 test("eliminate validation rejects nonsense and own cargo; incomplete known evidence remains standing intent", () => {
-  const w = S.create(1573, 12, { rulesVersion: 19 }); for (const side of ["a", "b"]) S.deploy(w, side, S.observe(w, side).plan);
+  const w = S.create(1573, 12, { rulesVersion: 21 }); for (const side of ["a", "b"]) S.deploy(w, side, S.observe(w, side).plan);
   const ship = w.ships.find(s => s.side === "a" && s.inventory.some(m => m.type === "laser")), track = { id: "local", ownerId: ship.id, kind: "track", layer: ship.layer, x: ship.x + 100,
     y: ship.y, vx: 0, vy: 0, epoch: 0, deliveredAt: 0, positionSigma: 100, velocitySigma: 1, observations: 3 };
-  w.intel.a.contacts = [track];
+  replaceDeliveredContacts(w, "a", [track]);
   const cmd = policy => ({ groups: [{ shipIds: [ship.id], systems: { laser: { mode: "track", targetId: "local", firePolicy: policy } } }] });
   S.validateCommands(w, "a", cmd("eliminate"));
   for (const [policy, patch] of [["unknown", {}], ["eliminate", { kind: "cargo" }]]) {
     Object.assign(track, patch);
+    replaceDeliveredContacts(w, "a", [track]);
     const before = clone(w);
     assert.throws(() => S.applyCommands(w, "a", cmd(policy)));
     assert.deepEqual(clone(w), before);
@@ -496,25 +499,29 @@ test("eliminate validation rejects nonsense and own cargo; incomplete known evid
   }
   for (const patch of [{ observations: 1 }, { x: NaN }]) {
     Object.assign(track, patch);
+    replaceDeliveredContacts(w, "a", [track]);
     assert.equal(S.validateCommands(w, "a", cmd("eliminate")).targetSources[0].warning, "STANDING_TARGET_PENDING");
     Object.assign(track, { x: ship.x + 100 });
   }
+  replaceDeliveredContacts(w, "a", [track]);
   const moduleId = ship.inventory.find(m => m.type === "laser").id;
   const individual = { groups: [{ shipIds: [ship.id], moduleMissions: { [moduleId]: { mode: "track", targetId: "local", firePolicy: "eliminate" } } }] };
   S.applyCommands(w, "a", individual, { assess: false });
   assert.equal(ship.inventory.find(m => m.id === moduleId).mission.firePolicy, "eliminate");
   assert.equal(ship.systems.laser.firePolicy, "standard");
-  track.kind = "cargo"; assert.throws(() => S.validateCommands(w, "a", individual));
+  track.kind = "cargo";
+  replaceDeliveredContacts(w, "a", [track]);
+  assert.throws(() => S.validateCommands(w, "a", individual));
   const info = I.engagement(ship, track, 10, S);
   assert.ok(info.withheldReasons.includes("ranged-track-required"));
 });
 test("laser priority lists validate known fleet intent, warn on unusable evidence, and can be cleared", () => {
-  const w = S.create(1573, 12, { rulesVersion: 19 }); for (const side of ["a", "b"]) S.deploy(w, side, S.observe(w, side).plan);
+  const w = S.create(1573, 12, { rulesVersion: 21 }); for (const side of ["a", "b"]) S.deploy(w, side, S.observe(w, side).plan);
   const ship = w.ships.find(s => s.side === "a" && s.inventory.some(m => m.type === "laser"));
   const contact = id => ({ id, ownerId: ship.id, kind: "track", layer: ship.layer, x: ship.x + 100,
     y: ship.y, vx: 0, vy: 0, epoch: 0, deliveredAt: 0,
     positionSigma: 1, velocitySigma: .1, observations: 3 });
-  w.intel.a.contacts = [contact("a"), contact("b"), contact("c")];
+  replaceDeliveredContacts(w, "a", [contact("a"), contact("b"), contact("c")]);
   const patch = { mode: "track", targetId: "a", targetIds: ["a", "b", "c"], firePolicy: "eliminate" };
   const command = laser => continueUnchanged(S.observe(w, "a"), { groups: [{ shipIds: [ship.id], systems: { laser } }] });
   assert.equal(S.validateSubmission(w, "a", command(patch)).valid, true);
@@ -525,6 +532,7 @@ test("laser priority lists validate known fleet intent, warn on unusable evidenc
   for (const mode of ["auto", "fixed"])
     assert.throws(() => S.validateCommands(w, "a", command({ ...patch, mode, firePolicy: "standard" }), { assess: false }));
   w.intel.a.contacts[1].observations = 1;
+  replaceDeliveredContacts(w, "a", w.intel.a.contacts);
   assert.ok(S.validateCommands(w, "a", command(patch), { assess: false }).targetSources
     .some(source => source.targetId === "b" && source.warning === "STANDING_TARGET_PENDING"));
   const moduleId = ship.inventory.find(m => m.type === "laser").id;
@@ -535,6 +543,7 @@ test("laser priority lists validate known fleet intent, warn on unusable evidenc
   assert.equal(ship.systems.laser.targetIds, null, "ordinary single-target controls replace an inherited list");
   assert.equal(ship.inventory.find(m => m.id === moduleId).mission.targetIds, null);
   w.intel.a.contacts[1].observations = 3;
+  replaceDeliveredContacts(w, "a", w.intel.a.contacts);
   S.applyCommands(w, "a", command(patch), { assess: false });
   S.applyCommands(w, "a", command({ mode: "auto", firePolicy: "standard", targetId: null }), { assess: false });
   assert.equal(ship.systems.laser.targetIds, null);
@@ -542,13 +551,14 @@ test("laser priority lists validate known fleet intent, warn on unusable evidenc
   assert.equal(ship.systems.laser.targetIds, null, "explicit null also clears the list");
 });
 test("laser priority aliases resolve and merge per receiver without hiding invalid lists", () => {
-  const w = S.create(1573, 12, { rulesVersion: 19 });
+  const w = S.create(1573, 12, { rulesVersion: 21 });
   for (const side of ["a", "b"]) S.deploy(w, side, S.observe(w, side).plan);
   const ship = w.ships.find(s => s.side === "a" && s.inventory.some(m => m.type === "laser"));
-  w.intel.a.contacts = ["a", "b", "c"].map((id, i) => ({ id, ownerId: ship.id, kind: "track",
+  replaceDeliveredContacts(w, "a", ["a", "b", "c"].map((id, i) => ({ id, ownerId: ship.id, kind: "track",
     layer: ship.layer, x: ship.x + 100 + i * 100, y: ship.y, vx: 0, vy: 0,
-    epoch: 0, deliveredAt: 0, positionSigma: 1, velocitySigma: .1, observations: 3 }));
-  ship.receivedIntel = { ...ship.receivedIntel, contactAliases: { "old-a": "a", "old-b": "b", "older-a": "old-a" } };
+    epoch: 0, deliveredAt: 0, positionSigma: 1, velocitySigma: .1, observations: 3 })));
+  for (const [from, to] of [["old-a", "a"], ["old-b", "b"], ["older-a", "old-a"]])
+    Fleet.setAlias(Fleet.ensure(ship), from, to);
   const command = laser => continueUnchanged(S.observe(w, "a"), { groups: [{ shipIds: [ship.id], systems: { laser } }] });
   const patch = { mode: "track", targetId: "old-a", targetIds: ["old-a", "old-b", "c"], firePolicy: "eliminate" };
   const validation = S.validateSubmission(w, "a", command(patch));
@@ -574,14 +584,79 @@ test("laser priority aliases resolve and merge per receiver without hiding inval
   S.applyCommands(w, "a", moduleCommand({ targetId: "old-b" }), { assess: false });
   assert.equal(ship.inventory.find(m => m.id === moduleId).mission.targetIds, null);
 });
+test("cue cards explain a reflex sensor cue beside a bearing-only laser pin and expiry survives native restore", async () => {
+  const P = require("../play-state.js");
+  const { world: w } = await fixture({ world: true });
+  let restored;
+  try {
+    const ship = w.ships[0], sensor = ship.inventory.find(m => m.type === "sensor");
+    const track = { id: "ranged-cue", kind: "track", ownerId: ship.id, layer: ship.layer,
+      x: ship.x + 200, y: ship.y, vx: 0, vy: 0, positionSigma: .1, velocitySigma: .01,
+      epoch: -1, measurementEpoch: -1, deliveredAt: 0, observations: 4, origin: { observerId: ship.id },
+      channel: "targeter", sensorModuleIds: [sensor.id] };
+    const bearing = { id: "bearing-cue", kind: "bearing", ownerId: ship.id, layer: ship.layer, bearing: Math.PI / 2,
+      bearingSigma: .01, epoch: 0, measurementEpoch: 0, deliveredAt: 0, origin: { observerId: "a-spotter" } };
+    replaceDeliveredContacts(w, "a", [track, bearing]);
+    const pin = { mode: "track", targetId: bearing.id, pinExpiresAt: 1 };
+    S.applyCommands(w, "a", { groups: [{ shipIds: [ship.id],
+      systems: { sensor: { ...pin, width: .5 }, laser: { ...pin, width: .2, enabled: true } } }] }, { assess: false });
+    const before = S.systemPointing(ship, ship.systems.sensor, .99);
+    assert.equal(before.target.id, bearing.id);
+    assert.equal(before.width, .5);
+    const after = S.systemPointing(ship, ship.systems.sensor, 1);
+    assert.equal(after.target.id, track.id);
+    assert.equal(after.width, 2 * Math.PI, "The automatic cue must not inherit the expired sensor cone.");
+    assert.equal(S.systemPointing(ship, ship.systems.laser, 1).width, .2, "Laser fallback preserves its authored width.");
+    const cue = () => ({ kind: "ship", id: ship.id, facet: "cues" });
+    const card = current => P.inspect(P.commander(S.observe(current, "a")), cue()).data[0];
+    S.applySystemPatch(w, ship, { systems: { sensor: { targetId: track.id, pinExpiresAt: 1, active: true } } },
+      { missionOperation: { add: { ownerShipId: ship.id, ownerKind: "response", ownerId: "range",
+        expiry: { at: 30 }, owner: { kind: "reflex", id: "range", at: w.time } } } });
+    const [range] = card(w).sensor, [laser] = card(w).laser;
+    assert.equal(range.standing.targetId, bearing.id);
+    assert.deepEqual(range.effective, { mode: "track", targetId: track.id, width: .5, active: true, pinExpiresAt: 1 });
+    assert.equal(range.effectiveWriter, "reflex:range");
+    assert.equal(range.originObserverId, ship.id);
+    assert.equal(range.measurementAgeSeconds, 1);
+    assert.equal(range.lastOwnEchoAgeSeconds, 1);
+    assert.equal(range.rangeQualified, "ranged");
+    assert.equal(laser.effectiveWriter, "commander");
+    assert.equal(laser.rangeQualified, "bearing-only");
+    assert.equal(laser.measurementAgeSeconds, 0);
+    assert.equal(laser.mismatch, true);
+
+    await B.advance(w, S, .5);
+    assert.ok(!w.events.some(e => e.type === "combat-fire" && e.shipId === ship.id));
+    restored = await restoreBoundary(w);
+    assert.equal(restored.ships[0].systems.laser.pinExpiresAt, 1);
+    assert.equal(restored.ships[0].systems.sensor.pinExpiresAt, 1);
+    const flight = clone(restored.ships[0].flight);
+    await B.advance(restored, S, 2);
+    const expired = card(restored);
+    assert.equal(expired.laser[0].standing.targetId, bearing.id);
+    assert.equal(expired.laser[0].effective.mode, "auto");
+    assert.equal(expired.laser[0].effective.enabled, true);
+    assert.equal(expired.laser[0].autoFallbackActive, true);
+    assert.equal(expired.laser[0].mismatch, false);
+    assert.equal(expired.sensor[0].effective.mode, "auto");
+    assert.equal(expired.sensor[0].effective.active, true);
+    assert.equal(expired.sensor[0].autoFallbackActive, true);
+    assert.deepEqual(restored.ships[0].flight, flight);
+    assert.ok(restored.events.some(e => e.type === "combat-fire" && e.shipId === ship.id && e.at >= 1),
+      JSON.stringify(restored.events.filter(e => e.type.includes("fire") && e.shipId === ship.id)));
+  } finally {
+    B.discard(w);
+    if (restored) B.discard(restored);
+  }
+});
 test("planner distinguishes geometric windows, hypothetical cadence and shared conditional policy eligibility; no-found reports computed bounds", () => {
-  const w = S.create(1573, 12, { rulesVersion: 19 }); for (const side of ["a", "b"]) S.deploy(w, side, S.observe(w, side).plan);
+  const w = S.create(1573, 12, { rulesVersion: 21 }); for (const side of ["a", "b"]) S.deploy(w, side, S.observe(w, side).plan);
   const ship = w.ships.find(s => s.id === "a-6");
   Object.assign(ship, { x: 0, y: 0, vx: 240, vy: 0 });
   S.applyCommands(w, "a", { groups: [{ shipIds: [ship.id], systems: { shield: { enabled: false } } }] }, { assess: false });
   const target = { id: "estimate", kind: "track", ownerId: ship.id, layer: 2, x: 100000, y: 1000, vx: 10, vy: 0,
     epoch: 0, deliveredAt: 0, observations: 4, positionSigma: 100, velocitySigma: .1, sourceKey: "hidden-source" };
-  w.intel.a.contacts = [target];
+  replaceDeliveredContacts(w, "a", [target]);
   const flight = { mode: "intercept", contactId: target.id, profile: "least-time", range: 2000, horizon: 3600 };
   const standard = I.solve(ship, target, flight, 0, w.bodies, S);
   assert.equal(standard.status, "found"); assert.ok(standard.windowDuration > 0);
@@ -594,7 +669,7 @@ test("planner distinguishes geometric windows, hypothetical cadence and shared c
   const info = eliminate.engagement.atEntry.modules[0];
   assert.equal(info.firePolicy, "eliminate"); assert.ok(info.eligible, JSON.stringify(info.withheldReasons)); assert.ok(info.expectedDose > 0);
   assert.match(eliminate.engagement.opportunityMeaning, /not legal shots/);
-  assert.ok(eliminate.engagement.atEntry.unchecked.includes("friendly swept beam safety (navigation unavailable)"));
+  assert.ok(!eliminate.engagement.atEntry.unchecked.includes("friendly swept beam safety (navigation unavailable)"));
   assert.equal(info.visibility.status, "clear");
   const notFound = I.solve(ship, target, { ...flight, horizon: 1 }, 0, w.bodies, S);
   assert.equal(notFound.status, "not-found");
@@ -720,7 +795,7 @@ test("standard shots and trajectories reconstruct deterministically with destroy
       assert.equal(body.mass, body.hullMass + body.modules.reduce((n, m) => n + (m.hp > 0 ? m.mass : 0), 0));
     }
   }
-  const w = S.create(1573, 12, { rulesVersion: 19 });
+  const w = S.create(1573, 12, { rulesVersion: 21 });
   for (const side of ["a", "b"]) {
     const p = S.observe(w, side).plan; p.ships = [p.ships[0]]; p.speed = 0;
     p.ships[0].modules = side === "a" ? { drive: 1, sensor: 1, laser: 2 } : { drive: 1 }; S.deploy(w, side, p);
@@ -737,7 +812,7 @@ test("standard shots and trajectories reconstruct deterministically with destroy
   assert.ok(result.events.some(e => e.type === "module-destroyed"));
 });
 test("forecast reports a sub-cadence re-poll clock as readiness time, not a block; an abnormal clock still blocks", () => {
-  const w = S.create(1573, 12, { rulesVersion: 19 }); for (const side of ["a", "b"]) S.deploy(w, side, S.observe(w, side).plan);
+  const w = S.create(1573, 12, { rulesVersion: 21 }); for (const side of ["a", "b"]) S.deploy(w, side, S.observe(w, side).plan);
   const ship = w.ships.find(s => s.side === "a" && s.inventory.some(m => m.type === "laser"));
   const track = { id: "near", ownerId: ship.id, kind: "track", layer: ship.layer, x: ship.x + 50, y: ship.y,
     vx: ship.vx, vy: ship.vy, epoch: 10, deliveredAt: 10, positionSigma: .01, velocitySigma: .001, observations: 3 };

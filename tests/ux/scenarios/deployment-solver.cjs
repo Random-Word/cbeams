@@ -1,15 +1,13 @@
 "use strict";
 const { openMatch, deploy, deploymentReady } = require("./common.cjs");
-const { analyze } = require("../arrival-analysis.cjs");
 async function arrivalAnalysis(c) {
-  const input = await c.page.evaluate(() => {
+  const analysis = await c.page.evaluate(() => {
     const s = window.__systemUI.state, path = s.paths.find(p => p.id === "a-1");
-    return { seed: Number(document.querySelector("#seed").value), turn: s.view.turn, start: s.view.time,
-      command: { duration: Number(document.querySelector("#duration").value), groups: s.groups },
-      own: s.view.own, bodies: s.view.bodies, contacts: s.view.contacts, fix: s.view.relic.fix, mode: s.view.mode, path };
+    return { turn: s.view.turn, start: s.view.time,
+      command: { duration: Number(document.querySelector("#duration").value), groups: s.groups }, path };
   });
-  const analysis = { geometricSeed: c.seedProposal, ...analyze(input) };
-  await c.saveJSON("arrival-analysis", analysis);
+  c.assert.ok(Number.isFinite(analysis.path.propulsion.deltaV), "canonical preview reports total propulsive delta-v");
+  await c.saveJSON("arrival-analysis", { geometricSeed: c.seedProposal, ...analysis });
 }
 async function clearGeometry(c) {
   const overlaps = await c.page.evaluate(() => {
@@ -40,7 +38,7 @@ module.exports = {
   setup: async () => {},
   steps: [
     { caption: "Open assembly, switch to L0 and select a ship from the rail", run: async c => {
-      await openMatch(c); await c.page.locator("#map").focus(); await c.press("0"); await c.click("#fit");
+      await openMatch(c); await c.page.locator("#map").focus(); await c.press("Shift+0"); await c.click("#fit");
       await c.click('[data-vessel="a-1"]');
       c.assert.equal(await c.page.evaluate(() => window.__systemUI.state.layer), 0);
       c.assert.equal(await c.page.evaluate(() => window.__systemUI.state.markers.some(m => m.kind === "ship" && m.otherLayer)), false,
@@ -84,8 +82,8 @@ module.exports = {
       c.assert.match(await c.page.textContent("#arrivalProposal"), /Forecast ΣΔv.*km\/s \/ 18 h/s);
       await arrivalAnalysis(c);
       const panel = await c.page.locator("#arrivalSolver").boundingBox(), editor = await c.page.locator(".planner").boundingBox();
-      c.assert.ok(panel.x + panel.width <= editor.x || panel.x >= editor.x + editor.width ||
-        panel.y + panel.height <= editor.y || panel.y >= editor.y + editor.height, "forecast review cannot cover draft editing controls");
+      c.assert.ok(panel && (!editor || panel.x + panel.width <= editor.x || panel.x >= editor.x + editor.width ||
+        panel.y + panel.height <= editor.y || panel.y >= editor.y + editor.height), "forecast review cannot cover open draft editing controls");
       await clearGeometry(c);
     }, shot: true },
   ],

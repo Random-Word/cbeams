@@ -88,21 +88,50 @@ function recordSnapshot(last, w, revision) {
   }
   last.length = k;
 }
-function createSampler({ seconds = 5 } = {}) {
+function createSampler({ seconds = 5, contactsOf } = {}) {
   let lastTime = -Infinity, initialized = false;
   const last = [];
+  let fixes = [], nextFixes = [];
+  const pictures = new Set();
+  function collectFixes(contacts, owner, time) {
+    for (const id in contacts) {
+      const c = contacts[id];
+      if (c.kind !== "track" || !Number.isFinite(c.x) || c.mergedInto || c.supersededBy ||
+          (c.deliveredAt ?? c.receivedAt ?? time) > time) continue;
+      nextFixes.push(owner ?? c.ownerId, c.id, c.layer, c.crossFix?.status === "localized");
+    }
+  }
   return {
     consider(w, forced = false, revision = 0) {
-      const changed = initialized && !snapshotEquals(last, w, revision);
+      // Borrow admitted receiver pictures, not projected observations. Only the
+      // set of ranged contacts (not their changing positions) breaks cadence.
+      nextFixes.length = 0;
+      if (contactsOf) for (const ship of w.ships) {
+        const contacts = contactsOf(ship);
+        if (!contacts || pictures.has(contacts)) continue;
+        pictures.add(contacts);
+        collectFixes(contacts, ship.id, w.time);
+      }
+      pictures.clear();
+      if (!w.contactBubbles) {
+        collectFixes(w.intel?.a?.contacts, undefined, w.time);
+        collectFixes(w.intel?.b?.contacts, undefined, w.time);
+      }
+      const changed = initialized && (!snapshotEquals(last, w, revision) ||
+        fixes.length !== nextFixes.length || fixes.some((value, i) => value !== nextFixes[i]));
       if (!forced && !changed && w.time - lastTime < seconds - 1e-8) return null;
       lastTime = w.time;
       initialized = true;
       recordSnapshot(last, w, revision);
+      const previous = fixes; fixes = nextFixes; nextFixes = previous;
       return { boundary: forced || changed };
     },
   };
 }
+const privateReplayEvent = ({ type }) =>
+  type === "captain-doctrine-log" || type === "squadron-block-log" || type === "squadron-block-error";
 function visibleEvent(event, side) {
+  if (privateReplayEvent(event)) return null;
   if (["tactical-interrupt", "strategic-resumed"].includes(event.type)) return null;
   if (event.type === "relic-extracted" && event.side && event.side !== side)
     return { time: event.time, type: event.type, side: event.side };
@@ -111,6 +140,7 @@ function visibleEvent(event, side) {
 function recentEvents(events, time, side = "truth", limit = 16) {
   const result = [];
   for (let i = events.length - 1; i >= 0 && result.length < limit; i--) {
+    if (privateReplayEvent(events[i])) continue;
     if ((events[i].time ?? 0) > time || (events[i].at ?? events[i].time ?? 0) > time) continue;
     const event = side === "truth" ? copy(events[i]) : visibleEvent(events[i], side);
     if (event) result.push(event);
@@ -132,11 +162,12 @@ function combatEffect(event, origin, frame, ships) {
   if (event.type === "fire" && [event.originX, event.originY, event.predictedX, event.predictedY].every(Number.isFinite)) {
     return { kind: "shot", time, side: actor.side, layer, x: event.originX, y: event.originY,
       targetX: event.predictedX, targetY: event.predictedY, duration: 0.5,
-      basis: "emitted-aim-ray", id: event.pulseId };
+      basis: "emitted-aim-ray", id: event.pulseId, shipId: actor.id };
   }
-  if (["shield", "damage"].includes(event.type) && body) {
+  if (["shield", "damage"].includes(event.type) && body && event.energy > 0) {
     return { kind: event.type, time, visibleAt: Math.max(time, origin + frame.time),
-      side: actor.side, layer, x: body.x, y: body.y, duration: 1 };
+      side: actor.side, layer, x: body.x, y: body.y, duration: 1, shipId: actor.id, pulseId: event.pulseId,
+      ...(event.type === "shield" ? { heading: event.heading, width: event.width } : { hp: event.energy }) };
   }
   if (event.type === "blast" && [event.x, event.y, event.radius].every(Number.isFinite)) {
     return { kind: "blast", time, side: actor.side, layer, x: event.x, y: event.y,
@@ -167,4 +198,5 @@ function createEffectsCollector() {
     clear() { pending = null; },
   };
 }
-module.exports = { signature, createSampler, discontinuityEvent, visibleEvent, recentEvents, combatEffect, perspectiveEffects, createEffectsCollector };
+module.exports = { signature, createSampler, discontinuityEvent, visibleEvent, recentEvents, privateReplayEvent,
+  combatEffect, perspectiveEffects, createEffectsCollector };

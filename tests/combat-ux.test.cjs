@@ -111,7 +111,7 @@ test("payload timelines interleave retained SYSTEM sources with native spans and
     events: [] });
   audit.observeWorld(world(0));
   const body = payloadBody("a-1", 100, inventory); body.controlForce.fx = 1;
-  audit.observeWorld(world(20), null, [{ origin: 5, config: {}, events: [],
+  audit.observeWorld(world(21), null, [{ origin: 5, config: {}, events: [],
     frames: [{ time: 0, bodies: [body], contacts: [] }, { time: 5, bodies: [body], contacts: [] }] }]);
   const result = audit.snapshot();
   assert.deepEqual(result.payloads.hulls[0].timeline.rows.map(r => [r.from, r.thrustOn]),

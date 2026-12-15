@@ -347,7 +347,7 @@ const unitMass = modules => Object.values(modules).reduce((n, count) => n + coun
 const ratedAcceleration = modules => modules.drive * Plans.driveRatedForce() / unitMass(modules);
 
 test("version-17 doctrines double the ordinary acceleration band without changing drive purchase share", () => {
-  assert.equal(S.RULES.version, 20);
+  assert.equal(S.RULES.version, 21);
   assert.equal(Catalogue.defaults[125], "armed-pathfinders");
   let drivePoints = 0, points = 0;
   for (const example of Catalogue.examples) {

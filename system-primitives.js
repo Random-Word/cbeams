@@ -16,9 +16,8 @@ const Space = (() => {
   const SCALES = Object.freeze([1, 0.25, 0.0625]), APERTURE = 2000;
   const layer = object => object.layer ?? 0, sameLayer = (a, b) => layer(a) === layer(b), scale = n => SCALES[n];
   const GATEWAYS = Object.freeze(Array.from({ length: 8 }, (_, sector) =>
-    [450000, 1500000, 3250000].flatMap((radius, ring) => [0, 1].map(lower => {
-      const angle = sector * Math.PI / 4 + lower * Math.PI / 8;
-      radius += lower * (ring === 2 ? -20000 : 20000);
+    [[450000, 1000000], [1500000, 2400000], [3250000, 3450000]].flatMap((radii, ring) => radii.map((radius, lower) => {
+      const angle = sector * Math.PI / 4;
       return Object.freeze({
         id: `gate-${lower}-${lower + 1}-${ring}-${sector}`, lower, upper: lower + 1,
         anchor: Object.freeze({ x: radius * Math.cos(angle), y: radius * Math.sin(angle) }),
@@ -38,10 +37,10 @@ const Space = (() => {
 
 const RULES = Object.freeze({
   version: OrdinaryRules.DEFAULT_VERSION, relicCount: 3, victoryTarget: 2,
-  units: { distance: "km", time: "s", velocity: "km/s", mass: "module mass units" },
+  units: Object.freeze({ distance: "km", time: "s", velocity: "km/s", mass: "module mass units" }),
   timeLimits: Object.freeze([21600, 43200, 86400, 172800]),
   layerScales: Space.SCALES, gatewayAperture: Space.APERTURE,
-  budget: 125, gatewayLayout: "intercalated-v2", outerRadius: 4000000, arrivalRadius: 3600000, arrivalLayer: 2,
+  budget: 125, gatewayLayout: "radial-interleaved-v1", outerRadius: 4000000, arrivalRadius: 3600000, arrivalLayer: 2,
   arrivalSpeed: 240, maxSpeed: Parameters.maxSpeed, maxArrivalSpeed: Parameters.maxSpeed,
   bodyOrbitPolicy: "hierarchical-kepler-v1", gravityPolicy: "hierarchical-kepler-v1",
   arrivalHalfWidth: Math.PI / 4,
@@ -53,7 +52,7 @@ const RULES = Object.freeze({
   beaconInterval: 15, triangulationBaseline: 20000, assemblyDefaultGroups: 8,
   dockRange: 1, dockSpeed: .1, dockDwell: 10,
   maxFlightLegs: 16, maxFlightHorizon: 86400,
-  fixedPlanningWindow: 600, flybyLookahead: 600,
+  fixedPlanningWindow: 600, flybyLookahead: 600, maxMidWindowWakes: 3,
   emergencyPower: Object.freeze({
     multiplier: Physical.DRIVE.emergencyMultiplier, heatRate: Physical.DRIVE.heatRate,
     coolingTime: Physical.DRIVE.coolingTime, hazardCoefficient: Physical.DRIVE.hazardCoefficient,
@@ -64,21 +63,26 @@ const RULES = Object.freeze({
 
 const COSTS = Object.freeze(Object.fromEntries(Object.entries(Plans.MODULE_COSTS).filter(([key]) => key !== "quantum-endpoint")));
 const SENSOR = Parameters;
-const SPECTRAL_RULES_VERSION = 18;
-const FUSE_POLICY = "strike-armed-v1";
+const { law } = OrdinaryRules;
+const FUSE_POLICY = law.defaultFusePolicy;
 const DECEPTION_OCCLUSION_POLICY = "public-surface-deception-occlusion-v1";
+const matchLaw = () => law;
+const isSyncMark = (time, width) => Math.abs(time - Math.round(time / width) * width) < 1e-6;
 
-function storedRulesVersion(w) { return w?.rules?.version ?? w?.rulesVersion ?? 0; }
-function matchLaw(w) { return OrdinaryRules.forVersion(storedRulesVersion(w)) ?? OrdinaryRules.legacy; }
-function spectral(w) { return storedRulesVersion(w) >= SPECTRAL_RULES_VERSION; }
-function fusePolicy(w) { return spectral(w) ? w.rules?.fusePolicy ?? "closest-approach-v1" : null; }
-function deceptionOcclusion(w) { return spectral(w) ? w.rules?.deceptionOcclusionPolicy ?? null : null; }
-
+const flightCatalogues = new WeakMap();
 function bodyById(bodies, id) {
+  const catalogue = flightCatalogues.get(bodies);
+  if (catalogue) return bodies[catalogue.index.get(id)];
   for (const body of bodies) if (body.id === id) return body;
 }
 
 function bodyPose(bodies, id, time, out = {}) {
+  const catalogue = flightCatalogues.get(bodies), i = catalogue?.index.get(id);
+  if (i !== undefined) {
+    const p = catalogue.posesAt(time)[i];
+    out.x = p.x; out.y = p.y; out.vx = p.vx; out.vy = p.vy;
+    return out;
+  }
   const body = bodyById(bodies, id);
   if (!body) throw new Error("Unknown celestial body.");
   if (!body.parentId) out.x = out.y = out.vx = out.vy = 0;
@@ -89,6 +93,58 @@ function bodyPose(bodies, id, time, out = {}) {
     out.vx -= body.orbitRadius * n * Math.sin(a); out.vy += body.orbitRadius * n * Math.cos(a);
   }
   return out;
+}
+
+function flightEphemeris(bodies) {
+  const index = new Map();
+  for (let i = 0; i < bodies.length; i++) if (!index.has(bodies[i].id)) index.set(bodies[i].id, i);
+  const parents = bodies.map(body => body.parentId ? index.get(body.parentId) : -1);
+  if (parents.includes(undefined)) return bodyPose;
+  const rates = bodies.map(body => TAU / body.period * body.direction);
+  const order = [], ordered = new Set();
+  function visit(i) {
+    if (ordered.has(i)) return;
+    if (parents[i] !== -1) visit(parents[i]);
+    ordered.add(i); order.push(i);
+  }
+  for (let i = 0; i < bodies.length; i++) visit(i);
+  // Private, borrowed poses for the start, midpoint and end of an RK4
+  // step, its swept checks and nearby guidance probes. None are published.
+  const epochs = Array.from({ length: 8 }, () => ({
+    time: NaN, rows: bodies.map(() => ({ x: 0, y: 0, vx: 0, vy: 0 })),
+  }));
+  let next = 0, latest = epochs[0];
+  const posesAt = time => {
+    if (latest.time === time) return latest.rows;
+    for (const epoch of epochs) if (epoch.time === time) {
+      latest = epoch;
+      return epoch.rows;
+    }
+    let slot = epochs[next++ % epochs.length];
+    // A swept check borrows two consecutive rows, even on a cache miss.
+    if (slot === latest) slot = epochs[next++ % epochs.length];
+    latest = slot;
+    latest.time = time;
+    const rows = latest.rows;
+    for (const i of order) {
+      if (parents[i] === -1) continue;
+      const { phase, orbitRadius } = bodies[i], parent = rows[parents[i]], rate = rates[i];
+      const angle = phase + rate * time, c = Math.cos(angle), s = Math.sin(angle), pose = rows[i];
+      pose.x = parent.x + orbitRadius * c; pose.y = parent.y + orbitRadius * s;
+      pose.vx = parent.vx - orbitRadius * rate * s; pose.vy = parent.vy + orbitRadius * rate * c;
+    }
+    return rows;
+  };
+  const poseAt = (source, id, time) => {
+    const i = index.get(id);
+    if (i === undefined || source !== bodies) return bodyPose(source, id, time);
+    return posesAt(time)[i];
+  };
+  poseAt.posesAt = posesAt;
+  // Only the detached forecast owns an invariant body catalogue. Public
+  // caller arrays may be reordered, replaced or extended in place.
+  flightCatalogues.set(bodies, { index, posesAt });
+  return poseAt;
 }
 
 function publicEphemeris(bodies) {
@@ -130,7 +186,7 @@ function attachSensingSources(w, histories, origin = 0) {
   else sensingSources.delete(w);
 }
 
-function authoredFlight({ startedAt, fromLayer, _formation, _group, ...flight }) {
+function authoredFlight({ startedAt, fromLayer, _formation, _formationMembers, _group, ...flight }) {
   if (flight.mode === "sequence") flight.legs = flight.legs.map(authoredFlight);
   return flight;
 }
@@ -148,8 +204,8 @@ function continuingGuidance(ship, { includeWork = true } = {}) {
 
 module.exports = {
   TAU, SIDES, ownTrailSeconds, INTERRUPTS, Space, RULES, COSTS, SENSOR,
-  SPECTRAL_RULES_VERSION, FUSE_POLICY, DECEPTION_OCCLUSION_POLICY,
-  storedRulesVersion, matchLaw, spectral, fusePolicy, deceptionOcclusion,
-  bodyById, bodyPose, publicEphemeris, sensingEphemerides, sensingSources,
+  FUSE_POLICY, DECEPTION_OCCLUSION_POLICY,
+  matchLaw, isSyncMark,
+  bodyById, bodyPose, flightEphemeris, publicEphemeris, sensingEphemerides, sensingSources,
   sensingBodyPose, attachSensingSources, authoredFlight, continuingGuidance,
 };

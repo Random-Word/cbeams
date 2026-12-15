@@ -94,8 +94,7 @@ test("actual near-neighborhood survey qualifies only after sustained delivered e
 });
 
 test("stacking needs purchased sensor modules; splitting identical tasks cannot multiply gain", () => {
-  // Exact σ equality across aperture splits: pin v19 (v20 adds a per-aperture 1 dB flux readout error).
-  const w = fixture(180000, 4, .7, 1, 19), ship = w.ships[0];
+  const w = fixture(180000, 4), ship = w.ships[0];
   const ids = ship.inventory.filter(m => m.type === "sensor").map(m => m.id);
   assert.equal(ids.length, 4);
   assert.equal(S.validateDeployment(S.create(1573, 12, { relicCount: 1, victoryTarget: 1 }), "a", w.plans.a).spent,
@@ -106,9 +105,18 @@ test("stacking needs purchased sensor modules; splitting identical tasks cannot 
     policy: "coverage", focusWidth: .7,
   }));
   S.applyCommands(split, "a", { groups: [{ shipIds: [ship.id], systems: { sensor: { groups: taskGroups } } }] });
-  const together = rays(w), apart = rays(split);
-  assert.equal(together.length, 1); assert.equal(apart.length, 1);
-  assert.equal(together[0].data.sigma, apart[0].data.sigma);
+  const sigmas = world => {
+    let sum = 0;
+    for (let at = 5; at <= 500; at += 5) {
+      world.pendingReports = [];
+      const reports = rays(world, at);
+      assert.equal(reports.length, 1, "one pooled return regardless of task layout");
+      sum += Math.log(reports[0].data.sigma);
+    }
+    return sum / 100;
+  };
+  assert.ok(Math.abs(sigmas(w) - sigmas(split)) < .07,
+    "split and joint apertures have the same geometric-average uncertainty despite per-return flux noise");
   assert.equal(rays(fixture(180000, 1)).length, 0);
   const duplicate = { groups: [{ shipIds: [ship.id], systems: { sensor: {
     groups: [0, 1].map(i => ({ ...taskGroups[i], id: `duplicate-${i}`, moduleIds: [ids[0]] })),

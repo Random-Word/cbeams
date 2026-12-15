@@ -263,7 +263,9 @@ test("G29 captain tool budgets state elapsed/remaining wall time and never submi
       assert.equal(body.result.isError, undefined);
       return JSON.parse(body.result.content[1].text);
     };
-    assert.doesNotMatch(bridge.budgetText("ship-"), /Wall-clock/, "commanders without a deadline are unchanged");
+    const untimed = bridge.budgetText("ship-");
+    assert.doesNotMatch(untimed, /Wall-clock/);
+    assert.match(untimed, /Batch independent reads in parallel to save rounds and wall time/);
     bridge.setDeadline(start + 45000);
     let budget = await readBudget();
     assert.equal(budget.wallSecondsElapsed, 0);
@@ -277,7 +279,9 @@ test("G29 captain tool budgets state elapsed/remaining wall time and never submi
     assert.equal(budget.remainingNonCompletionCalls, budget.remainingToolCalls - 1);
     const text = bridge.budgetText("ship-");
     assert.match(text, /\b7s\b/); assert.match(text, /\b38s\b/);
-    assert.match(text, /Nothing applies unless ship-submit_decision completes/);
+    assert.match(text, /Nothing applies until ship-submit_decision completes/);
+    assert.match(text, /batch independent reads in parallel/);
+    assert.doesNotMatch(text, /submit early/);
     now += 29000;
     budget = await readBudget();
     assert.equal(budget.wallSecondsRemaining, 9);

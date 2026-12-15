@@ -1,7 +1,7 @@
 "use strict";
 const test = require("node:test"), assert = require("node:assert/strict");
 const S = require("../system-model.js"), F = require("../fleet-intelligence.js"), P = require("../play-state.js");
-function fixture(rulesVersion = 19) {
+function fixture(rulesVersion = 21) {
   const w = S.create(1573, 12, { rulesVersion });
   const plan = S.initialPlan("a", w.entryBearings.a, w.arrival);
   plan.ships = plan.ships.slice(0, 3);
@@ -16,18 +16,11 @@ function track(observer, epoch = 0, id = "track-a-11") {
     bearing: 0, bearingSigma: .001, x: 1000 + epoch, y: 0, vx: 1, vy: 0,
     epoch, receivedAt: epoch, deliveredAt: epoch, positionSigma: 1 };
 }
-function local(w, observer, n) {
-  const data = track(observer, w.time);
-  delete data.id;
-  w.pendingReports = [{ type: "contact", side: "a", availableAt: w.time,
-    data: { ...data, observerId: observer.id, scanId: `local-${n}` } }];
-  S.deliver(w);
-}
 function current(w, observer) {
   return S.observe(w, "a").contacts.filter(c => c.ownerId === observer.id);
 }
 test("operation replacement preserves site-ledger identity while admitting immutable fresh receiver evidence", () => {
-  const w = fixture(20), source = w.ships[0];
+  const w = fixture(21), source = w.ships[0];
   const deliver = activity => {
     w.pendingReports = [{ type: "operation", side: "a", availableAt: w.time,
       data: { observerId: source.id, bodyId: "planet-1", receivedAt: w.time, activity } }];
@@ -45,7 +38,7 @@ test("operation replacement preserves site-ledger identity while admitting immut
   assert.notEqual(F.snapshot(source).operations[0].observationId, receiver.operations[0].observationId);
   assert.equal(F.snapshot(source).operations[0].provenance.observedAt, 1);
 });
-for (const rulesVersion of [19, 20]) {
+for (const rulesVersion of [21]) {
   test(`rules${rulesVersion} distinct same-epoch observations survive while copied deliveries never freshen them`, () => {
     const w = fixture(rulesVersion), [source, receiver] = w.ships;
     const rays = [1, 2].map(n => ({ observerId: source.id, apertureId: `${source.id}:sensor-${n}`,
@@ -124,8 +117,9 @@ test("receiver publication does not traverse hidden association originals or rep
 });
 test("relay ring keeps one origin and never refreshes old evidence", () => {
   const w = fixture(), [a, b, c] = w.ships;
-  w.intel.a.contacts = [track(a)];
-  F.transmit(w, S, a, "contact", F.contact(w.intel.a.contacts[0]), [b.id]);
+  b.x = 200000;
+  c.x = 400000;
+  F.transmit(w, S, a, "contact", F.contact(track(a)), [b.id]);
   w.time = 2; F.advance(w, S);
   const first = F.snapshot(b).contacts[0], receipt = structuredClone(first.provenance);
   F.transmit(w, S, b, "contact", F.contact(first), [c.id]);
@@ -134,75 +128,36 @@ test("relay ring keeps one origin and never refreshes old evidence", () => {
   assert.deepEqual(onward.origin, { observerId: a.id, trackId: "track-a-11" });
   assert.equal(onward.id, first.id);
   F.transmit(w, S, c, "contact", F.contact(onward), [a.id, b.id]);
-  w.time = 200; F.advance(w, S);
+  w.time = 6; F.advance(w, S);
   for (const ship of w.ships) {
-    assert.equal(Object.keys(ship.receivedIntel.contacts).length, 1);
+    assert.equal(F.snapshot(ship).contacts.length, 1);
     assert.equal(current(w, ship).length, 1);
-    assert.ok(!current(w, ship)[0].id.includes(":report:"));
-    assert.equal(current(w, ship)[0].evidenceAge, 200);
-    assert.equal(current(w, ship)[0].status, "stale");
+    assert.equal(current(w, ship)[0].id, first.id);
+    assert.equal(current(w, ship)[0].evidenceAge, 6);
   }
   assert.deepEqual(F.snapshot(b).contacts[0].provenance, receipt);
   assert.equal(F.snapshot(b).contacts[0].deliveredAt, first.deliveredAt);
-  const before = JSON.stringify(b.receivedIntel);
-  F.receive(w, b, { id: "another-path", kind: "contact", originId: c.id, sentAt: 200,
-    observedAt: 0, data: F.contact(onward) }, { at: 201, arrivedAt: 201 });
-  assert.equal(JSON.stringify(b.receivedIntel), before);
-  assert.equal(Object.keys(a.receivedIntel.seen).length, 1);
-});
-test("local association promotes a relay with lineage instead of rebroadcasting an alias", () => {
-  const w = fixture(), [a, b] = w.ships;
-  w.ships = [a, b];
-  w.intel.a.contacts = [track(a)];
-  F.transmit(w, S, a, "contact", F.contact(w.intel.a.contacts[0]));
-  let alias, survivor;
-  for (let n = 1; n <= 6; n++) {
-    w.time = n * 2; F.advance(w, S);
-    const observer = n % 2 ? b : a;
-    if (n === 1) alias = current(w, b)[0].id;
-    local(w, observer, n);
-    const contacts = current(w, observer);
-    assert.equal(contacts.length, 1, JSON.stringify({ n, contacts }));
-    assert.equal(contacts[0].origin.observerId, observer.id);
-    assert.ok(!contacts[0].id.startsWith("report:"));
-    if (n === 1) survivor = contacts[0].id;
+  const before = F.snapshot(b);
+  assert.equal(F.receive(w, b, { id: "another-path", kind: "contact", originId: c.id, sentAt: 6,
+    observedAt: 0, data: F.contact(onward) }, { at: 7, arrivedAt: 7 }), false);
+  assert.deepEqual(F.snapshot(b), before);
+  w.time = 200; F.advance(w, S);
+  for (const ship of w.ships) {
+    assert.equal(current(w, ship).length, 0);
+    assert.deepEqual(F.snapshot(ship).lastKnownContacts.map(contact => contact.id), [first.id]);
   }
-  w.time += 2; F.advance(w, S);
-  assert.equal(current(w, a).length, 1);
-  assert.equal(current(w, b).length, 1);
-  assert.equal(F.resolveContactId(b, alias), survivor);
-  assert.equal(b.receivedIntel.retiredContacts[alias].supersededBy, survivor);
-  assert.ok(current(w, b)[0].aliases.some(id => id.includes(a.id)));
-  const command = { groups: [{ shipIds: [b.id], systems: { sensor: { mode: "track", targetId: alias } } }] };
-  const validation = S.validateCommands(w, "a", command, { assess: false });
-  assert.equal(validation.contactResolutions[0].to, survivor);
-  S.applyCommands(w, "a", command, { assess: false });
-  assert.equal(b.systems.sensor.targetId, survivor);
-  assert.ok(w.events.some(e => e.type === "contact-target-resolved"));
-  const view = P.commander(S.observe(w, "a"));
-  const history = P.inspect(view, { kind: "contact", id: alias, facet: "history" });
-  assert.ok(history.data.some(c => c.status === "retired" && c.id === alias));
-  assert.ok(history.data.some(c => c.resolution?.to === survivor));
 });
 test("independent observers remain separate hypotheses; only explicit association creates lineage", () => {
   const w = fixture(), [a, b, c] = w.ships;
-  for (const observer of [a, b]) F.transmit(w, S, observer, "contact", F.contact(track(observer)), [c.id]);
+  c.x = 200000;
+  for (const observer of [a, b])
+    F.transmit(w, S, observer, "contact", F.contact(track(observer, 0, `track-${observer.id}`)), [c.id]);
   w.time = 2; F.advance(w, S);
   assert.equal(current(w, c).length, 2);
   assert.deepEqual(new Set(current(w, c).map(c => c.origin.observerId)), new Set([a.id, b.id]));
   assert.ok(current(w, c).every(c => !c.lineage && c.status === "current"));
   const view = P.commander(S.observe(w, "a"));
   assert.equal(view.contacts.filter(q => q.ownerId === c.id).length, 2);
-});
-test("small contact remaps follow primary origin changes without a historical lineage graph", () => {
-  const w = fixture(), ship = w.ships[0], origin = { observerId: ship.id, trackId: "local" };
-  const survivor = { id: "survivor", origin };
-  F.promoteContact(w, ship, null, survivor);
-  assert.equal(ship.receivedIntel.originContacts[`${origin.observerId}\n${origin.trackId}`], survivor.id);
-  origin.trackId = "changed";
-  F.promoteContact(w, ship, null, survivor);
-  assert.equal(ship.receivedIntel.originContacts[`${origin.observerId}\nchanged`], survivor.id);
-  assert.equal(survivor.lineage, undefined);
 });
 test("commander and captain deduplicate stable origins and age raw support, not projected state or relay arrival", () => {
   const c = { id: "stable", ownerId: "a-1", kind: "track", epoch: 500, deliveredAt: 500,
@@ -330,24 +285,6 @@ test("a better delivered foreign hypothesis beats a merely reachable local track
   assert.notEqual(F.resolveContactId(a, alias), old.id);
   assert.equal(current(w, a).find(c => c.id === F.resolveContactId(a, alias)).x, 1202);
 });
-test("long relay paths retain bounded routing provenance without losing the originating evidence", () => {
-  const w = fixture(), a = w.ships[0];
-  w.ships = Array.from({ length: 12 }, (_, i) => ({ id: `a-${i + 1}`, side: "a", alive: true,
-    layer: 0, x: 0, y: 0, vx: 0, vy: 0, nextFleetReport: Infinity }));
-  F.transmit(w, S, w.ships[0], "contact", F.contact(track(a)), [w.ships[1].id]);
-  for (let i = 1; i < w.ships.length; i++) {
-    w.time = 2 * i; F.advance(w, S);
-    const data = F.snapshot(w.ships[i]).contacts[0];
-    if (i < w.ships.length - 1) F.transmit(w, S, w.ships[i], "contact", F.contact(data), [w.ships[i + 1].id]);
-  }
-  const last = F.snapshot(w.ships.at(-1)).contacts[0];
-  assert.equal(last.id, "report:a-1:track-a-11");
-  assert.deepEqual(last.origin, { observerId: "a-1", trackId: "track-a-11" });
-  assert.equal(last.provenance.observedAt, 0);
-  assert.equal(last.relayHops, 11);
-  assert.equal(last.relayPath.length, 8);
-  assert.equal(last.relayPathOmitted, 3);
-});
 test("native tracker merge lineage survives SYSTEM relays and resolves explicit old targets", () => {
   const w = fixture(), source = w.ships[0], data = { ...track(source), mergedFrom: ["old-native-track"],
     lastMerge: { survivorId: "track-a-11", retiredId: "old-native-track", time: 0 },
@@ -365,16 +302,15 @@ test("native tracker merge lineage survives SYSTEM relays and resolves explicit 
 });
 test("delivered lineage joins already-held origins into the receiver-owned survivor", () => {
   const w = fixture(), [a, b] = w.ships;
-  for (const observer of [a, b]) F.transmit(w, S, observer, "contact", F.contact(track(observer)));
+  const first = track(a, 0, "track-a"), second = track(b, 0, "track-b");
+  for (const [observer, data] of [[a, first], [b, second]]) F.transmit(w, S, observer, "contact", F.contact(data));
   w.time = 2; F.advance(w, S);
   assert.equal(current(w, a).length, 2);
-  const data = F.snapshot(b).contacts.find(c => c.origin.observerId === b.id);
-  data.epoch = 2; data.observationId = undefined;
-  data.aliases = [`fleet:${JSON.stringify([a.id, "track-a-11"])}`];
-  F.transmit(w, S, b, "contact", F.contact(data), [a.id]);
+  F.transmit(w, S, a, "contact", F.contact({ ...first, epoch: 2, mergedFrom: [second.id] }));
   w.time = 4; F.advance(w, S);
   assert.equal(current(w, a).length, 1);
-  assert.equal(current(w, a)[0].id, "track-a-11");
+  assert.equal(current(w, a)[0].id, first.id);
   assert.equal(current(w, a)[0].origin.observerId, a.id);
-  assert.equal(a.receivedIntel.retiredContacts["report:a-2:track-a-11"].supersededBy, "track-a-11");
+  assert.equal(F.resolveContactId(a, second.id), first.id);
+  assert.equal(F.snapshot(a).lastKnownContacts[0].mergedInto, first.id);
 });

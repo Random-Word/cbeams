@@ -1,5 +1,21 @@
 # Relic Run UX recordings
 
+The Council Round 5 check uses a single headless browser at 1920×1080.
+It writes twelve uncropped screenshots and `metrics.json` to
+`.test-work/council-r5/`, without an HTML report:
+
+```sh
+PLAYWRIGHT=/path/to/playwright node --test --test-concurrency=1 tests/ux-council-scenarios-ui.test.cjs
+```
+
+The direct-strike view is part of that pack. The coordinated-strike browser
+test separately checks preview, staging and sealing:
+
+```sh
+PLAYWRIGHT=/path/to/playwright STRIKE_WORKFLOW_SHOTS=.test-work/council-r2/companion \
+  node --test --test-concurrency=1 --test-name-pattern='desktop whole strike' tests/missile-strike-workflow.test.cjs
+```
+
 Run from the repository root (no new dependencies):
 
 ```sh
@@ -230,12 +246,9 @@ No simulation/guidance behavior was changed.
 
 ### Arrival forecast impulse audit (seed 1573)
 
-Both `deployment-solver` and `time-scrubber` save `*-arrival-analysis.json`.
-Read-only in-memory counters change neither physical integration nor engine files.
-They replay public geometry and own initial poses and must reproduce the
-canonical browser preview **exactly**, including every path point and total Δv.
-Splitting independent prefix previews is not valid here: changing the horizon
-can change timestep scheduling and hence the trajectory.
+Both `deployment-solver` and `time-scrubber` save `*-arrival-analysis.json`
+with the geometric seed and the canonical preview path, transitions, and
+total Δv. The interval breakdown below is from the earlier seed-1573 audit.
 
 The Quiet geometric seed is **≈241 km/s, ≈6.4 h**, not a guidance result.
 The selected engine forecast reaches Ember at **18,514.866 s (5.143 h)** but its

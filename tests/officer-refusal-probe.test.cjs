@@ -82,7 +82,8 @@ test("dry-run production wire and SDK bundles are deterministic, scoped and comp
     assert.ok(sdk.tools.every(t => t.name.startsWith("ship-")));
     assert.ok(!sdk.tools.some(t => /bash|seal_draft|draft_edit/.test(t.name)));
     assert.ok(sdk.persona.includes("Ship Captain"));
-    assert.match(sdk.messages[0].content, /Tool-call budget:/);
+    assert.match(sdk.messages[0].content, /Tool-call budget:.*batch independent reads in parallel/i);
+    assert.doesNotMatch(sdk.messages[0].content, /submit early/);
     assert.match(sdk.messages[0].content, new RegExp(`${row.kind === "compile" ? 150 : 120}s remaining`));
     if (row.decision1) {
       const requests = JSON.parse(await fs.readFile(path.join(dir, "first", row.decision1.file), "utf8"));

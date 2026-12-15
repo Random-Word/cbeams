@@ -1,15 +1,21 @@
 "use strict";
+const WakeRules = require("./wake-rules.js");
 // Flight/command validation, contact resolution, planning projection, and command application. Extracted from system-core.js.
-function create(ctx, shared) {
+function create(ctx, shared, Squadrons) {
   const {
     Bubbles, Combat, Commands, ContactTargeting, FUSE_POLICY, Fleet, Formation, Game, INTERRUPTS,
     Intercept, LocalFleet, MissionLedger, PatternInstances, PatternLinks, Physical, RULES, SENSOR,
     Space, SurfaceAvoidance, WatchBudget, acceleration, authoredFlight, bodyPose, clone,
-    cloneJSONWork, continuingGuidance, devFlags, formatScalar, fusePolicy, legacyPlanningSides,
-    mass, matchLaw, modelBody, moduleCount, quoteText, sameStringList, storedRulesVersion,
+    continuingGuidance, devFlags, formatScalar, planningSideByWorld,
+    mass, modelBody, moduleCount, quoteText, sameStringList,
   } = shared;
-function validateFlight(w, side, ship, flight, path = "flight", legIndex = null, continuation) {
+function validateFlight(w, side, ship, flight, path = "flight", legIndex = null, continuation, squadronCue) {
   const RULES = ctx.rulesFor(w);
+  let contactView;
+  const localTarget = (id, options) => {
+    contactView ??= contactDecisionView(w, side);
+    return ctx.PlayState.resolveReceiverContact(contactView, id, ship.id, options).contact;
+  };
   function reject(code, field, message, recovery, details = {}) {
     throw ctx.commandError([{ code, shipId: ship.id, legIndex, path: `${path}${field ? "." + field : ""}`, message, recovery, ...details }]);
   }
@@ -23,9 +29,9 @@ function validateFlight(w, side, ship, flight, path = "flight", legIndex = null,
   if (!flight || typeof flight !== "object" || Array.isArray(flight))
     reject("FLIGHT_SHAPE", "", "A flight must be an object.", "Use a documented flight mode or a sequence of flight legs.");
   if (Object.hasOwn(flight, "impactBodyId")) {
-    if (!SurfaceAvoidance.enabled(storedRulesVersion(w)) || !SurfaceAvoidance.consentMode(flight.mode))
-      reject("IMPACT_SCOPE_DENIED", "impactBodyId", "Impact consent requires a v21 burn, coast or strike leg.",
-        "Remove the field or place it on one eligible leg in a v21 match.");
+    if (!SurfaceAvoidance.consentMode(flight.mode))
+      reject("IMPACT_SCOPE_DENIED", "impactBodyId", "Impact consent requires a burn, coast or strike leg.",
+        "Remove the field or place it on one eligible leg.");
     if (!w.bodies.some(body => body.id === flight.impactBodyId))
       reject("IMPACT_BODY_UNKNOWN", "impactBodyId", "Impact consent must name a public body.",
         "Use an ID from the public body list.", { bodyId: flight.impactBodyId ?? null });
@@ -34,9 +40,24 @@ function validateFlight(w, side, ship, flight, path = "flight", legIndex = null,
   if (!fields[flight.mode]) reject("FLIGHT_MODE", "mode", "Unknown flight mission.", `Use one of: ${Object.keys(fields).join(", ")}.`);
   const timed = ctx.timedFlight(flight);
   const allowed = ["mode", ...fields[flight.mode],
+    ...(legIndex === null && ["burn", "strike", "sequence"].includes(flight.mode) ? ["captainFlightLock"] : []),
+    ...(legIndex === null && flight.mode === "strike" ? ["coastSeconds"] : []),
+    ...(legIndex === null && flight.mode === "station" ? ["brakeFirst"] : []),
     ...(legIndex !== null ? [timed ? "duration" : "timeout", "onFailure", ...(flight.mode === "coast" ? ["until"] : [])] : [])];
   for (const key of Object.keys(flight)) if (!allowed.includes(key))
     reject("UNKNOWN_FIELD", key, `${key} is not a field of ${flight.mode}.`, `Allowed fields: ${allowed.join(", ")}.`);
+  if (legIndex === null) {
+    if (flight.captainFlightLock !== undefined && flight.captainFlightLock !== "until-pass")
+      reject("FIELD_VALUE", "captainFlightLock", "Use until-pass to lock captain flight changes.",
+        "Set captainFlightLock:'until-pass' on the complete flight, or omit it.");
+    if (flight.coastSeconds !== undefined) number("coastSeconds", .05, RULES.maxFlightHorizon);
+    if (flight.brakeFirst !== undefined && flight.brakeFirst !== true)
+      reject("FIELD_TYPE", "brakeFirst", "brakeFirst must be true when supplied.", "Omit it for ordinary station guidance.");
+    const expanded = ctx.resolveFlightManeuver(w, ship, flight, w.time, reject);
+    if (expanded.mode === "sequence" && flight.mode !== "sequence")
+      return validateFlight(w, side, ship, expanded, path);
+    flight = expanded;
+  }
   if (flight.onFailure !== undefined) {
     if (!Number.isInteger(flight.onFailure) || flight.onFailure <= legIndex || flight.onFailure >= ship.flight?.legs?.length)
       reject("FALLBACK_LEG", "onFailure", "Fallback must name a later zero-based leg in this sequence.",
@@ -67,20 +88,18 @@ function validateFlight(w, side, ship, flight, path = "flight", legIndex = null,
     for (const key of ["x", "y"]) number(`offset.${key}`, -RULES.outerRadius, RULES.outerRadius, flight.offset[key]);
     if (flight.maxAgeSeconds !== undefined) number("maxAgeSeconds", 0, 180);
     if (flight.shipId) {
-      const target = w.ships.find(s => s.id === flight.shipId && s.side === side && s.alive) ||
-        Fleet.friendlyOf(ship, flight.shipId);
-      if (!target || target.ended || target.alive === false || target.id === ship.id || !Space.sameLayer(ship, target))
+      const { ship: target } = Commands.resolveOwnHull(w.ships, flight.shipId, { side, receiver: ship,
+        allowSelf: false, sameLayer: true, friendly: continuation ? Fleet.friendlyOf(ship, flight.shipId) : null });
+      if (!target)
         reject("STATION_TARGET", "shipId", "Choose another surviving own hull in this layer.", "Use own[].id; station never docks.");
     }
-    if (flight.contactId && !contactsFor(w, side).some(c => contactMatches(c, flight.contactId) &&
-      ["track", "cargo"].includes(c.kind) && Space.sameLayer(ship, c)))
+    if (flight.contactId && !["track", "cargo"].includes(localTarget(flight.contactId)?.kind))
       reject("RANGED_CONTACT_REQUIRED", "contactId", "Contact-relative station requires a delivered ranged contact in this layer.",
         "Use a delivered track ID, not bearing-only evidence or a hidden physical ID.");
   }
   if (flight.mode === "formation") {
-    if (legIndex !== null) reject("FORMATION_SEQUENCE", "mode", "A coordinated formation is a standing group goal, not an independently timed sequence leg.",
-      "Issue formation as the flight for the whole selection; replot later legs at a planning boundary.");
-    try { Commands.validate(flight, Commands.flight, path); }
+    const { onFailure, ...spec } = flight;
+    try { Commands.validate(spec, Commands.flight, path); }
     catch (error) {
       if (error.issues) throw ctx.commandError(error.issues.map(issue => ({ ...issue, code: "FORMATION_SHAPE", shipId: ship.id, legIndex })));
       reject("FORMATION_SHAPE", "", error.message, "Use a formation ID, one point/body/contact objective and a finite timeout.");
@@ -89,6 +108,25 @@ function validateFlight(w, side, ship, flight, path = "flight", legIndex = null,
       reject("PLAN_HORIZON", "timeout", "Formation timeout exceeds the flight horizon.", "Shorten timeout.", { max: RULES.maxFlightHorizon });
     if (flight.objective.point && !["x", "y", "vx", "vy"].every(k => Number.isFinite(flight.objective.point[k])))
       reject("FORMATION_POINT", "objective.point", "A point needs finite x,y,vx,vy.", "Supply local km and km/s.");
+    if (legIndex !== null) {
+      const layer = Space.layer(ship), objective = flight.objective;
+      if (objective.bodyId && (layer !== 0 || !w.bodies.some(b => b.id === objective.bodyId)))
+        reject("FORMATION_BODY", "objective.bodyId", "A body-relative objective requires a public body and layer 0.",
+          "Choose a public body and translate to layer 0 first.");
+      const resolution = objective.contactId && ctx.PlayState.resolveReceiverContact(contactView ??= contactDecisionView(w, side),
+        objective.contactId, null, { kind: "track" });
+      const reference = objective.point ?? resolution?.contact;
+      if (objective.contactId && !reference)
+        reject("FORMATION_CONTACT", "objective.contactId", "The objective requires one delivered ranged track.",
+          "Choose an acceptedForms address or a public objective.", ContactTargeting.referenceDetails(resolution));
+      if (reference && (reference.layer ?? 0) !== layer)
+        reject("FORMATION_LAYER", "objective", "This objective is not in the leg's planned layer.", "Choose a target in the planned layer or add a translation first.");
+      if (reference && Math.hypot(reference.vx, reference.vy) > RULES.maxSpeed + (flight.velocityTolerance ?? 1))
+        reject("FORMATION_VELOCITY_LIMIT", "objective", "Matching this objective velocity exceeds the ship speed limit.", "Choose a slower objective.");
+      if (flight.maintainStation && legIndex < ship.flight.legs.length - 1)
+        reject("FORMATION_STATION_FINAL", "maintainStation", "Hold station does not advance to another leg.",
+          "Disable Hold station or move this formation to the end of the sequence.");
+    }
   }
   if (flight.mode === "sequence") {
     if (legIndex !== null) reject("NESTED_SEQUENCE", "mode", "Nested sequences are not supported.", "Put all legs in one sequence.");
@@ -107,11 +145,13 @@ function validateFlight(w, side, ship, flight, path = "flight", legIndex = null,
     }
     for (let i = first; i < flight.legs.length; i++) {
       try {
-        validateFlight(w, side, projected, flight.legs[i], `${path}.legs[${i}]`, i, continuation);
-        if (["translate", "crash-translate"].includes(flight.legs[i].mode)) {
+        const legContinuation = continuation?.activeOnly && i !== first ? undefined : continuation;
+        validateFlight(w, side, projected, flight.legs[i], `${path}.legs[${i}]`, i, legContinuation, squadronCue);
+        if (["translate", "crash-translate", "breach-intercept"].includes(flight.legs[i].mode)) {
           const leg = flight.legs[i], node = Space.nodes(w).find(g => g.id === leg.nodeId);
-          projected.layer = leg.toLayer ?? Space.destination(node, Space.layer(projected));
-          if (leg.mode === "crash-translate") ctx.damageTranslationDrives(projected);
+          const to = leg.toLayer ?? (leg.mode === "breach-intercept" ? 0 : Space.destination(node, Space.layer(projected)));
+          if (leg.mode !== "translate" && projected.layer !== to) ctx.damageTranslationDrives(projected);
+          projected.layer = to;
         }
         if (flight.legs[i].mode === "capture") {
           (projected.projectedCaptureModuleIds ||= []).push(ctx.captureSlot(w, projected, flight.legs[i].moduleId).id);
@@ -133,12 +173,10 @@ function validateFlight(w, side, ship, flight, path = "flight", legIndex = null,
   if (flight.emergencyPower !== undefined) {
     if (typeof flight.emergencyPower !== "boolean")
       reject("FIELD_TYPE", "emergencyPower", "emergencyPower must be true or false.", "Use true to run drives at 1.5x rated force on this leg, or omit it.");
-    if (flight.emergencyPower && RULES.version < 15)
-      reject("EMERGENCY_POWER_UNAVAILABLE", "emergencyPower", `Rules version ${RULES.version} has no emergency power.`, "Remove emergencyPower; this match keeps its pinned rules.");
   }
-  if (flight.mode === "evasive" && RULES.version < 15)
-    reject("FLIGHT_MODE", "mode", `Rules version ${RULES.version} has no evasive mission.`, "Use burn or escape legs; this match keeps its pinned rules.");
-  if (["translate", "crash-translate"].includes(flight.mode)) {
+  const breach = flight.mode === "breach-intercept";
+  const emerged = breach && !!continuation?.progress?.breachTerminal;
+  if (!emerged && ["translate", "crash-translate", "breach-intercept"].includes(flight.mode)) {
     if (ship.carryingRelic || ctx.carriedRelic(w, ship))
       reject("RELIC_TRANSLATION_FORBIDDEN", "mode", "The relic carrier cannot translate, including emergency translation.",
         "Extract in layer 0; route another vessel through compressed space.");
@@ -146,58 +184,74 @@ function validateFlight(w, side, ship, flight, path = "flight", legIndex = null,
     if (flight.mode === "translate" && (!node || Space.destination(node, from) === null))
       reject("GATEWAY_SOURCE", "nodeId", "Unknown gateway or no endpoint in the vessel's planned source layer.",
         "Choose a public gateway in observation.gateways for the planned source layer.");
-    const to = flight.toLayer ?? (node && Space.destination(node, from));
+    const to = flight.toLayer ?? (breach ? 0 : node && Space.destination(node, from));
     if (!Number.isInteger(to) || !Space.SCALES[to] || Math.abs(to - from) !== 1 ||
       node && to !== Space.destination(node, from))
       reject("NONADJACENT_TRANSLATION", "toLayer", "Translation must connect adjacent layers through the selected pair.",
         "Use 0↔1 or 1↔2. Use a distinct gateway for the second jump.", { fromLayer: from, actual: to ?? null });
+    if (breach && !moduleCount(ship, "drive"))
+      reject("NO_PROPULSION", "mode", "Breach intercept needs at least one live drive.", "Assign a powered hull.");
+    if (legIndex !== null && flight.mode !== "translate")
+      number("timeout", Physical.BREACH_SPOOL_SECONDS, RULES.maxFlightHorizon);
+  }
+  if (breach) {
+    const to = flight.toLayer ?? 0;
+    const targets = ["contactId", "point", "bodyId"].filter(key => flight[key] !== undefined);
+    if (targets.length !== 1) reject("BREACH_TARGET", "mode", "Breach intercept requires exactly one contactId, point or bodyId.",
+      "Name one delivered ranged contact, a destination-layer point or a public body.");
+    const contact = !continuation && flight.contactId !== undefined && localTarget(flight.contactId, { layer: to, kind: "track" });
+    if (!continuation && flight.contactId !== undefined && (!contact ||
+        ![contact.x, contact.y, contact.vx, contact.vy, contact.epoch].every(Number.isFinite)))
+      reject("RANGED_CONTACT_REQUIRED", "contactId", "No delivered ranged contact with this ID in the destination layer.",
+        "Use a delivered destination-layer track, not a bearing or a physical hull ID.");
+    if (flight.bodyId !== undefined && (to !== 0 || !w.bodies.some(b => b.id === flight.bodyId)))
+      reject("UNKNOWN_BODY", "bodyId", "Breach body targets must be public realspace bodies.", "Choose toLayer:0 and a public body ID.");
+    if (flight.point !== undefined) {
+      if (!ctx.isObject(flight.point) || Object.keys(flight.point).some(k => !["x", "y", "vx", "vy", "layer"].includes(k)))
+        reject("BREACH_POINT", "point", "A breach point needs finite x and y, with optional velocity.", "Supply local destination-layer km.");
+      for (const k of ["x", "y", "vx", "vy"]) if (k === "x" || k === "y" || flight.point[k] !== undefined)
+        number(`point.${k}`, -RULES.outerRadius * 2, RULES.outerRadius * 2, flight.point[k]);
+      if (flight.point.layer !== undefined && flight.point.layer !== to)
+        reject("BREACH_POINT_LAYER", "point.layer", "The point is not in the destination layer.", "Use local destination-layer coordinates.");
+    }
+    if (flight.leadSeconds !== undefined) number("leadSeconds", 0, 180);
+    if (flight.closestApproachFuse !== undefined && typeof flight.closestApproachFuse !== "boolean")
+      reject("FIELD_TYPE", "closestApproachFuse", "closestApproachFuse must be true or false.", "Omit it for normal strike fuse behavior.");
+    if ((flight.closestApproachFuse === false && (flight.fuseMaxSigma !== undefined || flight.fuseMaxAge !== undefined)) ||
+        flight.closestApproachFuse === true && flight.fuseRadius !== undefined)
+      reject("BREACH_FUSE_CONFLICT", "closestApproachFuse", "Choose either the predictive fuse or a physical proximity trigger.",
+        "Use fuseMaxSigma or fuseMaxAge only with closest approach; use fuseRadius for proximity.");
   }
   if (flight.mode === "burn") { number("power", 0, 1); number("duration", 0, RULES.maxFlightHorizon); }
   if (flight.mode === "evasive" && flight.duration !== undefined) number("duration", .05, RULES.maxFlightHorizon);
-  if (flight.mode === "strike") {
-    if (flight.contactId === "gate" && (legIndex === null ||
+  if (flight.mode === "strike" || breach) {
+    if (!breach && flight.contactId === "gate" && (legIndex === null ||
         ship.flight?.legs?.[legIndex - 1]?.mode !== "coast" || !ship.flight.legs[legIndex - 1].until?.contactId))
       reject("STRIKE_GATE_REQUIRED", "contactId", "gate needs the immediately preceding contact-gated coast.",
         "Use coast until:{contactId:'any-contact',range}, then strike contactId:'gate'; after a body gate use nearest-contact.");
-    if (!moduleCount(ship, "warhead")) reject("STRIKE_REQUIRES_WARHEAD", "mode",
+    if (!breach && !moduleCount(ship, "warhead")) reject("STRIKE_REQUIRES_WARHEAD", "mode",
       "Strike requires a surviving warhead; ordinary ship–ship collision damage is not modeled.",
       "Assign a hull carrying live warhead hardware, or use intercept to reach weapon range.");
-    if (!moduleCount(ship, "drive")) reject("NO_PROPULSION", "mode", "Strike needs operational propulsion.",
+    if (!breach && !moduleCount(ship, "drive")) reject("NO_PROPULSION", "mode", "Strike needs operational propulsion.",
       "Assign a powered warhead hull, or use coast to retain a ballistic path.");
     if (flight.horizon !== undefined) number("horizon", .05, RULES.maxFlightHorizon);
     if (Object.hasOwn(flight, "terminalThrust")) {
-      if (storedRulesVersion(w) !== 21) reject("TERMINAL_THRUST_UNSUPPORTED", "terminalThrust",
-        "Conditional terminal thrust requires rules v21.", "Omit terminalThrust to use ordinary strike guidance.");
       if (flight.terminalThrust !== "if-needed") reject("TERMINAL_THRUST_MODE", "terminalThrust",
         'terminalThrust must be "if-needed".', 'Use "if-needed", or omit the field.');
     }
-    if (flight.fuseRadius !== undefined) {
-      if (!fusePolicy(w)) reject("FUSE_RADIUS_UNSUPPORTED", "fuseRadius",
-        "This match's rules use the fixed proximity fuse; a fuse radius cannot be set.",
-        "Remove fuseRadius from the strike.", { category: "schema", rulesVersion: RULES.version });
-      number("fuseRadius", 1, SENSOR.blastRadius);
-    }
+    if (flight.fuseRadius !== undefined) number("fuseRadius", 1, SENSOR.blastRadius);
     if (flight.fuseMaxSigma !== undefined) {
-      if (!fusePolicy(w)) reject("FUSE_MAX_SIGMA_UNSUPPORTED", "fuseMaxSigma",
-        "This match's rules use the fixed proximity fuse; there is no predictive fuse to gate.",
-        "Remove fuseMaxSigma from the strike.", { category: "schema", rulesVersion: RULES.version });
       if (flight.fuseRadius !== undefined) reject("FUSE_MAX_SIGMA_WITH_RADIUS", "fuseMaxSigma",
         "fuseRadius replaces the predictive fuse, so fuseMaxSigma would have no effect.",
         "Keep fuseRadius for a sensed proximity trigger, or remove it to gate the predictive fuse with fuseMaxSigma.");
       number("fuseMaxSigma", 1, 2000);
     }
     if (flight.fuseMaxAge !== undefined) {
-      if (!fusePolicy(w)) reject("FUSE_MAX_AGE_UNSUPPORTED", "fuseMaxAge",
-        "This match's rules use the fixed proximity fuse; there is no predictive fuse to gate.",
-        "Remove fuseMaxAge from the strike.", { category: "schema", rulesVersion: RULES.version });
       if (flight.fuseRadius !== undefined) reject("FUSE_MAX_AGE_WITH_RADIUS", "fuseMaxAge",
         "fuseRadius replaces the predictive fuse, so fuseMaxAge would have no effect.",
         "Keep fuseRadius for sensed proximity, or remove it to use fuseMaxAge.");
       number("fuseMaxAge", 1, 180);
     }
-    for (const field of ["arm", "armRange"]) if (flight[field] !== undefined && fusePolicy(w) !== FUSE_POLICY)
-      reject("ARMING_UNSUPPORTED", field, "This match does not use strike-only warhead arming.",
-        "Remove arm and armRange, or create a strike-armed-v1 match.");
     if (flight.arm !== undefined && !["terminal", "immediate"].includes(flight.arm))
       reject("ARMING_MODE", "arm", "arm must be terminal or immediate.", "Use terminal (default) or immediate.");
     if (flight.armRange !== undefined) number("armRange", 12, 2000);
@@ -262,14 +316,14 @@ function validateFlight(w, side, ship, flight, path = "flight", legIndex = null,
   if (flight.mode === "rendezvous" && flight.shipId !== undefined) {
     if (Object.keys(flight).some(k => !["mode", "shipId", "timeout", "emergencyPower"].includes(k)))
       reject("FRIENDLY_TARGET_SCHEMA", "shipId", "Friendly rendezvous accepts shipId, emergencyPower and sequence timeout.", "Remove body/contact/arrival constraints; own-ship rendezvous matches the named friendly hull.");
-    const target = w.ships.find(s => s.id === flight.shipId && s.side === side && s.alive && s.inventory.length) ||
-      (continuation ? Fleet.friendlyOf(ship, flight.shipId) : undefined);
-    if (!target || target.id === ship.id) reject("FRIENDLY_TARGET", "shipId", "Choose another surviving own physical ship.", "Use own[].id, not an enemy contact.");
-    if (!Space.sameLayer(ship, target)) reject("DOCK_LAYER", "shipId", "Friendly rendezvous needs the same layer.", "Route to the target layer first.");
+    const { ship: target, reason } = Commands.resolveOwnHull(w.ships, flight.shipId, { side, receiver: ship,
+      allowSelf: false, sameLayer: true, physical: true, friendly: continuation ? Fleet.friendlyOf(ship, flight.shipId) : null });
+    if (reason === "layer") reject("DOCK_LAYER", "shipId", "Friendly rendezvous needs the same layer.", "Route to the target layer first.");
+    if (!target) reject("FRIENDLY_TARGET", "shipId", "Choose another surviving own physical ship.", "Use own[].id, not an enemy contact.");
     if (!moduleCount(ship, "drive") && !LocalFleet.eligible(ship, target, RULES))
       reject("DOCK_NO_PROPULSION", "shipId", "No drives to close range or match velocity.", "Order the powered ship to approach instead.");
   }
-  if (["orbit", "rendezvous"].includes(flight.mode) && !flight.shipId || flight.bodyId !== undefined) {
+  if (["orbit", "rendezvous"].includes(flight.mode) && !flight.shipId || !breach && flight.bodyId !== undefined) {
     if (Space.layer(ship) !== 0)
       reject("BODY_LAYER", "bodyId", "Stage through adjacent gateways before approaching a layer-0 body.", ...ctx.bodyLayerRecovery(w, side, ship, flight));
     if (!w.bodies.some(b => b.id === flight.bodyId))
@@ -314,8 +368,8 @@ function validateFlight(w, side, ship, flight, path = "flight", legIndex = null,
       "Use relic.anchored.fixes[].bodyId or relic.mobile.tracks[].id; there is no global relic target.");
   if (flight.mode === "capture" && flight.bodyId && flight.cargoId)
     reject("CAPTURE_TARGET_CONFLICT", "cargoId", "Choose either bodyId or cargoId, not both.", "Remove the other target.");
-  if (!continuation && flight.cargoId && !(flight.mode === "capture" ? ctx.receiverCargoFix(ship, flight.cargoId, w.time) :
-    w.intel[side].contacts.some(c => c.id === flight.cargoId && c.kind === "cargo")))
+  const cargo = flight.cargoId && ctx.receiverCargoFix(ship, flight.cargoId, w.time);
+  if (!continuation && flight.cargoId && !cargo)
     reject("CARGO_FIX_REQUIRED", "cargoId", "Cargo ID requires an independently delivered mobile fix.", "Use your relic.mobile.tracks[].id.");
   if (flight.mode === "capture" && flight.moduleId !== undefined) {
     const slot = ship.inventory.find(m => m.id === flight.moduleId);
@@ -345,19 +399,23 @@ function validateFlight(w, side, ship, flight, path = "flight", legIndex = null,
       "Escort or extract your carrier.");
   if (["intercept", "strike"].includes(flight.mode) && flight.contactId && flight.cargoId)
     reject("TARGET_CONFLICT", "cargoId", "Choose contactId OR cargoId.", "Remove the other target reference.");
-  if (!continuation && flight.mode === "strike" && !["gate", "nearest-contact"].includes(flight.contactId) && !["track", "bearing", "cargo"].includes(
-      ctx.knownCombatTarget(w, side, flight.cargoId || flight.contactId)?.kind))
+  if (!continuation && flight.mode === "strike" && !cargo && !(squadronCue && squadronCue.id === flight.contactId) &&
+      !["gate", "nearest-contact"].includes(flight.contactId) && !["track", "bearing", "cargo"].includes(
+      (localTarget(flight.contactId) ?? ctx.knownCombatTarget(w, side, flight.contactId))?.kind))
     reject("RANGED_CONTACT_REQUIRED", "contactId", "Strike requires a known fleet contact.",
       "Choose a delivered fleet contact ID. The ship waits for its own usable ranged track or a delivered relay.");
-  if (!continuation && flight.mode === "intercept" && !contactsFor(w, side).some(c =>
-      contactMatches(c, flight.cargoId || flight.contactId) && ["track", "cargo"].includes(c.kind)))
-    reject("RANGED_CONTACT_REQUIRED", "contactId", "This mission requires a delivered ranged contact.",
-      "Use a kind:'track' ID from your observation.contacts; bearing-only evidence cannot specify a terminal or encounter target.");
-  if (!continuation && flight.mode === "intercept" && !contactsFor(w, side).some(c => contactMatches(c, flight.cargoId || flight.contactId) && Space.sameLayer(ship, c)))
-    reject("CONTACT_LAYER", "contactId", "This delivered contact belongs to another observation layer.",
-      "Translate to its observation layer or acquire a new local track; old evidence is not jump telemetry.");
+  if (!continuation && flight.mode === "intercept") {
+    const target = cargo || (squadronCue ? squadronCue.id === flight.contactId && squadronCue : localTarget(flight.contactId));
+    const elsewhere = !target && ctx.knownCombatTarget(w, side, flight.contactId);
+    if ((target || elsewhere) && !Space.sameLayer(ship, target || elsewhere))
+      reject("CONTACT_LAYER", "contactId", "This delivered contact belongs to another observation layer.",
+        "Translate to its observation layer or acquire a new local track; old evidence is not jump telemetry.");
+    if (!cargo && !["track", "cargo"].includes(target?.kind))
+      reject("RANGED_CONTACT_REQUIRED", "contactId", "This mission requires a delivered ranged contact.",
+        "Use a receiver-delivered track; bearing-only evidence cannot specify a terminal or encounter target.");
+  }
   if (flight.mode === "intercept" && flight.approachBearing !== undefined) {
-    const target = ctx.flightTarget(flight, w.bodies, w.time, contactsFor(w, side), w.intel[side].fix);
+    const target = ctx.flightTarget(flight, w.bodies, w.time, guidanceContacts(w, ship), w.intel[side].fix, ship);
     const speed = target ? Math.hypot(target.vx, target.vy) : 0;
     if (speed > RULES.maxSpeed + (flight.velocityTolerance ?? 1))
       reject("UNREACHABLE_RELATIVE_VELOCITY", "relativeSpeed", `This arrival would require ${speed.toFixed(2)} km/s, above the ${RULES.maxSpeed} km/s speed limit under the delivered track estimate.`,
@@ -378,25 +436,55 @@ function validateFlight(w, side, ship, flight, path = "flight", legIndex = null,
     if (speed > RULES.maxSpeed) reject("UNREACHABLE_VELOCITY", "point", `Requested waypoint speed ${speed.toFixed(2)} km/s exceeds the ${RULES.maxSpeed} km/s speed limit.`,
       "Reduce the waypoint velocity magnitude.", { actual: speed, max: RULES.maxSpeed });
   }
-  if (!["coast", "capture"].includes(flight.mode) && !(flight.mode === "burn" && flight.power === 0) && !acceleration(ship))
+  if (!emerged && !["coast", "capture"].includes(flight.mode) && !(flight.mode === "burn" && flight.power === 0) && !acceleration(ship))
     reject("NO_PROPULSION", "mode", "This mission requires an operational drive.", "Choose coast or a vessel with live propulsion.",
       { acceleration: 0, mass: mass(ship), operationalDrives: 0 });
 }
 function sameSubmittedFlight(standing, submitted) {
   if (!ctx.isObject(submitted) || standing.mode !== submitted.mode) return false;
-  const { startedAt, fromLayer, _formation, _group, ...order } = standing;
+  const { startedAt, fromLayer, _formation, _formationMembers, _group, ...order } = standing;
   if (order.mode === "sequence") return Object.keys(submitted).every(key => key === "mode" || key === "legs") &&
     Array.isArray(submitted.legs) && order.legs.length === submitted.legs.length &&
     order.legs.every((leg, i) => sameSubmittedFlight(leg, submitted.legs[i]));
   // An omitted gateway destination meant the other endpoint at submission,
   // not the other endpoint of the hull's current (possibly later) layer.
   if (order.mode === "translate" && submitted.toLayer === undefined) delete order.toLayer;
+  if (order.mode === "breach-intercept" && order.toLayer === 0 && submitted.toLayer === undefined) delete order.toLayer;
   if (order.mode === "formation") {
     const { leadId, ...spec } = submitted;
     delete order.leadId; // Compared by effective lead in isContinuation.
     return ctx.sameMission(order, spec);
   }
   return ctx.sameMission(order, submitted);
+}
+function captureSequenceProgress(ship, flight) {
+  const { flight: standing, flightProgress: progress } = ship;
+  if (flight?.mode !== "sequence" || !Array.isArray(flight.legs) ||
+      ship.patternDeparture?.status && ship.patternDeparture.status !== "released") return;
+  if (standing?.mode === "capture" || standing?.mode === "sequence" && progress?.index === 0 && progress.status === "running") {
+    const active = ctx.installedCaptureOrder(ship), first = flight.legs[0];
+    if (active?.mode !== "capture" || first?.mode !== "capture" || active.bodyId !== first.bodyId ||
+        active.cargoId !== first.cargoId || standing.mode === "capture" && ctx.capturePickupReceipt(ship, active) ||
+        ship.captureTarget?.status === "invalidated") return;
+    if (first.moduleId && (active.moduleId ? first.moduleId !== active.moduleId :
+        !ship.inventory.some(m => m.id === first.moduleId && (ship.captureBinding &&
+          m.captureState?.binding === ship.captureBinding || ctx.matchesExplicitCapture(m, active))))) return;
+    return standing.mode === "sequence" ? progress :
+      { index: 0, startedAt: active.startedAt, status: "running", transitions: [] };
+  }
+  if (standing?.mode !== "sequence" || progress?.status !== "running" ||
+      ship.flightLayers || ship.flightTemporarilyAmended) return;
+  const { index } = progress, active = standing.legs[index];
+  if (active?.mode !== "capture") return;
+  // The plot editor submits the remaining legs; commanders can also retain the full prefix.
+  if (flight.legs.length > index && standing.legs.slice(0, index).every((leg, i) => sameSubmittedFlight(leg, flight.legs[i])))
+    return sameSubmittedFlight(active, flight.legs[index]) ? progress : undefined;
+  if (!index) return;
+  const rebased = active.onFailure === undefined ? active : { ...active, onFailure: active.onFailure - index };
+  if (sameSubmittedFlight(rebased, flight.legs[0])) {
+    const { transitions, fallbacks, ...current } = progress;
+    return { ...current, index: 0, transitions: [] };
+  }
 }
 function standingInstanceTerminal(ship, at) {
   const { flight, flightProgress: progress } = ship;
@@ -417,6 +505,9 @@ function standingInstanceTerminal(ship, at) {
       return progress?.status === "complete" || !!execution?.terminalReason ||
         execution?.complete === true || execution?.status === "failed";
     }
+    case "breach-intercept":
+      return !!ship.translationFailure || progress?.status === "complete" ||
+        !!progress?.breachTerminal && !!ship.interceptPlan?.execution?.terminalReason;
     case "translate":
     case "crash-translate":
       return !!ship.translationFailure || Space.layer(ship) === flight.toLayer;
@@ -440,26 +531,34 @@ function standingInstanceTerminal(ship, at) {
       return true;
   }
 }
-function isContinuation(w, side, { shipIds, flight, flights, conflict }, at) {
+function isContinuation(w, side, { shipIds, flight, flights, conflict }, at, sequenceCohorts) {
   if (conflict || !shipIds.length) return false;
   const lead = flight.mode === "formation" ? flight.leadId ?? shipIds[0] : null;
   let startedAt;
   return shipIds.every((id, i) => {
     const ship = w.ships.find(s => s.id === id && s.side === side && s.alive);
-    if (!ship?.flight || ship.flightLayers || ship.flightTemporarilyAmended || !sameSubmittedFlight(ship.flight, flights?.get(id) ?? flight) ||
+    const submitted = flights?.get(id) ?? flight;
+    if (!ship?.flight || ship.flightLayers || ship.flightTemporarilyAmended || !sameSubmittedFlight(ship.flight, submitted) ||
         standingInstanceTerminal(ship, at)) return false;
     const standing = ship.flight, members = standing._group ?? ship.flightGroup;
     if (members ? !ctx.sameMission(members, shipIds) :
       shipIds.length !== 1 || standing._formation?.members?.length > 1) return false;
     if (lead !== null && standing._formation?.leadId !== lead) return false;
+    for (const [index, leg] of (submitted.legs?.entries() ?? [])) if (leg.mode === "formation") {
+      const cohort = sequenceCohorts.get(formationKey(leg.id, index)).members;
+      const prior = standing.legs[index], priorMembers = prior._formationMembers ?? prior._formation?.members;
+      const nextLead = leg.leadId ?? cohort[0], priorLead = prior.leadId ?? priorMembers?.[0];
+      if (nextLead !== priorLead || !ctx.sameMission(priorMembers,
+        index === 0 ? [nextLead, ...cohort.filter(id => id !== nextLead)] : cohort)) return false;
+    }
     if (!i) startedAt = standing.startedAt;
     return standing.startedAt === startedAt;
   });
 }
 const groupAuthorship = new WeakMap();
 function flightGroups(w, side, command, at = w.time) {
-  const bySource = new Map(), formations = new Map(), splits = new Map();
-  for (const source of Array.isArray(command.groups) ? command.groups : []) {
+  const bySource = new Map(), formations = new Map(), splits = new Map(), sequenceCohorts = new Map();
+  for (const source of Array.isArray(command?.groups) ? command.groups : []) {
     if (!ctx.isObject(source?.flight) || !Array.isArray(source.shipIds) || !source.shipIds.length) continue;
     const { flight, shipIds } = source;
     let group;
@@ -481,8 +580,22 @@ function flightGroups(w, side, command, at = w.time) {
       } else group = { flight, shipIds };
     }
     bySource.set(source, group);
+    if (!Array.isArray(flight.legs)) continue;
+    for (const [index, leg] of flight.legs.entries()) if (leg?.mode === "formation") {
+      const key = formationKey(leg.id, index);
+      let cohort = sequenceCohorts.get(key);
+      if (!cohort) sequenceCohorts.set(key, cohort = { members: [], groups: new Set() });
+      cohort.members.push(...shipIds);
+      cohort.groups.add(group);
+    }
   }
-  for (const group of new Set(bySource.values())) group.continues = isContinuation(w, side, group, at);
+  for (const group of new Set(bySource.values())) group.continues = isContinuation(w, side, group, at, sequenceCohorts);
+  let changed;
+  do {
+    changed = false;
+    for (const { groups } of sequenceCohorts.values()) if ([...groups].some(g => !g.continues))
+      for (const group of groups) if (group.continues) { group.continues = false; changed = true; }
+  } while (changed);
   return bySource;
 }
 function validateMissionContinuation(w, ship, { flight, progress }, path = "groups[0].flight") {
@@ -526,7 +639,7 @@ function contactClock(contact, origin, scope) {
   if (!origin) return contact;
   const copy = { ...contact };
   for (const key of ["epoch", "deliveredAt", "receivedAt", "createdAt", "exposureAt", "sentAt",
-    "transmitAt", "extentEpoch", "lastEpoch", "lastCuedAt", "measurementEpoch", "stateEpoch"])
+    "transmitAt", "extentEpoch", "lastEpoch", "lastCuedAt", "measurementEpoch", "stateEpoch", "lastOwnEchoAt"])
     if (Number.isFinite(copy[key])) copy[key] += origin;
   if (copy.measurement) {
     copy.measurement = clockContactMetadata(copy.measurement, origin, measurementClockFields, scope);
@@ -567,14 +680,14 @@ function contactAliasIndex(ship, Fleet) {
 }
 function contactsFor(w, side, publication = false, includeWeaponEvidence = true) {
   Fleet.settleBubbles(w);
-  if (w.contactBubbles && storedRulesVersion(w) >= 20) {
+  if (w.contactBubbles) {
     const result = [];
     for (const group of w.contactBubbles.groups) if (group.side === side) {
       const hull = w.ships.find(s => s.id === w.contactBubbles.ids[group.members[0]]);
       if (!includeWeaponEvidence && !publication) {
         const raw = Fleet.contactsOf(hull);
         if (raw) for (const q of Object.values(raw)) {
-          if (q.mergedInto || q.supersededBy) continue;
+          if (q.mergedInto || q.supersededBy || !Fleet.passiveVisible(hull, q)) continue;
           const cur = Fleet.currentContact(q, w.time);
           result.push(cur.ownerId === hull.id ? cur : { ...cur, ownerId: hull.id });
         }
@@ -583,6 +696,17 @@ function contactsFor(w, side, publication = false, includeWeaponEvidence = true)
           const q = { ...Fleet.currentContact(c, w.time) };
           if (!w.__replayRender && includeWeaponEvidence) q.weaponEvidence = ctx.weaponEvidence(c, hull);
           result.push(q);
+        }
+      }
+      if (publication || includeWeaponEvidence) for (let i = 1; i < group.members.length; i++) {
+        const receiver = Bubbles.hullFor(w.contactBubbles, group.members[i]);
+        if (!receiver?.systems.sensor?.excludeFromFusion) continue;
+        const raw = Fleet.contactsOf(receiver);
+        for (const id in raw) {
+          const q = raw[id];
+          if (!q._fusionExcluded || q.mergedInto || q.supersededBy || !Fleet.passiveVisible(receiver, q)) continue;
+          result.push({ ...Fleet.currentContact(publication ? Fleet.deliveredContact(receiver, q) : q, w.time),
+            ownerId: receiver.id, receiverLocal: true });
         }
       }
     }
@@ -632,23 +756,12 @@ function observedContactsFor(w, side) {
 // commander fleet address, those sharing delivered origin/observation evidence with the addressed report.
 // Only this side's delivered contacts are read; association is a hint, never a silent rewrite.
 function receiverTargetIssue(w, side, ship, targetId, path) {
-  const pool = contactsFor(w, side), id = ship.id;
-  const usable = pool.filter(c => c.ownerId === id && !c.mergedInto && !c.supersededBy && Space.sameLayer(ship, c) &&
-    (c.deliveredAt ?? Infinity) <= w.time && Combat.contactEvidenceEpoch(c) <= w.time)
-    .sort((a, b) => Combat.contactEvidenceEpoch(b) - Combat.contactEvidenceEpoch(a) || a.id.localeCompare(b.id));
-  const keysOf = c => [...Combat.contactOrigins(c).filter(Boolean).map(o => `origin:${o.observerId}:${o.trackId}`),
-    ...[c.observationId, ...(c.evidenceIds || [])].filter(v => v !== undefined && v !== null).map(v => `observation:${v}`)];
-  const addressed = Combat.fleetContactAddress(targetId) ? pool.filter(c => contactMatches(c, targetId)) : [];
-  const keys = new Set(addressed.flatMap(keysOf));
-  const associated = keys.size ? usable.filter(c => keysOf(c).some(k => keys.has(k))).map(c => c.id) : [];
-  return { code: "RECEIVER_TARGET_REQUIRED", path, shipId: id,
+  const contacts = contactsFor(w, side);
+  const result = ctx.PlayState.resolveReceiverContact(contactDecisionView(w, side, contacts), targetId, ship.id);
+  return { code: result.ambiguous ? "CONTACT_ADDRESS_AMBIGUOUS" : "RECEIVER_TARGET_REQUIRED", path, shipId: ship.id,
     message: "No same-layer target estimate has been delivered to this receiver for that designation; own allies or public bodies in layer 0 are alternatives.",
-    targetId,
-    ...(addressed.length ? { associatedContactIds: associated.slice(0, 8), ...(associated.length > 8 ? { omittedAssociated: associated.length - 8 } : {}) } : {}),
-    acceptableContactIds: usable.slice(0, 8).map(c => c.id),
-    recovery: associated.length === 1 ? `Use this receiver's own address ${associated[0]} for that report (shared delivered evidence), or inspect contact facet addresses for receiver ${id}.` :
-      associated.length ? `This receiver holds several reports sharing that evidence (associatedContactIds); choose one, or inspect contact facet addresses for receiver ${id}.` :
-        `Inspect contact facet addresses for receiver ${id}; use its delivered contact ID (acceptableContactIds lists the freshest) or an own ally/public layer-0 body. If none is delivered, retain search/fixed pointing and await a relay.` };
+    targetId, ...ContactTargeting.referenceDetails(result), acceptableContactIds: result.options.slice(0, 8).map(row => row.contact.id),
+    recovery: `Choose one of acceptedForms from ${ship.id}'s delivered picture, or use an own ally or public layer-0 body. If none is delivered, retain search/fixed pointing and await a relay.` };
 }
 function pictureScopedShips(w, side) {
   const owners = new Map();
@@ -657,8 +770,18 @@ function pictureScopedShips(w, side) {
   return w.ships.filter(s => s.side === side).map(s => owners.has(s.id) ?
     { ...s, contactPictureOwnerId: owners.get(s.id) } : s);
 }
-function resolveCommandContacts(w, side, command, deliveredContacts) {
+function contactDecisionView(w, side, contacts = contactsFor(w, side)) {
+  const byId = new Map(w.ships.filter(ship => ship.side === side).map(ship => [ship.id, ship]));
+  return { scope: "commander", time: w.time, own: pictureScopedShips(w, side),
+    contacts, intelFor: id => Fleet.receiverPicture(byId.get(id)), source: { intelligence: w.intel?.[side] } };
+}
+function resolveCommandContacts(w, side, command, deliveredContacts, issues) {
   const Play = ctx.PlayState, resolutions = [];
+  const reject = (id, issue) => {
+    if (!issues) throw ctx.commandError([issue]);
+    issues.push(issue);
+    return id;
+  };
   let contacts = deliveredContacts, decisionView;
   const groups = (Array.isArray(command?.groups) ? command.groups : []).flatMap((group, groupIndex) => {
     if (!Array.isArray(group?.shipIds)) return [group];
@@ -666,31 +789,35 @@ function resolveCommandContacts(w, side, command, deliveredContacts) {
     const groupResolutionStart = resolutions.length;
     const resolved = group.shipIds.map((shipId, i) => {
       const ship = w.ships.find(s => s.id === shipId && s.side === side);
-      const resolve = (id, field, combat) => {
+      const resolve = (id, field, combat, layer) => {
         if (typeof id !== "string") return id;
         if (field.endsWith(".contactId") && (id === "any-contact" && field.endsWith(".until.contactId") ||
             combat && ["gate", "nearest-contact"].includes(id))) return id;
-        const bound = Fleet.resolveContactId(ship, id);
-        if (bound === null) throw ctx.commandError([{ code: "CONTACT_ALIAS_AMBIGUOUS", shipId, path: field,
-          message: "The old contact address now refers to multiple delivered hypotheses.",
-          recovery: "Select one current receiver-local contact ID and submit that target explicitly." }]);
         const pool = (contacts ||= contactsFor(w, side));
-        const known = combat ? ctx.knownCombatTarget(w, side, id, pool) : pool.find(c => contactMatches(c, id));
-        const origin = known?.origin || known && { observerId: known.ownerId, trackId: known.id };
-        const intent = origin ? `fleet:${ContactTargeting.encodePair(origin.observerId, origin.trackId)}` : id;
-        const receiver = ship || { id: shipId };
-        decisionView ||= { scope: "commander", time: w.time, contacts: pool,
-          own: pictureScopedShips(w, side), source: { intelligence: w.intel?.[side] } };
-        let resolution = Play ? Play.resolveReceiverContact(decisionView, id, receiver.id) : { contact: null, candidates: [] };
-        if (id.startsWith("receiver:") && !resolution.contact) throw ctx.commandError([{
-          code: resolution.candidates.length > 1 ? "CONTACT_ADDRESS_AMBIGUOUS" : "CONTACT_ADDRESS_UNAVAILABLE",
+        decisionView ||= contactDecisionView(w, side, pool);
+        const kind = field.endsWith(".cargoId") ? "cargo" : undefined;
+        const ref = ContactTargeting.parseReference(id);
+        const resolution = Play.resolveReceiverContact(decisionView, id, shipId, { layer, kind });
+        const global = combat && !resolution.contact && !resolution.ambiguous ?
+          Play.resolveReceiverContact(decisionView, id, null, { layer, kind }) : null;
+        const known = global && !global.ambiguous && ref?.scope === "fleet" &&
+          (global.contact || ctx.knownCombatTarget(w, side, id, pool, true));
+        const reference = known && ContactTargeting.canonicalAddress(known);
+        const pending = combat && !kind && !global?.ambiguous && (ref?.scope === "local" ||
+          ref?.scope === "fleet" && reference === ContactTargeting.address("fleet", ref.memberId, ref.localId) &&
+            !resolution.options.some(row => row.contact.id === ref.localId));
+        if (resolution.ambiguous || !resolution.contact && (!ref || ref.scope !== "local" && !pending)) return reject(id, {
+          code: resolution.ambiguous ? resolution.entries.length ? "CONTACT_ADDRESS_AMBIGUOUS" : "CONTACT_ALIAS_AMBIGUOUS" :
+            ref?.scope === "receiver" ? "CONTACT_ADDRESS_UNAVAILABLE" : "RECEIVER_TARGET_REQUIRED",
           shipId, path: field, targetId: id,
-          message: "The receiver-qualified address does not resolve to one delivered same-layer contact for this hull.",
-          recovery: "Inspect this hull's contact lookup and choose an exact current receiver address.",
-          ...(resolution.candidates.length ? { candidates: resolution.candidates.slice(0, 8) } : {}) }]);
-        if (!resolution.contact && Play) resolution = Play.resolveReceiverContact(decisionView, intent, receiver.id);
-        const target = resolution.contact;
-        const to = target?.id || (bound !== id ? bound : combat ? intent : id);
+          message: "The address does not resolve to one delivered target in the required layer for this hull.",
+          recovery: "Choose one of acceptedForms from this hull's delivered picture or await a relay.",
+          acceptableContactIds: resolution.options.slice(0, 8).map(row => row.contact.id),
+          ...ContactTargeting.referenceDetails(resolution) });
+        if (global?.ambiguous) return reject(id, { code: "CONTACT_ADDRESS_AMBIGUOUS", shipId, path: field, targetId: id,
+          message: "The address matches distinct delivered hypotheses.", recovery: "Choose one of acceptedForms.",
+          ...ContactTargeting.referenceDetails(global) });
+        const to = resolution.contact?.id ?? (pending ? global?.reference : null) ?? id;
         if (to !== id) resolutions.push({ code: "CONTACT_ALIAS_RESOLVED", shipId, path: field, from: id, to,
           via: resolution.via });
         return to;
@@ -702,7 +829,8 @@ function resolveCommandContacts(w, side, command, deliveredContacts) {
         if (Array.isArray(value)) return value.map((v, i) => rewrite(v, `${path}[${i}]`, combat));
         if (value.mode === "strike") combat = true;
         return Object.fromEntries(Object.entries(value).map(([key, v]) => {
-          if (["contactId", "targetId"].includes(key)) return [key, resolve(v, `${path}.${key}`, combat)];
+          if (["contactId", "targetId", "cargoId"].includes(key)) return [key, resolve(v, `${path}.${key}`, combat,
+            key === "contactId" && value.mode === "breach-intercept" ? value.toLayer ?? 0 : undefined)];
           if (key === "targetIds" && Array.isArray(v)) {
             const ids = v.map((id, i) => resolve(id, `${path}.${key}[${i}]`, combat));
             // Several commander-visible IDs can name one receiver-local track (merged
@@ -736,7 +864,7 @@ function resolveCommandContacts(w, side, command, deliveredContacts) {
         const module = ship?.inventory.find(m => m.id === id && m.type === "laser");
         if (!module) continue;
         const hull = rewritten.systems?.laser || {}, prior = {
-          ...(group.resetModuleMissions?.includes("laser") ? ship.systems.laser : module.mission || ship.systems.laser), ...hull };
+          ...(Commands.resetsModule(group, module) ? ship.systems.laser : module.mission || ship.systems.laser), ...hull };
         if (Object.hasOwn(hull, "targetId") && !Object.hasOwn(hull, "targetIds")) prior.targetIds = null;
         if (Array.isArray(hull.targetIds) && hull.targetIds.length) prior.targetId = hull.targetIds[0];
         inheritedTargets(patch, prior, `groups[${groupIndex}].moduleMissions.${id}`);
@@ -755,7 +883,7 @@ function groupModuleEntries(w, side, group) {
   const ships = group.shipIds.map(id => w.ships.find(s => s.id === id && s.side === side));
   const patches = ships.map(() => []);
   for (const entry of Object.entries(group.moduleMissions)) {
-    const owner = ships.findIndex(s => s?.inventory.some(m => m.id === entry[0]));
+    const owner = ships.findIndex(s => Commands.resolveOwnModule(s?.inventory, entry[0]).module);
     patches[Math.max(0, owner)].push(entry); // Unknown IDs still reach shape validation.
   }
   return patches;
@@ -831,13 +959,23 @@ function commandLimits(w, side) {
   const interruptPolicy = { version: "commander-floor-v2", minimumWindowSeconds: RULES.minimumCommanderWindow,
     ownChangeCoalescingSeconds: INTERRUPTS.ownChangeBatchSeconds };
   if (w.decisionCadence === "fixed-planning") {
-    const fastAvailable = side === undefined || flybyWindows(w, side).length > 0;
+    const { maxMidWindowWakes, fixedPlanningWindow: syncGridSeconds } = RULES;
+    const midWindowWakesRemaining = maxMidWindowWakes - (w.planningSchedule?.[side]?.midWindowWakes ?? 0);
+    const nextFlybyAt = (Math.floor(w.time / RULES.minimumCommanderWindow + 1e-9) + 1) * RULES.minimumCommanderWindow;
+    const nextSyncAt = (Math.floor(w.time / syncGridSeconds + 1e-9) + 1) * syncGridSeconds;
+    const fastUnavailableReason = side === undefined ? null : !midWindowWakesRemaining ?
+      "No mid-window wakes remain in this sync-grid slot." : nextFlybyAt >= nextSyncAt ?
+      "The next brief-flyby tick is the shared sync boundary; choose the sync-grid window." :
+      !flybyWindows(w, side).length ?
+      "No current delivered enemy ranged track qualifies for an imminent brief flyby; static encounters and passes that have ended do not qualify." : null;
+    const fastAvailable = !fastUnavailableReason;
     return { minDuration: RULES.minimumCommanderWindow, maxDuration: RULES.fixedPlanningWindow, defaultDuration: RULES.fixedPlanningWindow,
       maxPreviewHorizon: RULES.maxFlightHorizon,
       durations: fastAvailable ? [RULES.minimumCommanderWindow, RULES.fixedPlanningWindow] : [RULES.fixedPlanningWindow],
       fastRequires: "delivered-flyby", fastAvailable,
-      ...(!fastAvailable ? { fastUnavailableReason: "No current delivered enemy ranged track qualifies for an imminent brief flyby; static encounters and passes that have ended do not qualify." } : {}),
-      maxContinueWindows: 6, interruptPolicy };
+      ...(!fastAvailable ? { fastUnavailableReason } : {}),
+      midWindowWakesRemaining, maxMidWindowWakes, syncGridSeconds, nextSyncAt,
+      maxContinueWindows: 6, interruptPolicy: { version: "own-sync-grid-v1", minimumWindowSeconds: RULES.minimumCommanderWindow } };
   }
   const extended = w.decisionCadence === "extended-tactical";
   const window = w.rules?.executionWindow;
@@ -845,12 +983,12 @@ function commandLimits(w, side) {
     defaultDuration: extended ? Math.min(window ?? Infinity, 180) : window ?? RULES.strategicTurn,
     maxPreviewHorizon: RULES.maxFlightHorizon, interruptPolicy };
 }
-function validateCommandShape(w, side, command, requireAll, temporaryMissions, prepared) {
+function validateCommandShape(w, side, command, requireAll, temporaryMissions, prepared, issues = []) {
   ctx.sideCheck(side);
   if (w.phase !== "planning") throw new Error("The match is not awaiting commands.");
   if (!command || typeof command !== "object" || Array.isArray(command) ||
-    Object.keys(command).some(k => !["duration", "groups", "continue", "hold", "holdPurposes", "reconfigure", "continueWindows", "hypotheses", "patternDirectives"].includes(k)))
-    throw new Error(`Commands accept duration, groups, continue, hold, holdPurposes and reconfigure${w.decisionCadence === "fixed-planning" ? ", plus continueWindows" : ""}.`);
+    Object.keys(command).some(k => !["duration", "groups", "continue", "hold", "holdPurposes", "reconfigure", "continueWindows", "hypotheses", "patternDirectives", "wakeRules", "squadrons"].includes(k)))
+    throw new Error(`Commands accept duration, groups, continue, hold, holdPurposes, reconfigure and squadrons${w.decisionCadence === "fixed-planning" ? ", plus continueWindows and wakeRules" : ""}.`);
   if (command.hypotheses !== undefined) Commands.validate(command.hypotheses, Commands.hypotheses, "hypotheses");
   if (command.patternDirectives !== undefined)
     Commands.validate(command.patternDirectives, Commands.command.properties.patternDirectives, "patternDirectives");
@@ -871,10 +1009,10 @@ function validateCommandShape(w, side, command, requireAll, temporaryMissions, p
   if (command.continueWindows !== undefined && (!Number.isInteger(command.continueWindows) || command.continueWindows < 1 || command.continueWindows > 6 ||
       duration === limits.minDuration && command.continueWindows !== 1))
     throw ctx.commandError([{ code: "CONTINUATION_WINDOWS", path: "continueWindows",
-      message: `Fixed planning permits 1-6 quiet ${limits.defaultDuration}-second windows by mutual consent; fast windows cannot auto-continue.`,
+      message: `Fixed planning permits 1-6 upcoming ${limits.defaultDuration}-second sync marks per side; brief-flyby requests cannot continue.`,
       recovery: `Use continueWindows:1 (default), or up to 6 with duration:${limits.defaultDuration} in fixed-planning.` }]);
   if (command.groups !== undefined && !Array.isArray(command.groups)) throw new Error("Invalid command groups.");
-  const seen = new Set(), issues = [], warnings = [];
+  const seen = new Set(), warnings = [];
   const shapeIssue = (path, message, shipId) => issues.push({ code: "COMMAND_SHAPE", path, ...(shipId ? { shipId } : {}), message,
     recovery: "Use groups containing own shipIds and flight and/or systems objects; correct the stated field." });
   for (const kind of ["continue", "hold"]) {
@@ -905,8 +1043,9 @@ function validateCommandShape(w, side, command, requireAll, temporaryMissions, p
       if (entry.reviewAfterSeconds !== undefined && (!Number.isInteger(entry.reviewAfterSeconds) ||
         entry.reviewAfterSeconds < 60 || entry.reviewAfterSeconds > 86400))
         holdIssue(`${path}.reviewAfterSeconds`, "reviewAfterSeconds must be an integer from 60 to 86400.");
-      if (entry.untilTurn !== undefined && (!Number.isInteger(entry.untilTurn) || entry.untilTurn <= w.turn))
-        holdIssue(`${path}.untilTurn`, `untilTurn must be an integer after the current turn ${w.turn}.`);
+      const turn = w.planningSchedule?.[side]?.sideTurn ?? w.turn;
+      if (entry.untilTurn !== undefined && (!Number.isInteger(entry.untilTurn) || entry.untilTurn <= turn))
+        holdIssue(`${path}.untilTurn`, `untilTurn must be an integer after the current turn ${turn}.`);
       if (entry.untilTurn !== undefined && entry.reviewAfterSeconds !== undefined)
         holdIssue(path, "Use reviewAfterSeconds or untilTurn, not both.");
       for (const id of entry.shipIds) {
@@ -922,8 +1061,8 @@ function validateCommandShape(w, side, command, requireAll, temporaryMissions, p
     if (!Array.isArray(group.shipIds) || !group.shipIds.length) {
       shapeIssue(`${path}.shipIds`, "A group needs a nonempty shipIds array."); continue;
     }
-    if (Object.keys(group).some(k => !["shipIds", "flight", "systems", "moduleMissions", "resetModuleMissions", "damageResponse", "captain", "briefing"].includes(k)))
-      shapeIssue(path, "A group accepts only shipIds, flight, systems, moduleMissions, resetModuleMissions, damageResponse, captain and briefing.");
+    if (Object.keys(group).some(k => !["shipIds", "flight", "systems", "moduleMissions", "resetModuleMissions", "captain", "briefing"].includes(k)))
+      shapeIssue(path, "A group accepts only shipIds, flight, systems, moduleMissions, resetModuleMissions, captain and briefing.");
     if (group.briefing !== undefined &&
         (typeof group.briefing !== "string" || !group.briefing.trim() || group.briefing.length > 1000))
       shapeIssue(`${path}.briefing`, "Use nonblank briefing text of at most 1000 characters.");
@@ -936,6 +1075,10 @@ function validateCommandShape(w, side, command, requireAll, temporaryMissions, p
       shapeIssue(path, "A group needs an order; use continue:[...shipIds] to retain standing orders.");
     const validSystems = !Object.hasOwn(group, "systems") || ctx.isObject(group.systems);
     if (!validSystems) shapeIssue(`${path}.systems`, "A systems patch must be an object, not null or an array.");
+    const projectableTasks = !["sensor", "deceiver"].some(type => {
+      const groups = group.systems?.[type]?.groups;
+      return groups != null && (!Array.isArray(groups) || groups.some(g => !Array.isArray(g?.moduleIds)));
+    });
     for (const id of group.shipIds) {
       if (typeof id !== "string") { shapeIssue(`${path}.shipIds`, "Ship IDs must be strings."); continue; }
       const ship = w.ships.find(s => s.id === id && s.side === side && s.alive && s.inventory.some(m => m.hp > 0));
@@ -951,9 +1094,21 @@ function validateCommandShape(w, side, command, requireAll, temporaryMissions, p
       }
       seen.add(id);
       const priorIssues = issues.length;
+      const addHullIssues = (error, path) => {
+        if (error.issues) issues.push(...error.issues.map(issue => issue.shipId ? issue : { ...issue, shipId: id }));
+        else if (path && error.name !== "TypeError") shapeIssue(path, error.message, id);
+        else throw error;
+      };
       if (group.captain !== undefined) {
+        const addCaptainIssues = error => {
+          if (error.code !== "INVALID_COMMAND" && !String(error.code || "").startsWith("CAPTAIN_")) throw error;
+          if (error.issues?.length) for (const issue of error.issues)
+            issues.push({ ...issue, code: error.code, shipId: id, path: `${path}.captain${issue.path ? "." + issue.path : ""}`,
+              message: `${issue.path ? `captain.${issue.path}: ` : ""}${issue.message}${issue.actual !== undefined ? ` (got ${formatScalar(issue.actual)})` : ""}` });
+          else shapeIssue(`${path}.captain${error.field ? "." + error.field : ""}`, error.message, id);
+        };
         try {
-          ctx.Captains.validateProgram(group.captain, storedRulesVersion(w));
+          ctx.Captains.validateProgram(group.captain);
           ctx.CaptainOrders.validateHardware(group.captain, ship);
           if (group.captain.doctrines) {
             const packet = ctx.Captains.observation(w, ctx.systemApi, ship);
@@ -965,25 +1120,14 @@ function validateCommandShape(w, side, command, requireAll, temporaryMissions, p
             try { validateCommands(w, side, ctx.Captains.commandFor(id, option.change), { assess: false }); }
             catch (error) {
               if (error.code !== "INVALID_COMMAND") throw error;
-              throw Object.assign(new Error(error.issues?.[0]?.message || "Captain option is invalid."),
-                { code: "CAPTAIN_PROGRAM", field: `watch.options[${optionIndex}].change` });
+              shapeIssue(`${path}.captain.watch.options[${optionIndex}].change`, error.issues?.[0]?.message || "Captain option is invalid.", id);
             }
           }
-          for (const response of group.captain.responses)
-            validateCommands(w, side, ctx.Captains.commandFor(id, response.orders), { assess: false });
-        } catch (error) {
-          if (error.code !== "INVALID_COMMAND" && !String(error.code || "").startsWith("CAPTAIN_")) throw error;
-          if (error.issues?.length) for (const issue of error.issues)
-            issues.push({ ...issue, code: error.code, shipId: id, path: `${path}.captain${issue.path ? "." + issue.path : ""}`,
-              message: `${issue.path ? `captain.${issue.path}: ` : ""}${issue.message}${issue.actual !== undefined ? ` (got ${formatScalar(issue.actual)})` : ""}` });
-          else shapeIssue(`${path}.captain${error.field ? "." + error.field : ""}`, error.message, id);
-        }
-      }
-      if (group.damageResponse !== undefined && group.damageResponse !== null) {
-        const p = group.damageResponse;
-        if (!ctx.isObject(p) || Object.keys(p).some(k => !["hpLoss", "heading"].includes(k)) ||
-            !Number.isFinite(p.hpLoss) || p.hpLoss <= 0 || !Number.isFinite(p.heading) || !moduleCount(ship, "drive"))
-          shapeIssue(`${path}.damageResponse`, "Use {hpLoss:<positive total HP loss>,heading:<radians>} with live drives, or null to disarm.", id);
+          for (const response of group.captain.responses) {
+            try { validateCommands(w, side, ctx.Captains.commandFor(id, response.orders), { assess: false }); }
+            catch (error) { addCaptainIssues(error); }
+          }
+        } catch (error) { addCaptainIssues(error); }
       }
       for (const kind of Array.isArray(group.resetModuleMissions) ? group.resetModuleMissions : [])
         if (["laser", "shield"].includes(kind) && !ship.inventory.some(m => m.type === kind))
@@ -992,31 +1136,39 @@ function validateCommandShape(w, side, command, requireAll, temporaryMissions, p
       if (group.moduleMissions !== undefined) {
         if (!ctx.isObject(group.moduleMissions)) shapeIssue(`${path}.moduleMissions`, "Module missions must be an object keyed by owned hardware IDs.", id);
         else for (const [moduleId, mission] of Object.entries(group.moduleMissions)) {
-          const m = ship.inventory.find(m => m.id === moduleId);
-          if (!m || !Commands.permits(null, "mission", m.type) || m.type === "deceiver" && (storedRulesVersion(w) < 21 || !(m.hp > 0))) {
-            shapeIssue(`${path}.moduleMissions.${moduleId}`, "Use an owned laser, shield or capture module ID (v21 also admits deceivers).", id); continue;
+          const { module: m } = Commands.resolveOwnModule(ship.inventory, moduleId, { accepts: type => Commands.permits(null, "mission", type) });
+          if (!m || ["sensor", "deceiver"].includes(m.type) &&
+              !Commands.resolveOwnModule([m], moduleId, { live: true, excludePayload: true }).module) {
+            shapeIssue(`${path}.moduleMissions.${moduleId}`, "Use an owned sensor, shield, laser, capture or deceiver module ID.", id); continue;
           }
           try {
-            if (m.type === "deceiver") {
-              if (mission !== null) Commands.validate(mission, Commands.capability.moduleMissionSettings.deceiver, `${path}.moduleMissions.${moduleId}`);
-              const orders = { ...ship.systems, deceiver: ctx.planDoctrineMissions(ship, group, {}).hull.deceiver.next };
+            if (["sensor", "deceiver"].includes(m.type)) {
+              const { type } = m;
+              if (mission !== null) Commands.validate(mission, Commands.capability.moduleMissionSettings[type], `${path}.moduleMissions.${moduleId}`);
+              // Invalid group membership cannot be projected; the systems checks below diagnose it.
+              if (!projectableTasks) continue;
+              const orders = { ...ship.systems, [type]: ctx.planDoctrineMissions(ship, group, {}).hull[type].next };
               ctx.validateSystems(w, orders, modelBody(ship), `${path}.moduleMissions.${moduleId}`);
-              const task = Combat.taskGroups(modelBody(ship), "deceiver", orders).find(g => g.moduleIds.includes(moduleId));
-              const previous = Combat.taskGroups(modelBody(ship), "deceiver").find(g => g.moduleIds.includes(moduleId));
+              const task = Combat.taskGroups(modelBody(ship), type, orders).find(g => g.moduleIds.includes(moduleId));
+              const previous = Combat.taskGroups(modelBody(ship), type).find(g => g.moduleIds.includes(moduleId));
               if (task.targetId && (task.targetId !== previous?.targetId || task.mode !== previous?.mode) &&
                   ctx.systemPointing(ship, { ...task, mode: "track" }, w.time, contactsFor(w, side), w.bodies, w.ships).unresolved)
                 issues.push(receiverTargetIssue(w, side, ship, task.targetId, `${path}.moduleMissions.${moduleId}.targetId`));
-              if (task.signalTargetId !== previous?.signalTargetId && task.signalTargetId !== "self" &&
-                  !w.ships.some(s => s.side === side && s.id === task.signalTargetId && Space.sameLayer(ship, s)))
-                shapeIssue(`${path}.moduleMissions.${moduleId}.signalTargetId`, "Deception assignment requires an ally.", id);
+              if (type === "deceiver" && task.signalTargetId !== previous?.signalTargetId &&
+                  !Commands.resolveOwnHull(w.ships, task.signalTargetId, { side, receiver: ship, sameLayer: true }).ship)
+                shapeIssue(`${path}.moduleMissions.${moduleId}.signalTargetId`, "Deception assignment requires a same-layer ally.", id);
             } else if (m.type === "capture") {
-              if (temporaryMissions) throw ctx.commandError([ctx.temporaryCaptureIssue(ship, `${path}.moduleMissions.${moduleId}`)]);
+              if (temporaryMissions) {
+                issues.push(ctx.temporaryCaptureIssue(ship, `${path}.moduleMissions.${moduleId}`)); continue;
+              }
               if (mission === null) continue;
+              const before = issues.length;
               for (const field of ["moduleId", "emergencyPower"]) if (Object.hasOwn(mission, field))
-                throw ctx.commandError([{ code: "MODULE_TASK_FIELD", shipId: id, path: `${path}.moduleMissions.${moduleId}.${field}`,
+                issues.push({ code: "MODULE_TASK_FIELD", shipId: id, path: `${path}.moduleMissions.${moduleId}.${field}`,
                   message: `${field} is not a module task control.`,
                   recovery: field === "moduleId" ? "Select the capture module with the moduleMissions key; use mode, bodyId or cargoId." :
-                    "Put emergencyPower on the hull flight (orbit/capture/burn); module tasks never guide or power the hull." }]);
+                    "Put emergencyPower on the hull flight (orbit/capture/burn); module tasks never guide or power the hull." });
+              if (issues.length !== before) continue;
               validateFlight(w, side, ship, { ...mission, moduleId }, `${path}.moduleMissions.${moduleId}`);
             } else {
               if (mission === null) continue;
@@ -1039,43 +1191,50 @@ function validateCommandShape(w, side, command, requireAll, temporaryMissions, p
                 else issues.push(issue);
               }
             }
-          } catch (error) {
-            if (error.name === "TypeError") throw error;
-            if (error.issues) issues.push(...error.issues);
-            else shapeIssue(`${path}.moduleMissions.${moduleId}`, error.message, id);
-          }
+          } catch (error) { addHullIssues(error, `${path}.moduleMissions.${moduleId}`); }
         }
       }
       if (Object.hasOwn(group, "flight")) {
         const candidate = { ...ship, systems: clone(ship.systems) };
-        if (validSystems && group.systems) for (const [key, patch] of Object.entries(group.systems))
-          if (ctx.isObject(patch) && candidate.systems[key]) candidate.systems[key] = ctx.patchSystemOrder(candidate.systems[key], patch);
+        let projected = true;
         try {
+          if (validSystems && group.systems) for (const [key, patch] of Object.entries(group.systems))
+            if (ctx.isObject(patch) && candidate.systems[key]) candidate.systems[key] = ctx.patchSystemOrder(candidate.systems[key], patch);
+        } catch (error) {
+          if (error.name === "TypeError") throw error;
+          projected = false; // The system block below reports the invalid patch.
+        }
+        if (projected) try {
           const field = `groups[${groupIndex}].flight`;
           if (prepared.editFor(group)?.continues)
             validateMissionContinuation(w, candidate, continuingGuidance(ship), field);
-          else validateFlight(w, side, candidate, group.flight, field);
+          else {
+            const progress = captureSequenceProgress(ship, group.flight);
+            validateFlight(w, side, candidate, group.flight, field, null, progress && { progress, activeOnly: true });
+          }
         }
-        catch (error) { if (!error.issues) throw error; issues.push(...error.issues); }
+        catch (error) { addHullIssues(error); }
       }
       if (validSystems && group.systems) {
         try {
           for (const field of ["navigation", "launch"]) if (Object.hasOwn(group.systems, field))
-            throw ctx.commandError([{ code: "SYSTEM_CONTROL_UNAVAILABLE", shipId: id, path: `${path}.systems.${field}`,
+            issues.push({ code: "SYSTEM_CONTROL_UNAVAILABLE", shipId: id, path: `${path}.systems.${field}`,
               message: `${field} is not a Relic Run systems control.`,
               recovery: field === "navigation" ? "Use flight with coast, burn, orbit, waypoint, intercept or a sequence." :
-                "Use reconfigure kind:'separate' with exact drive/warhead module IDs and a strike or intercept flight. Systems controls are sensor, shield, deceiver and laser." }]);
+                "Use reconfigure kind:'separate' with exact drive/warhead module IDs and a strike or intercept flight. Systems controls are sensor, shield, deceiver and laser." });
           if (Object.keys(group.systems).some(k => k !== "surfaceAvoidance" && !Object.hasOwn(ship.systems, k))) throw new Error("Unknown system.");
           const orders = clone(ship.systems), defaults = Game.defaultOrders();
           for (const [key, fields] of Object.entries(group.systems)) {
+            if (["navigation", "launch"].includes(key)) continue;
             if (key === "surfaceAvoidance") {
               ctx.validateSurfaceSetting(w, ship, fields, `${path}.systems.${key}`);
               continue;
             }
             if (!fields || typeof fields !== "object" || Array.isArray(fields)) throw new Error("System patches must be objects.");
-            if (key === "deceiver") Commands.validate(fields, Commands.settings.deceiver, `${path}.systems.deceiver`);
-            const extra = key === "sensor" ? ["groups", "schedule", "policy", "focusWidth"] : key === "deceiver" ? ["groups", "schedule", "concealBands", "projectBands", "allocation"] :
-              key === "laser" ? ["firePolicy", "targetIds", "maxEvidenceAge"] : [];
+            if (key === "deceiver") Commands.validate(fields, Commands.systems.properties.deceiver, `${path}.systems.deceiver`);
+            const extra = key === "sensor" ? ["groups", "schedule", "policy", "focusWidth", "pinExpiresAt", "excludeFromFusion"] :
+              key === "deceiver" ? ["groups", "schedule", "concealBands", "projectBands", "allocation", "bearingOffset"] :
+              key === "laser" ? ["firePolicy", "targetIds", "maxEvidenceAge", "pinExpiresAt"] : [];
             if (Object.keys(fields).some(k => !Object.hasOwn(orders[key], k) &&
               !Object.hasOwn(defaults[key], k) && !extra.includes(k))) throw new Error(`Unknown ${key} field.`);
             orders[key] = ctx.patchSystemOrder(orders[key], fields);
@@ -1086,7 +1245,7 @@ function validateCommandShape(w, side, command, requireAll, temporaryMissions, p
             ["firePolicy", "targetId", "targetIds", "mode"].some(k => Object.hasOwn(group.systems.laser, k)))
             ctx.validateEliminateTarget(w, side, ship, orders.laser, `${path}.systems.laser`);
           for (const key of Object.keys(group.systems)) {
-            if (!["sensor", "deceiver", "shield", "laser", "navigation"].includes(key)) continue;
+            if (!["sensor", "deceiver", "shield", "laser"].includes(key)) continue;
             const parts = ["sensor", "deceiver"].includes(key) ? Combat.taskGroups({ ...modelBody(ship), orders }, key) : [orders[key]];
             const previousParts = ["sensor", "deceiver"].includes(key) ? Combat.taskGroups(modelBody(ship), key) : [ship.systems[key]];
             for (const [partIndex, p] of parts.entries()) {
@@ -1100,24 +1259,17 @@ function validateCommandShape(w, side, command, requireAll, temporaryMissions, p
                   warnings.push({ ...issue, code: "TARGET_UNRESOLVED", blocking: false, fallback: "full-circle-coverage" });
                 else issues.push(issue);
               }
-              if (key === "deceiver" && p.signalTargetId !== previous?.signalTargetId && p.signalTargetId !== "self" &&
-                !w.ships.some(s => s.side === side && s.id === p.signalTargetId && Space.sameLayer(ship, s)))
-                shapeIssue(`${partPath}.signalTargetId`, "Deception assignment requires an ally.", id);
+              if (key === "deceiver" && p.signalTargetId !== previous?.signalTargetId &&
+                  !Commands.resolveOwnHull(w.ships, p.signalTargetId, { side, receiver: ship, sameLayer: true }).ship)
+                shapeIssue(`${partPath}.signalTargetId`, "Deception assignment requires a same-layer ally.", id);
             }
           }
-        } catch (error) {
-          if (error.name === "TypeError") throw error;
-          if (error.issues) issues.push(...error.issues);
-          else shapeIssue(`${path}.systems`, error.message, id);
-        }
+        } catch (error) { addHullIssues(error, `${path}.systems`); }
       }
       if (!temporaryMissions && issues.length === priorIssues && (group.systems || group.moduleMissions || group.resetModuleMissions) &&
           (ship.missionLayers && Object.keys(ship.missionLayers).length || ship.inventory.some(m => m.taskLayers || m.missionLayers))) {
         try { ctx.validateStandingMissionPatch(w, ship, group, path); }
-        catch (error) {
-          if (!error.issues) throw error;
-          issues.push(...error.issues);
-        }
+        catch (error) { addHullIssues(error); }
       }
     }
   }
@@ -1166,8 +1318,7 @@ function validateSubmissionAsync(w, side, command, { signal } = {}) {
 }
 function commandTargetSources(w, side, command) {
   const pool = contactsFor(w, side), targetSources = [];
-  const Play = ctx.PlayState, view = { scope: "commander", time: w.time, contacts: pool,
-    own: pictureScopedShips(w, side), source: { intelligence: w.intel[side] } };
+  const Play = ctx.PlayState, view = contactDecisionView(w, side, pool);
   for (const [groupIndex, group] of (command.groups || []).entries()) for (const id of group.shipIds || []) {
     const ship = w.ships.find(s => s.id === id && s.side === side);
     if (!ship) continue;
@@ -1187,7 +1338,8 @@ function commandTargetSources(w, side, command) {
     for (const [legIndex, flight] of (group.flight?.mode === "sequence" ? group.flight.legs : [group.flight]).entries())
       if (flight?.mode === "strike") {
         const targetId = flight.cargoId || flight.contactId;
-        const target = Combat.resolveDeliveredContact(ship, targetId, ctx.receiverCombatContacts(ship, pool, w.time), w.time);
+        const target = Play.resolveReceiverContact(view, targetId, ship.id,
+          { kind: flight.cargoId ? "cargo" : undefined }).contact;
         targetSources.push({ shipId: id, targetId,
           path: `groups[${groupIndex}].flight${group.flight.mode === "sequence" ? `.legs[${legIndex}]` : ""}`,
           ...ctx.targetSource(ship, target, w.time, true),
@@ -1198,63 +1350,38 @@ function commandTargetSources(w, side, command) {
   return targetSources;
 }
 const detachedPlanningPictures = new WeakSet();
+function scopedPlanningSchedule(w, side) {
+  const row = w.planningSchedule?.[side];
+  return row && { [side]: { sideTurn: row.sideTurn, midWindowWakes: row.midWindowWakes, wakeRules: row.wakeRules } };
+}
 function planningEvidenceWorld(w, side) {
-  if (storedRulesVersion(w) < 20 || detachedPlanningPictures.has(w)) return w;
+  if (detachedPlanningPictures.has(w)) return w;
   const copies = new Map();
-  const view = { ...w, contactBubbles: w.contactBubbles ? Bubbles.detach(w.contactBubbles) : Bubbles.create(),
+  const view = { ...w, ...(w.planningSchedule && { planningSchedule: scopedPlanningSchedule(w, side) }),
+    contactBubbles: w.contactBubbles ? Bubbles.detach(w.contactBubbles) : Bubbles.create(),
     ships: w.ships.map(ship => Fleet.detachForPlanning(ship, ship.side === side, copies)) };
   detachedPlanningPictures.add(view);
   return view;
-}
-// Legacy forecasts and topology previews discard every world they copy. They read
-// own hulls/evidence, public state and opposing physical hulls (shape checks, IDs,
-// cargo carriers), never the engagement journal, emission histories, opposing
-// private evidence or contacts owned by opposing hulls. A planning copy never builds
-// a tactical runner, so it omits any legacy engagement entry moduleHistories too. remember only appends to
-// the histories it is given, and a planning copy delivers no receiver evidence, so
-// its observation-dedupe ledgers (`seen`) are never consulted. Opposing hulls in a
-// planning copy are not navigated or remembered: their copied state is discarded.
-function* legacyPlanningWorld(w, side, captureKnowledge = false) {
-  const opposing = new Set(w.ships.filter(ship => ship.side !== side).map(ship => ship.id));
-  const source = { ...w, ships: w.ships.map(ship => Fleet.stripForPlanning(ship, opposing.has(ship.id))) };
-  if (w.history) source.history = {};
-  delete source.exposureSchedulePrefixes;
-  if (w.moduleHistory) source.moduleHistory = {};
-  if (w.engagement?.journal || w.engagement?.config?.moduleHistories) source.engagement = { ...w.engagement,
-    ...(w.engagement.journal ? { journal: [] } : {}),
-    ...(w.engagement.config?.moduleHistories ? { config: { ...w.engagement.config, moduleHistories: {} } } : {}) };
-  if (w.tacticalFrame?.contacts) source.tacticalFrame = { ...w.tacticalFrame,
-    contacts: w.tacticalFrame.contacts.filter(contact => !opposing.has(contact.ownerId)) };
-  if (w.intel) source.intel = Object.fromEntries(Object.entries(w.intel).map(([key, intel]) =>
-    [key, key === side || !intel?.contacts ? intel : { ...intel, contacts: [] }]));
-  delete source.contactBubbles;
-  if (captureKnowledge) {
-    Object.assign(source, ctx.forecastOwnCargo(w, side), { sites: {}, relicHistory: [], events: [] });
-  }
-  const copy = yield* cloneJSONWork(source);
-  if (w.contactBubbles) copy.contactBubbles = Bubbles.detach(w.contactBubbles);
-  legacyPlanningSides.set(copy, side);
-  detachedPlanningPictures.add(copy);
-  return copy;
 }
 function authoredFlightMembers(command, shipId, fallback) {
   const rows = command?.groups ?? [], group = rows.findLast(row => row.flight && row.shipIds?.includes(shipId));
   if (group?.flight.mode === "formation") return rows.filter(row =>
     row.flight?.mode === "formation" && row.flight.id === group.flight.id).flatMap(row => row.shipIds ?? []);
+  if (group?.flight.mode === "sequence") {
+    const members = new Set(group.shipIds);
+    for (const [index, leg] of group.flight.legs.entries()) if (leg.mode === "formation")
+      for (const row of rows) if (row.flight?.legs?.[index]?.mode === "formation" && row.flight.legs[index].id === leg.id)
+        for (const id of row.shipIds) members.add(id);
+    return [...members];
+  }
   return group?.shipIds ?? fallback ?? [shipId];
-}
-function sidePlanningSurvey(w, side) {
-  const { operations, fix, settlement, candidates, anchored, mobile, bodyEvidence, localSites, securedSites } = w.intel[side];
-  return Combat.copyPublication({ operations, fix, settlement, candidates, bodyEvidence, localSites, securedSites,
-    anchored: anchored && { fix: anchored.fix, candidates: anchored.candidates },
-    mobile: mobile && { fix: mobile.fix, lastReceivedAt: mobile.lastReceivedAt, identification: mobile.identification } },
-    Fleet.isSnapshotRecord);
 }
 // Planning scopes own their mutable hulls. Packets supply evidence and cargo;
 // live hulls, when available, supply the whole physical record and controller.
-function planningProjection(source, receiverScope, draft) {
+function planningProjection(source, receiverScope, draft, { browser = false } = {}) {
   if (typeof receiverScope === "string")
-    return finishPlanning(planningProjectionWork(source, receiverScope, draft));
+    return browser ? { world: browserPlanningWorld(source, receiverScope) } :
+      finishPlanning(planningProjectionWork(source, receiverScope, draft));
   if (source.ships) {
     const { live, patch, effectivePatch, stage, flightContext } = receiverScope;
     const edit = effectivePatch ? { patch, ...flightContext } : officerFlightEdit(source, live, patch, draft);
@@ -1304,21 +1431,21 @@ function planningProjection(source, receiverScope, draft) {
     if (patch?.flight) {
       const groupIds = authoredFlightMembers(draft, ship.id, patch.shipIds);
       if (receiver && groupIds.some(id => !scoped.has(id))) {
-        unavailable ||= !ship.interceptPlan && activeFlightNeedsArc(ship) ?
+        unavailable ||= !ship.interceptPlan && activeFlightNeedsArc(ship, source.time) ?
           "standing-guidance-unavailable" : "receiver-peer-state-unavailable";
         const { flight, shipIds, systems, moduleMissions, ...rest } = patch;
         edit.patch = Object.keys(rest).length || Object.keys(systems ?? {}).length || Object.keys(moduleMissions ?? {}).length ?
           { shipIds: [ship.id], systems, moduleMissions, ...rest } : undefined;
       } else edit = officerFlightEdit({ time: source.time, ships }, ship, patch, draft, contacts);
     }
-    if (receiver && !edit.patch?.flight && !ship.interceptPlan && activeFlightNeedsArc(ship))
+    if (receiver && !edit.patch?.flight && !ship.interceptPlan && activeFlightNeedsArc(ship, source.time))
       unavailable ||= "standing-guidance-unavailable";
     if (missingEvasionIdentity(ship, edit.patch?.flight))
       unavailable ||= "GUIDANCE_INPUT_UNAVAILABLE";
     const intel = delivered(ship);
-    const packet = { time: source.time, own: live, bodies: source.bodies, public: publicInputs, planningSurvey: source.planningSurvey,
+    const packet = { time: source.time, own: live, bodies: source.bodies, public: publicInputs,
       contacts: receiver ? contacts : [...contacts.filter(contact => contact.ownerId === live.id), ...Object.values(intel?.contacts ?? {})],
-      intelligence: receiver ? intelligence : Fleet.planningIntelligence(ship, intel, source.planningSurvey) };
+      intelligence: receiver ? intelligence : Fleet.planningIntelligence(ship, intel) };
     let staged = live, world;
     if (edit.patch && !unavailable) {
       ({ world } = planningProjection(packet, { live, retainPolicy: true }));
@@ -1368,12 +1495,8 @@ function planningProjection(source, receiverScope, draft) {
     Fleet.ensure(hull);
     return hull;
   });
-  if (receiver) {
-    const shared = source.planningSurvey;
-    Object.assign(w.intel[side], ctx.forecastReceiverEvidence(shared ?? intelligence.survey, shared ?? intelligence, contacts, ownId));
-  }
-  else Object.assign(w.intel[side], source.planningSurvey && ctx.forecastReceiverEvidence(
-    source.planningSurvey, source.planningSurvey, []), { contacts: clone(contacts) });
+  if (receiver) Object.assign(w.intel[side], ctx.forecastReceiverEvidence(intelligence.survey, intelligence, contacts, ownId));
+  else w.intel[side].contacts = clone(contacts);
   if (w.objectives.total === 1) w.relics = undefined;
   Object.assign(w, ctx.systemApi.forecastOwnCargo(w, side, slots));
   // Only own pair coupling is supplied; geometry and ordered topology are still checked by reconfigure.
@@ -1399,11 +1522,6 @@ function planningProjection(source, receiverScope, draft) {
       return { ships: Commands.projectTopology(supplied, { reconfigure: operations }),
         unavailable: error.issues?.[0]?.code ?? error.code, public: publicInputs };
     }
-    for (const op of operations) {
-      if (op.kind !== "transfer") continue;
-      const source = w.ships.find(ship => ship.id === op.shipId);
-      if (!source.inventory.length) source.assemblyTargetId = op.targetId;
-    }
   }
   for (const ship of w.ships) {
     ship.cargoSlots = ctx.ownCargoSlots(w, ship);
@@ -1414,11 +1532,88 @@ function planningProjection(source, receiverScope, draft) {
   }
   return { world: w, ships: w.ships, unavailable, public: publicInputs };
 }
+function browserPlanningWorld(w, side) {
+  // The forecast needs own physical state, delivered evidence and public rules,
+  // not a redacted copy of the authority's world or execution journals.
+  const select = (record, fields) => Object.fromEntries(fields.filter(key => Object.hasOwn(record, key))
+    .map(key => [key, record[key]]));
+  const hulls = w.ships.filter(ship => ship.side === side), ids = new Set(hulls.map(ship => ship.id));
+  const contact = Fleet.planningContact;
+  const contacts = rows => Object.fromEntries(Object.entries(rows ?? {}).map(([id, row]) => [id, contact(row)]));
+  const pictures = new Map(), ships = hulls.map(ship => {
+    const picture = Fleet.receiverPicture(ship);
+    if (picture && !pictures.has(picture)) {
+      const { survey } = picture;
+      const { originals, ...mobile } = survey?.mobile ?? {};
+      pictures.set(picture, {
+        ...select(picture, ["bearings", "operations", "contactAliases", "originContacts", "captureStatus"]),
+        contacts: Object.fromEntries(Object.entries(picture.contacts ?? {}).map(([id, row]) =>
+          [id, contact(Fleet.deliveredContact(ship, row))])),
+        retiredContacts: contacts(picture.retiredContacts),
+        ...(survey && { survey: { ...survey, ...(survey.mobile && { mobile }) } }),
+      });
+    }
+    // The serial is derived reversibly from the shared hazard seed. Preview
+    // models heat and risk, not the hidden draw; exact evasive guidance stays on the server.
+    const { captainReview, fireControlBaseline, receiverIdentityCounters, ...own } = Fleet.withoutIntel(ship);
+    const result = { ...own, inventory: ship.inventory.map(({ serial, overdriveExposure, ...module }) => module) };
+    Fleet.setProjectedIntel(result, { ...pictures.get(picture), friendly: Fleet.friendliesOf(ship) });
+    return result;
+  });
+  let contactBubbles;
+  if (w.contactBubbles) {
+    const table = w.contactBubbles, indexes = new Map();
+    table.ids.forEach((id, i) => { if (ids.has(id)) indexes.set(i, indexes.size); });
+    // Keep own join/split hysteresis without exposing global registration or allocation order.
+    const groups = table.groups.filter(group => group.side === side).map((group, i) => ({
+      id: i + 1, side, root: indexes.get(group.root), members: group.members.map(index => indexes.get(index)),
+    }));
+    const membership = Array(indexes.size).fill(-1);
+    for (const group of groups) for (const index of group.members) membership[index] = group.root;
+    const own = [...indexes.keys()];
+    contactBubbles = { ids: own.map(i => table.ids[i]), edges: own.map(i => own.map(j => table.edges[i]?.[j] ?? 0)),
+      groups, membership, sequences: own.map(() => 0), nextId: groups.length + 1, tick: table.tick };
+  }
+  const patterns = w.patterns?.instances.filter(row => row.side === side);
+  const definitions = patterns && new Set(patterns.map(row => row.defId));
+  const strikes = w.strikes?.instances.filter(row => row.side === side);
+  const intel = w.intel[side], ownIntel = {
+    ...select(intel, ["bearings", "candidates", "fix", "bodyEvidence", "localSites", "securedSites", "settlement"]),
+    contacts: intel.contacts.map(contact),
+  };
+  for (const key of ["anchored", "mobile"]) if (intel[key]) {
+    const { originals, ...channel } = intel[key];
+    ownIntel[key] = channel;
+  }
+  return {
+    ...select(w, ["schemaVersion", "rulesVersion", "time", "turn", "phase", "mode", "decisionCadence",
+      "rules", "objectiveVisibility", "deploymentBudgetPolicy", "objectives", "publicStartingSites", "bodies",
+      "skirmish", "signalPropagation", "signalStrategy", "forecastRolloutWindow"]),
+    ...(w.planningSchedule && { turn: w.planningSchedule[side].sideTurn, planningSchedule: scopedPlanningSchedule(w, side) }),
+    gateways: Space.SCALES.flatMap((_, layer) => Space.gateways(layer, w)),
+    ships, intel: { [side]: ownIntel }, contactBubbles,
+    usedShipIds: w.usedShipIds?.filter(id => ids.has(id) || id.startsWith(`${side}-`)),
+    localCouplings: Object.fromEntries(Object.entries(w.localCouplings ?? {}).filter(([key]) =>
+      key.split("|").every(id => ids.has(id)))),
+    ...(patterns?.length && { patterns: { format: w.patterns.format, instances: patterns,
+      definitions: w.patterns.definitions.filter(row => definitions.has(row.id)) } }),
+    ...(strikes?.length && { strikes: { format: w.strikes.format, instances: strikes } }),
+    ...(w.squadrons && { squadrons: { format: w.squadrons.format, nextBySide: { [side]: w.squadrons.nextBySide?.[side] },
+      items: w.squadrons.items.filter(row => row.side === side) } }),
+    ...(w.engagement && { engagement: { originTime: w.engagement.originTime,
+      shipIds: w.engagement.shipIds?.filter(id => ids.has(id)), config: { blastRadius: w.engagement.config?.blastRadius } } }),
+    ...(w.tacticalFrame && { tacticalFrame: { contacts: w.tacticalFrame.contacts.filter(row => ids.has(row.ownerId)).map(contact) } }),
+    ...ctx.forecastOwnCargo(w, side),
+    ...(w.siteReadings?.[side] && { siteReadings: { [side]: w.siteReadings[side] } }),
+    events: [], history: {}, moduleHistory: {}, sites: {},
+  };
+}
 let planningIntelTemplate;
 function freshPlanningIntel() { return clone(planningIntelTemplate ??= ctx.create(0, 0).intel); }
-function activeFlightNeedsArc(ship) {
-  const flight = ship.flight?.mode === "sequence" ?
-    !["complete", "failed"].includes(ship.flightProgress?.status) && ship.flight.legs[ship.flightProgress?.index ?? 0] : ship.flight;
+function activeFlightNeedsArc(ship, time) {
+  // An arc is required only for the current leg. Later legs get their own
+  // receiver-local acquisition and forecast when the prefix completes.
+  const [flight] = Commands.remainingExecutableLegs(ship, time);
   return flight?.mode === "strike" || flight?.mode === "intercept" && flight.profile && flight.profile !== "rendezvous";
 }
 function missingEvasionIdentity(ship, replacement) {
@@ -1439,15 +1634,33 @@ function copyPlanningGuidance(hull, ship, guidance, at) {
   if (guidance.interceptPlan && guidance.flight !== standing.flight)
     hull.interceptPlan = ctx.resumedInterceptPlan(ship, guidance.interceptPlan, at);
 }
-function plannedFlight(ship, flight, at, group, formations) {
-  const request = { ...ctx.normalizeFlight(flight, Space.layer(ship)), startedAt: at };
-  if (group?.shipIds.length > 1) request._group = group.shipIds.slice();
-  if (request.mode === "formation") {
-    const { ratedEarliestAfter, emergencyEarliestAfter, emergencyCost, ...hull } =
-      formations.get(request.id).hulls.find(hull => hull.shipId === ship.id);
-    request._formation = clone(hull);
+function plannedFlight(w, ship, flight, at, group, formations, progress) {
+  const first = progress?.index ?? 0;
+  const active = first ? { ...flight, legs: flight.legs.slice(first) } :
+    ctx.resolveFlightManeuver(w, ship, flight, at, (code, field, message, recovery) => {
+      throw ctx.commandError([{ code, path: `flight.${field}`, shipId: ship.id, message, recovery }]);
+    });
+  const request = { ...ctx.normalizeFlight(active, Space.layer(ship)), startedAt: progress ? ship.flight.startedAt : at };
+  if (progress && request.legs[0]?.mode === "capture" && request.legs[0].moduleId === undefined) {
+    const moduleId = ctx.installedCaptureOrder(ship)?.moduleId;
+    if (moduleId !== undefined) request.legs[0].moduleId = moduleId;
   }
+  if (group?.shipIds.length > 1) request._group = group.shipIds.slice();
+  for (const [offset, leg] of (request.mode === "sequence" ? request.legs.entries() : [[null, request]])) {
+    if (leg.mode !== "formation") continue;
+    const index = offset === null ? null : first + offset;
+    const row = formations.get(formationKey(leg.id, index));
+    if (row.plan) leg._formation = clone(Formation.executionPlan(row.plan.hulls.find(hull => hull.shipId === ship.id)));
+    else leg._formationMembers = row.members.slice();
+  }
+  if (first) request.legs = [...ship.flight.legs.slice(0, first), ...request.legs];
   return request;
+}
+function installSquadronFlight(w, ship, flight, cue) {
+  validateFlight(w, ship.side, ship, flight, "flight", null, undefined, cue);
+  const next = plannedFlight(w, ship, flight, w.time);
+  ctx.setEffectiveFlight(w, ship, { flight: next }, w.intel[ship.side]);
+  ctx.armCaptureApproach(w, ship, next.mode === "sequence" ? next.legs[0] : next, w.time, true);
 }
 function planningPolicyHull(w, ship, { patch, group, command, edits, formations, fleet, contacts }) {
   if (!patch || !["flight", "systems", "moduleMissions", "resetModuleMissions"].some(key => patch[key])) return ship;
@@ -1457,17 +1670,18 @@ function planningPolicyHull(w, ship, { patch, group, command, edits, formations,
   const world = { ...w, ships: [probe], events: [], history: {}, moduleHistory: {},
     contactBubbles: undefined, interruptState: {} };
   if (patch.flight) {
-    if (patch.flight.mode === "formation" && !formations) {
+    if ((patch.flight.mode === "formation" || patch.flight.legs?.some(leg => leg.mode === "formation")) && !formations) {
       const context = fleet ? { ...w, ships: fleet, intel: { ...w.intel,
         [probe.side]: { ...w.intel[probe.side], contacts } } } : w;
       formations = formationPlans(context, probe.side, command, edits);
     }
-    const request = plannedFlight(probe, patch.flight, w.time, group, formations);
+    const progress = captureSequenceProgress(probe, patch.flight);
+    const request = plannedFlight(world, probe, patch.flight, w.time, group, formations, progress);
     ctx.retireFlightResponseMissions(world, probe);
-    ctx.setEffectiveFlight(world, probe, { flight: request }, w.intel?.[probe.side]);
+    ctx.setEffectiveFlight(world, probe, { flight: request, progress, retainActiveCapture: !!progress }, w.intel?.[probe.side]);
     delete probe.flightLayers;
     delete probe.flightTemporarilyAmended;
-    ctx.armCaptureApproach(world, probe, request.mode === "sequence" ? request.legs[0] : request, w.time, true);
+    if (!progress) ctx.armCaptureApproach(world, probe, request.mode === "sequence" ? request.legs[0] : request, w.time, true);
   }
   const moduleMissions = patch.moduleMissions && Object.fromEntries(Object.entries(patch.moduleMissions)
     .filter(([id]) => probe.inventory.some(module => module.id === id)));
@@ -1484,7 +1698,8 @@ function planningEndpoint(ship, point) {
 function* planningProjectionWork(source, side, draft, { detached = false, captureKnowledge = false } = {}) {
   const w = planningEvidenceWorld(source, side);
   if (!detached && draft?.reconfigure === undefined) return { world: w };
-  const world = yield* legacyPlanningWorld(w, side, captureKnowledge);
+  const world = yield* ctx.detachLegacyPlanningWorld(w, side, captureKnowledge);
+  detachedPlanningPictures.add(world);
   const topology = ctx.reconfigure(world, side, draft?.reconfigure);
   return { world, topology };
 }
@@ -1584,19 +1799,36 @@ function* validateCommandsWork(w, side, command, { assess = true, requireAll = f
         (result.warnings ||= []).push(warning);
     return result;
   }
-  const resolved = inheritedEdits ? { command, resolutions: [] } : resolveCommandContacts(w, side, command);
+  const issues = [];
+  const resolved = inheritedEdits ? { command, resolutions: [] } : resolveCommandContacts(w, side, command, undefined, issues);
   command = resolved.command;
   const prepared = prepareCommandGroups(w, side, command, inheritedEdits);
-  if (prepared.issues.length) throw ctx.commandError(prepared.issues);
+  issues.push(...prepared.issues);
   let result;
-  try { result = validateCommandShape(w, side, prepared.expanded, requireAll, temporaryMissions, prepared); }
+  try { result = validateCommandShape(w, side, prepared.expanded, requireAll, temporaryMissions, prepared, issues); }
   catch (error) {
     if (error.name === "TypeError") throw error;
     if (error.issues) throw error;
     throw ctx.commandError([{ code: "COMMAND_SHAPE", path: "command", message: error.message,
       recovery: "Use the current observation's turn, editable own ship IDs, and the documented command fields and limits." }]);
   }
-  if (preparedOut) Object.assign(preparedOut, { groups: prepared, resolutions: resolved.resolutions });
+  let wakeRules;
+  if (command.wakeRules !== undefined) {
+    if (!w.planningSchedule?.[side]) throw ctx.commandError([{ code: "WAKE_RULE_CADENCE", path: "wakeRules",
+      message: "Wake rules apply only in fixed planning.", recovery: "Omit wakeRules in this match." }]);
+    wakeRules = WakeRules.validatePatch(command.wakeRules, {
+      currentRules: WakeRules.standingRules(w, side), ownShipIds: w.ships.filter(s => s.side === side).map(s => s.id),
+      bodyIds: w.bodies.map(body => body.id),
+    });
+  }
+  let squadrons;
+  if (command.squadrons !== undefined) {
+    const admission = Squadrons.prepareMutations(w, side, command.squadrons);
+    if (!admission.ok) throw ctx.commandError(admission.errors);
+    // The topology preview supplies post-transfer hulls, not the live publication table.
+    squadrons = admission.table;
+  }
+  if (preparedOut) Object.assign(preparedOut, { groups: prepared, resolutions: resolved.resolutions, wakeRules, squadrons });
   if (command.patternDirectives) PatternLinks.commander(topologyDraft?.world ?? w, ctx.systemApi, side, command.patternDirectives);
   if (watchAdmission && command.groups?.length) {
     const issues = WatchBudget.commandProgramIssues(prepared.expanded,
@@ -1739,7 +1971,8 @@ function* validateCommandsWork(w, side, command, { assess = true, requireAll = f
   const beamWarnings = combatWarnings ? [...Commands.friendlySectorWarnings(w.ships.filter(s => s.side === side),
     ctx.Skirmish?.arrival(w, side, bodyPose)?.threatSector), ...ctx.friendlyBeamWarnings(w, side, command)] : [];
   if (beamWarnings.length) (result.warnings ||= []).push(...beamWarnings);
-  if (formations.size) result.formations = [...formations.values()];
+  const initialFormations = [...formations.values()].filter(row => row.plan);
+  if (initialFormations.length) result.formations = initialFormations.map(row => row.plan);
   const own = assess ? new Map(w.ships.filter(s => s.side === side && s.alive).map(ship => [ship.id, ship])) : null;
   const editedFlights = assess ? (command.groups ?? []).flatMap((group, groupIndex) => {
     return group.flight && !flightEdits.get(group).continues ? [{ ...group, groupIndex }] : [];
@@ -1749,15 +1982,16 @@ function* validateCommandsWork(w, side, command, { assess = true, requireAll = f
   const enforceRollout = assess && (topologyDraft || editedFlights.length || command.groups?.some(group =>
     group.shipIds.some(id => ctx.editsCapture(w, own.get(id), group))));
   if (assess && clearance && (assessmentOut || enforceRollout || avoidanceEdit)) {
-    const surface = topologyDraft ? yield* ctx.assessClearanceWork(topologyDraft.world, side, topologyDraft.command, undefined, patternStages) :
+    const surface = topologyDraft ? yield* ctx.assessClearanceWork(topologyDraft.world, side, topologyDraft.command, undefined, patternStages, !assessmentOut) :
       yield* ctx.assessClearanceWork(w, side, command, flightEdits, patternStages, !assessmentOut);
     if (assessmentOut) assessmentOut.surface = surface;
     if (surface && enforceRollout) ctx.enforceClearance(surface);
     if (surface) (result.warnings ||= []).push(...surface.warnings.filter(row => row.code === "EXPECTED_SURFACE_LOSS"));
   }
-  if (assess && formations.size) {
-    const ids = new Set([...formations.values()].flatMap(plan => plan.hulls.map(h => h.shipId)));
-    const horizon = Math.max(...(command.groups || []).filter(g => g.flight?.mode === "formation").map(g => g.flight.timeout));
+  const standaloneFormations = initialFormations.filter(row => row.index === null);
+  if (assess && standaloneFormations.length) {
+    const ids = new Set(standaloneFormations.flatMap(row => row.members));
+    const horizon = Math.max(...standaloneFormations.map(row => row.flight.timeout));
     const forecast = yield* ctx.validationFlight(w, side, command, horizon, ids, { mandatorySafety: true, patternStages });
     reportStations(forecast);
     ctx.reconcileCaptureWarnings(result, w, side, applied, forecast);
@@ -1778,10 +2012,13 @@ function* validateCommandsWork(w, side, command, { assess = true, requireAll = f
         message: "Failed acquisition/range gate leaves a ballistic coast under gravity, not a hold or safe orbit.",
         recovery: "Preview beyond timeout for public-body impacts, or append a chosen fallback leg and set onFailure to its later zero-based index. Revalidate fallback clearance; no fallback is chosen automatically.",
       });
-    const horizon = Math.max(...goals.map(g => g.flight.legs.reduce((sum, leg) => sum + (leg.duration ?? leg.timeout ?? 0), 0)));
-    const goalShipIds = new Set(goals.flatMap(g => g.shipIds));
+    const goalHorizons = new Map(goals.flatMap(g => {
+      const span = g.flight.legs.reduce((sum, leg) => sum + (leg.duration ?? leg.timeout ?? 0), 0);
+      return g.shipIds.map(id => [id, span]);
+    }));
+    const horizon = Math.max(...goalHorizons.values()), goalShipIds = new Set(goalHorizons.keys());
     const forecast = yield* ctx.validationFlight(w, side, command, horizon, goalShipIds,
-      { mandatorySafety: true, surfaceClearance: true, patternStages });
+      { mandatorySafety: true, surfaceClearance: true, patternStages, goalHorizons });
     ctx.reconcileCaptureWarnings(result, w, side, applied, forecast);
     if (ctx.Captains) (result.warnings ||= []).push(...ctx.Captains.terrainWarnings(forecast.paths));
     reportStations(forecast);
@@ -1843,7 +2080,7 @@ function* validateCommandsWork(w, side, command, { assess = true, requireAll = f
         "Inspect this hull's flight and revise the failed leg before revalidating.";
       return { ...failure, code: goalTimeout ? "PREDICTED_GOAL_TIMEOUT" : failure.code,
         ...sequenceFailureLocation(p, groupIndex),
-        predictedTime: p.failure.time, forecastHorizon: forecast.end - w.time, requestedHorizon: horizon,
+        predictedTime: p.failure.time, forecastHorizon: (p.componentEnd ?? forecast.end) - w.time, requestedHorizon: horizon,
         basis: "Own current hardware and public ephemerides; delivered tracks are extrapolated without enemy manoeuvres.",
         message: `Predicted: ${p.failure.message}`, acceleration: acceleration(w.ships.find(s => s.id === p.id)),
         ...(p.failure.bodyId && !goalTimeout ? { recovery: `${p.failure.recovery} For a cold strike, shorten/redirect the boost or stage beside ${p.failure.bodyId}'s limb; increase coast.until.range to start terminal steering earlier. Revalidate every leg, including the ballistic coast and terminal turn.` } : {}),
@@ -1883,24 +2120,25 @@ function* validateCommandsWork(w, side, command, { assess = true, requireAll = f
     const paths = forecast.paths.filter(path => ids.has(path.id));
     const issues = [];
     for (const path of paths) {
+      const through = path.componentEnd ?? forecast.end;
       const groupIndex = command.groups.findIndex(group => group.shipIds.includes(path.id));
       const flight = command.groups[groupIndex].flight;
       const ship = w.ships.find(ship => ship.id === path.id);
       if (!editedFlightIds.has(ship.id)) continue;
       if (path.failure?.code === "EXPECTED_SURFACE_LOSS") continue;
       const failure = path.failure || (!forecast.objectiveResult && boundedIds.has(path.id) && path.goalReachedAt === undefined ? {
-        code: "GUIDANCE_NOT_CONVERGED", time: forecast.end, ...path.goal,
-        ...ctx.goalGuidanceDiagnostic(ship, flight, forecast.end, w.time, path.goal),
+        code: "GUIDANCE_NOT_CONVERGED", time: through, ...path.goal,
+        ...ctx.goalGuidanceDiagnostic(ship, flight, through, w.time, path.goal),
         message: `Bounded guidance did not achieve ${path.goal?.condition || flight.mode} within ` +
-          (forecast.end < w.time + horizon - 1e-6 ? `the ${+(forecast.end - w.time).toFixed(2)} s forecast; it stopped at the simulated match limit t=${+forecast.end.toFixed(2)}.` :
+          (through < w.time + horizon - 1e-6 ? `the ${+(through - w.time).toFixed(2)} s forecast; it stopped at the simulated match limit t=${+through.toFixed(2)}.` :
             `${horizon} s.`) + " No order was applied.",
-        recovery: ctx.goalGuidanceDiagnostic(ship, flight, forecast.end, w.time, path.goal).recovery ||
+        recovery: ctx.goalGuidanceDiagnostic(ship, flight, through, w.time, path.goal).recovery ||
           "Choose an earlier or different gateway, relax the arrival constraints, add propulsion, or plot and preview explicit legs. This forecast did not search every possible route.",
       } : null);
-      const explicit = failure?.code === "GUIDANCE_NOT_CONVERGED" && ctx.explicitLegEstimate(w, ship, flight, forecast.end, path.closestGoal);
+      const explicit = failure?.code === "GUIDANCE_NOT_CONVERGED" && ctx.explicitLegEstimate(w, ship, flight, through, path.closestGoal);
       if (explicit) { failure.explicitLegs = explicit.estimate; failure.recovery = `${explicit.text} ${failure.recovery}`; }
       if (failure) issues.push({ ...failure, shipId: path.id, path: `groups[${groupIndex}].flight`,
-        predictedTime: failure.time, forecastHorizon: horizon, forecastThrough: forecast.end,
+        predictedTime: failure.time, forecastHorizon: horizon, forecastThrough: through,
         basis: "Own current hardware and public surfaces/ephemerides only; no hidden enemy positions or future commands.",
         message: `Predicted: ${failure.message}`, acceleration: acceleration(ship) });
     }
@@ -1911,7 +2149,7 @@ function* validateCommandsWork(w, side, command, { assess = true, requireAll = f
       exposure: path.exposure,
       ...(path.captureApproach ? { captureApproach: path.captureApproach } : {}),
       ...(path.operationGoal ? { operationGoal: path.operationGoal } : {}),
-      assessedThrough: forecast.end,
+      assessedThrough: path.componentEnd ?? forecast.end,
     })), scope: "Bounded current-goal forecast. Translation includes 600 s of the ordered post-arrival coast; this is not a guarantee against later commands, enemy action or all future surface encounters." };
   }
   const searchIssues = [];
@@ -1927,15 +2165,16 @@ function* validateCommandsWork(w, side, command, { assess = true, requireAll = f
       for (const [key, patch] of Object.entries(local.systems || {})) ship.systems[key] = ctx.patchSystemOrder(ship.systems[key], patch);
       for (const [m, mission] of missions) m.mission = mission;
       const targetId = group.flight.cargoId || group.flight.contactId;
-      const target = group.flight.mode === "strike" ? Combat.resolveDeliveredContact(ship, targetId, pool, w.time) :
-        pool.find(c => contactMatches(c, targetId));
-      if (group.flight.mode === "strike" && (!target || target.kind !== "track" ||
+      const view = contactDecisionView(w, side, pool);
+      const target = ctx.PlayState.resolveReceiverContact(view, targetId, id,
+        { kind: group.flight.cargoId ? "cargo" : undefined }).contact;
+      if (group.flight.mode === "strike" && (!target || !["track", "cargo"].includes(target.kind) ||
           w.time - Combat.contactEvidenceEpoch(target) > 180)) continue;
       const ownContacts = contactsFor(w, side).filter(c => c.ownerId === ship.id);
       const solution = Intercept.solve(ship, target, group.flight, w.time, w.bodies, ctx.interceptAPI(w), ownContacts);
       if (solution.status !== "found") {
         if (group.flight.mode === "strike" && solution.blockingBodyId &&
-            (ship.systems.surfaceAvoidance === false && SurfaceAvoidance.enabled(storedRulesVersion(w)) ||
+            ((ship.systems.surfaceAvoidance === false) ||
               group.flight.impactBodyId === solution.blockingBodyId)) continue;
         const staging = solution.blockingBodyId ?
           interceptStaging(w, ship, target, group.flight, solution.blockingBodyId, ownContacts) : null;
@@ -1966,12 +2205,7 @@ function* validateCommandsWork(w, side, command, { assess = true, requireAll = f
     (result.warnings ||= []).push(...postTerminal.map(postTerminalRouteWarning));
     const failures = forecast.paths.filter(path => ids.has(path.id) && path.failure &&
       path.failure.code !== "EXPECTED_SURFACE_LOSS" && !postTerminal.includes(path));
-    const physicalFuse = matchLaw(w).warheadProximityPolicy === "physical-hull-v1";
-    const issues = failures.filter(path => !(path.failure.terminalReason === "timeout" &&
-      (physicalFuse || Intercept.strikeReadiness(w.ships.find(s => s.id === path.id),
-        command.groups.find(g => g.shipIds.includes(path.id)).flight, w.time,
-        ctx.receiverCombatContacts(w.ships.find(s => s.id === path.id), [], w.time), ctx.interceptAPI(w)).reasons
-          .some(reason => ["no-fresh-ranged-track", "track-too-old"].includes(reason)))));
+    const issues = failures.filter(path => !((path.failure.terminalReason === "timeout")));
     if (issues.length) throw ctx.commandError(issues.map(path => {
       const issue = { ...path.failure, shipId: path.id,
         path: `groups[${command.groups.findIndex(g => g.shipIds.includes(path.id))}].flight` };
@@ -1981,10 +2215,9 @@ function* validateCommandsWork(w, side, command, { assess = true, requireAll = f
     }));
     for (const path of failures.filter(path => !issues.includes(path)))
       (result.warnings ||= []).push({ ...path.failure, shipId: path.id, code: "STRIKE_STANDING_INTENT_TIMEOUT",
-        message: physicalFuse ? "No physical detonation can be forecast. A live non-allied hull must be within 12 km; otherwise the strike continues until its timeout." :
-          "No usable ranged evidence in this terminal forecast; later delivery may activate this standing strike. The terminal route remains conditional, not clearance-verified." });
+        message: "No physical detonation can be forecast. A live non-allied hull must be within 12 km; otherwise the strike continues until its timeout." });
     result.strikeRoutes = forecast.paths.filter(path => ids.has(path.id)).map(path => ({
-      shipId: path.id, status: path.status, through: forecast.end, terminalReason: path.intercept?.execution?.terminalReason ?? null,
+      shipId: path.id, status: path.status, through: path.componentEnd ?? forecast.end, terminalReason: path.intercept?.execution?.terminalReason ?? null,
       conditional: !!path.failure }));
   }
   return result;
@@ -2004,7 +2237,8 @@ function* validateGoalDeparture(w, side, command, own, editedFlights, patternSta
     }
   }
   if (!departures.size) return;
-  const forecast = yield* ctx.projectFlight(w, side, command, 300, false, departures, { clearanceOnly: true, patternStages });
+  const forecast = yield* ctx.projectFlight(w, side, command, 300, false, departures,
+    { clearanceOnly: true, patternStages, partition: "selected" });
   const impacts = forecast.paths.filter(p => departures.has(p.id) && p.failure?.code === "PREDICTED_SURFACE_IMPACT");
   if (impacts.length) throw ctx.commandError(impacts.map(p => ({ ...p.failure, shipId: p.id,
     path: `groups[${command.groups.findIndex(g => g.shipIds.includes(p.id))}].flight`,
@@ -2052,18 +2286,15 @@ function interceptStaging(w, ship, target, flight, bodyId, contacts) {
   }
   return null;
 }
-function guidanceContacts(w, ship, fallback = w.intel[ship.side].contacts) {
-  if (ctx.rulesFor(w).version >= 20) return ctx.receiverCombatContacts(ship, [], w.time);
-  const flights = ship.flight.mode === "sequence" ? ship.flight.legs : [ship.flight];
-  return guidanceContactAliases(ship, flights.some(flight => flight.mode === "strike") ?
-    ctx.receiverCombatContacts(ship, [], w.time) : fallback);
+function guidanceContacts(w, ship) {
+  return ctx.receiverCombatContacts(ship, [], w.time);
 }
 function strikePhysicsShips(w) {
   return w.ships.filter(ship => {
     if (!ship.alive || ["complete", "failed"].includes(ship.flightProgress?.status)) return false;
     const legs = ship.flight.mode === "sequence" ?
       ship.flight.legs.slice(ship.flightProgress?.index ?? 0) : [ship.flight];
-    return legs.some(leg => leg.mode === "strike");
+    return ship.flightProgress?.breachTerminal?.mode === "strike" || legs.some(leg => leg.mode === "strike");
   });
 }
 function guidanceContactAliases(ship, contacts) {
@@ -2074,23 +2305,46 @@ function guidanceContactAliases(ship, contacts) {
     return inherited?.length ? { ...c, aliases: [...new Set([...(c.aliases || []), ...inherited])] } : c;
   });
 }
+const formationKey = (id, index) => `${index ?? "standalone"}:${id}`;
 function formationPlans(w, side, command, flightEdits, at = w.time, force = false) {
   const plans = new Map();
-  for (const group of new Set(flightEdits.values())) if (group.flight.mode === "formation") {
-    const { id } = group.flight;
-    if (group.conflict)
-      throw ctx.commandError([{ code: "FORMATION_CONFLICT", path: "groups.flight.id",
-        message: "Every hull sharing a formation ID must use the same flight specification.",
-        recovery: "Apply one formation patch to the explicit selection, or choose distinct IDs for independent approaches." }]);
+  for (const [source, group] of flightEdits) {
     if (group.continues && !force) continue;
-    const members = group.shipIds.map(id => w.ships.find(s => s.id === id && s.side === side));
-    const plan = Formation.plan(members, group.flight, at, {
-      acceleration, maxSpeed: ctx.rulesFor(w).maxSpeed, bodies: w.bodies, contacts: contactsFor(w, side),
-      matches: contactMatches, bodyPose: (id, time) => bodyPose(w.bodies, id, time), emergencyAvailable: ctx.emergencyAvailable(w), heat: ctx.formationHeat,
+    for (const [index, flight] of (source.flight.legs?.entries() ?? [[null, source.flight]])) {
+      if (flight.mode !== "formation") continue;
+      const activeMembers = force || !index ? source.shipIds : source.shipIds.filter(id => {
+        const ship = w.ships.find(s => s.id === id && s.side === side);
+        return !ship || index >= (captureSequenceProgress(ship, source.flight)?.index ?? 0);
+      });
+      if (!activeMembers.length) continue;
+      const key = formationKey(flight.id, index), groupIndex = command.groups.indexOf(source);
+      const path = `groups[${groupIndex}].flight${index === null ? "" : `.legs[${index}]`}`;
+      const { onFailure, ...spec } = flight, row = plans.get(key);
+      if (group.conflict || row && !ctx.sameMission(row.spec, spec))
+        throw ctx.commandError([{ code: "FORMATION_CONFLICT", path: `${path}.id`, legIndex: index,
+          message: "Every hull sharing a formation ID at this leg must use the same formation specification.",
+          recovery: "Apply one formation patch to the explicit selection, or choose distinct IDs for independent approaches." }]);
+      if (row) row.members.push(...activeMembers);
+      else plans.set(key, { spec, flight, index, path, members: [...activeMembers] });
+    }
+  }
+  for (const row of plans.values()) {
+    const { flight, path, index } = row;
+    if (index > 0) {
+      const issues = Formation.slotIssues(row.members, flight);
+      if (issues.length) throw ctx.commandError(issues.map(issue => ({ ...issue,
+        path: `${path}${issue.path.slice("flight".length)}`, legIndex: index })));
+      continue;
+    }
+    const members = row.members.map(id => w.ships.find(s => s.id === id && s.side === side));
+    const plan = Formation.plan(members, flight, at, {
+      acceleration, maxSpeed: ctx.rulesFor(w).maxSpeed, bodies: w.bodies,
+      resolveContact: id => ctx.PlayState.resolveReceiverContact(contactDecisionView(w, side), id, null, { kind: "track" }),
+      bodyPose: (id, time) => bodyPose(w.bodies, id, time), heat: ctx.formationHeat,
     });
-    if (plan.issues.length) throw ctx.commandError(plan.issues.map(issue => ({ ...issue,
-      path: `groups[${command.groups.findIndex(g => g.flight?.id === id && (!issue.shipId || g.shipIds.includes(issue.shipId)))}].${issue.path || "flight"}` })));
-    plans.set(id, plan);
+    if (plan.issues.length) throw ctx.commandError(plan.issues.map(issue => ({ ...issue, legIndex: index,
+      path: index === null ? path.replace(/\.flight$/, `.${issue.path || "flight"}`) : path })));
+    row.plan = plan;
   }
   return plans;
 }
@@ -2115,6 +2369,18 @@ function* applyCommandsWork(w, side, command, { assess = true, captain = false, 
     command = orders;
   }
   command = Commands.normalizeCaptainBriefings(Commands.normalizeHold(command));
+  if (captain && command.squadrons !== undefined)
+    throw ctx.commandError([{ code: "SQUADRON_AUTHORITY", path: "squadrons", message: "Only the commander can change squadron assignments.",
+      recovery: "Leave squadron mutations to the commander." }]);
+  if (captain && flightOperation?.add?.purpose !== "surface") {
+    for (const group of command?.groups || []) if (group.flight) for (const id of group.shipIds || []) {
+      const ship = w.ships.find(s => s.id === id && s.side === side);
+      if (ship && Commands.captainFlightLocked(ship, at))
+        throw ctx.commandError([{ code: "CAPTAIN_FLIGHT_LOCKED", shipId: id, path: "flight",
+          message: "Captain flight changes are locked during this commander pass.",
+          recovery: "Keep delegated system orders, or wait for the pass to end." }]);
+    }
+  }
   const departure = patternStage && !patternStages ? ctx.stagePatternDepartures(validationWorld, side, command, captain) : null;
   if (departure) command = departure.orders;
   patternStages ??= departure?.stages ?? [];
@@ -2144,21 +2410,24 @@ function* applyCommandsWork(w, side, command, { assess = true, captain = false, 
   if (ctx.Captains) for (const ship of w.ships) ctx.Captains.ensure(ship);
   const formations = formationPlans(topologyIds.length ? w : validationWorld, side,
     prepared.authored, prepared.flightEdits, at, !!flightOperation);
+  const held = new Set(command.hold);
+  const squadronEdits = !captain && (w.squadrons || command.squadrons?.length) ? new Map() : null;
   for (const group of prepared.expanded.groups || []) for (const id of group.shipIds) {
     const ship = w.ships.find(s => s.id === id);
     ctx.Captains?.ensure(ship);
+    const hadHold = !captain && !held.has(id) && Number.isFinite(ship.captain?.commanderHoldAt ?? ship.captain?.commanderHold?.at);
+    const previousFlight = ship.flight;
     const flightEdit = prepared.editFor(group), orders = flightOperation ? group : withoutContinuedFlight(group, flightEdit);
     const traceBefore = !captain && ctx.Captains ? ctx.Captains.traceFields(ship, orders) : null;
     const effective = !captain ? Commands.effectiveCaptainDirective(ship, group, at) : null;
     if (effective) ctx.Captains?.installCaptainProgram(ship, effective, at, ctx.rulesFor(w), w);
     else if (group.captain !== undefined) ctx.Captains?.assign(ship, group.captain, at, ctx.rulesFor(w));
-    if (Object.hasOwn(group, "damageResponse")) ship.damageResponse = group.damageResponse === null ? null :
-      { ...clone(group.damageResponse), armedAt: at, baseline: Object.fromEntries(ship.inventory.map(m => [m.id, m.hp])) };
     if (orders.flight) {
       if (!captain && patternStage && ship.patternDeparture?.status === "failed" &&
           !w.patterns?.instances.some(row => row.leadId === id && row.recall?.beforeLeadFlight === "recall"))
         delete ship.patternDeparture;
-      const request = plannedFlight(ship, group.flight, at, flightEdit, formations);
+      const progress = !flightOperation ? captureSequenceProgress(ship, group.flight) : undefined;
+      const request = plannedFlight(w, ship, group.flight, at, flightEdit, formations, progress);
       const flight = flightOperation && ctx.planMissionFlight(ship, flightOperation, flightOperation.removeOnly ? undefined : { flight: request });
       const next = flight?.next.order.flight || request;
       // Replacing a buried layer does not retask the current flight or reset its clocks.
@@ -2169,7 +2438,7 @@ function* applyCommandsWork(w, side, command, { assess = true, captain = false, 
           ctx.retireFlightResponseMissions(w, ship, missionChanges);
         if (flight) ctx.commitMissionFlight(ship, flight, w, intel);
         else {
-          ctx.setEffectiveFlight(w, ship, { flight: next }, intel);
+          ctx.setEffectiveFlight(w, ship, { flight: next, progress, retainActiveCapture: !!progress }, intel);
           if (ship.flightLayers) {
             if (!captain) for (const layer of ship.flightLayers.order.layers) if (layer.purpose === "withdrawal")
               ctx.record(w, "captain-return-cancelled", { side, shipId: ship.id, responseId: layer.ownerId, at, time: at, status: "cancelled",
@@ -2181,14 +2450,30 @@ function* applyCommandsWork(w, side, command, { assess = true, captain = false, 
           }
         }
         const first = next.mode === "sequence" ? next.legs[ship.flightProgress?.index ?? 0] : next;
-        if (!captain) ctx.armCaptureApproach(w, ship, first, at, true);
+        if (!captain && !progress) ctx.armCaptureApproach(w, ship, first, at, true);
       }
     }
     // Laser/shield module missions: hull patch, then explicit override resets, then module patches.
-    if (!captain && ctx.Captains && (group.systems || group.moduleMissions || group.resetModuleMissions))
+    const missionPatch = group.systems || group.moduleMissions || group.resetModuleMissions;
+    if (squadronEdits) {
+      const fields = ["sensor", "deceiver", "laser", "shield"].filter(field => Object.hasOwn(group.systems || {}, field));
+      for (const module of ship.inventory) if ((Object.hasOwn(group.moduleMissions || {}, module.id) ||
+          Commands.resetsModule(group, module)) && ["sensor", "deceiver", "laser", "shield"].includes(module.type) &&
+          !fields.includes(module.type)) fields.push(module.type);
+      if (orders.flight || fields.length) squadronEdits.set(id, { ...(orders.flight && { flight: ship.flightRevision ?? 0 }), fields });
+    }
+    const wasIdle = hadHold && missionPatch && Commands.taskSummary(ship, at).task === "idle-coast";
+    const captureEdits = hadHold && group.moduleMissions ? ship.inventory.filter(m =>
+      m.type === "capture" && m.hp > 0 && group.moduleMissions[m.id]?.mode === "capture").map(m => [m, m.captureState]) : null;
+    if (!captain && ctx.Captains && missionPatch)
       ctx.Captains.commanderMissionTransition(w, ctx.systemApi, ship, () => ctx.applySystemPatch(w, ship, group, { captain, missionChanges }));
     else ctx.applySystemPatch(w,ship,group,{captain, missionChanges, missionOperation:
       (missionOperation?.add || missionOperation?.remove)?.ownerShipId === id ? missionOperation : undefined});
+    if (hadHold && (ship.flight !== previousFlight || wasIdle && Commands.taskSummary(ship, at).task !== "idle-coast" ||
+        captureEdits?.some(([module, before]) => module.captureState !== before && module.captureState?.flight))) {
+      delete ship.captain.commanderHold;
+      delete ship.captain.commanderHoldAt;
+    }
     if (group.systems?.surfaceAvoidance === false && ctx.releaseWaivedSurfaceProtection(w, ship)) missionChanges?.push(id);
     if (effective) ctx.Captains?.fleetOrders(ship, orders, at, traceBefore, ctx.rulesFor(w), effective, w);
     if (w.strikes && ctx.StrikePlans && !ctx.StrikePlans.abortsHull(w, patternStrikeInstall, id))
@@ -2205,21 +2490,21 @@ function* applyCommandsWork(w, side, command, { assess = true, captain = false, 
       ship.captain.commanderHoldAt = at;
       // A hold streak lasts while the hull keeps one idle episode (or one installed flight); a same-boundary
       // reapplication adds no boundary.
-      const prev = ship.captain.commanderHold, same = prev?.turn === w.turn, stated = purposes.get(id);
+      const turn = w.planningSchedule?.[side]?.sideTurn ?? w.turn;
+      const prev = ship.captain.commanderHold, same = prev?.turn === turn, stated = purposes.get(id);
       const idle = Commands.taskSummary(ship, at);
       const streak = !!prev && (same || ((idle.task === "idle-coast" ? idle.idleSince : ship.flight?.startedAt) ?? -Infinity) <= prev.at);
       const kept = !stated && streak && prev.purpose && !(Number.isFinite(prev.reviewAt) && prev.reviewAt <= at) &&
-        !(Number.isFinite(prev.reviewTurn) && prev.reviewTurn <= w.turn) ? prev : null;
-      ship.captain.commanderHold = { since: streak ? prev.since : at, sinceTurn: streak ? prev.sinceTurn : w.turn,
-        at, turn: w.turn, boundaries: streak ? prev.boundaries + (same ? 0 : 1) : 1,
+        !(Number.isFinite(prev.reviewTurn) && prev.reviewTurn <= turn) ? prev : null;
+      ship.captain.commanderHold = { since: streak ? prev.since : at, sinceTurn: streak ? prev.sinceTurn : turn,
+        at, turn, boundaries: streak ? prev.boundaries + (same ? 0 : 1) : 1,
         purpose: stated ? stated.purpose.trim() : kept?.purpose ?? null, statedAt: stated ? at : kept?.statedAt ?? null,
         reviewAt: stated ? stated.untilTurn !== undefined ? null : at + (stated.reviewAfterSeconds ?? 3600) : kept?.reviewAt ?? null,
         reviewTurn: stated ? stated.untilTurn ?? null : kept?.reviewTurn ?? null };
     }
   }
   if (spawnPositions) return; // Publish only the final arrival cohort, never coincident or partly built hulls.
-  if (!captain && w.decisionCadence === "fixed-planning") (w.executionWindows ||= {})[side] = command.continueWindows ?? 1;
-  if (!captain) (w.rolloutRequests ||= {})[side] = { turn: w.turn,
+  if (!captain) (w.rolloutRequests ||= {})[side] = { turn: w.planningSchedule?.[side]?.sideTurn ?? w.turn,
     duration: command.duration ?? commandLimits(w).defaultDuration,
     windows: w.decisionCadence === "fixed-planning" ? command.continueWindows ?? 1 : 1 };
   if (patternInstall) PatternInstances.install(w, side, patternInstall);
@@ -2230,25 +2515,29 @@ function* applyCommandsWork(w, side, command, { assess = true, captain = false, 
   ctx.dockTargets(w);
   if (w.patterns) ctx.settlePatternDepartures(w);
   if (patternStrikeInstall && ctx.StrikePlans) ctx.StrikePlans.apply(w, ctx.systemApi, side, patternStrikeInstall);
+  if (!captain && preparedOut.wakeRules) w.planningSchedule[side].wakeRules = preparedOut.wakeRules;
+  if (command.squadrons?.length) Squadrons.installMutations(w, command.squadrons, preparedOut.squadrons);
+  if (squadronEdits) Squadrons.recordManual(w, side, squadronEdits);
+  Fleet.publishPassivePictures(w, ctx.systemApi, true);
   ctx.remember(w);
 }
   return {
     activeFlightNeedsArc, applyCommands, applyCommandsAsync, applyCommandsWork,
-    authoredFlightMembers, clockContactMetadata, commandLimits, commandTargetSources,
+    authoredFlightMembers, captureSequenceProgress, clockContactMetadata, commandLimits, commandTargetSources,
     conditionalRangeTimeout, conditionalStrikeTimeout, contactAliasIndex, contactClock,
     contactMatches, contactMetadataClockCursor, contactMetadataClockSlots, contactMetadataClocks,
     contactsFor, continuousGoalKind, copyPlanningGuidance, crossFixClockFields,
     detachedPlanningPictures, expandCommandShieldStagger, finishPlanning, finishPlanningAsync,
     flightGroups, flybyWindows, formationPlans, frameContactClock, frameContactClocks,
     freshPlanningIntel, groupAuthorship, groupModuleEntries, guidanceContactAliases,
-    guidanceContacts, interceptStaging, isContinuation, legacyPlanningWorld, measurementClockFields,
+    guidanceContacts, installSquadronFlight, interceptStaging, isContinuation, measurementClockFields,
     missingEvasionIdentity, observedContactsFor, officerFlightEdit, operationApproach,
     physicalStrikeTimeoutWarning, pictureScopedShips, plainCopy, plannedFlight, planningEndpoint,
     planningEvidenceWorld, planningIntelTemplate, planningPolicyHull, planningProjection,
     planningProjectionWork, postTerminalRouteRisk, postTerminalRouteWarning, prepareCommandGroups,
     previewPatternSlot, projectPatternDraft, provenanceClockFields, receiverTargetIssue,
-    resolveCommandContacts, sameSubmittedFlight, sequenceFailureBlocks, sequenceFailureLocation,
-    sidePlanningSurvey, standingInstanceTerminal, strikePhysicsShips, validateCommandShape,
+    resolveCommandContacts, contactDecisionView, sameSubmittedFlight, sequenceFailureBlocks, sequenceFailureLocation,
+    standingInstanceTerminal, strikePhysicsShips, validateCommandShape,
     validateCommands, validateCommandsAsync, validateCommandsWork, validateFlight,
     validateGoalDeparture, validateMissionContinuation, validateSubmission, validateSubmissionAsync,
     withoutContinuedFlight,

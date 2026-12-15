@@ -9,7 +9,7 @@ const { serveTools } = require("../officer-acp.cjs");
 const { strategy, fleetFit, facets } = require("./helpers/deployment-strategy.cjs");
 const clone = value => JSON.parse(JSON.stringify(value));
 const digest = value => crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex");
-async function fixture(t, { phase = "deployment", provider = "sdk", rulesVersion } = {}) {
+async function fixture(t, { phase = "deployment", provider = "sdk" } = {}) {
   const root = path.resolve(".test-work"); await fs.mkdir(root, { recursive: true });
   const dir = await fs.mkdtemp(path.join(root, "deployment-strategy-")), controller = path.join(dir, "controller");
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
@@ -19,7 +19,7 @@ async function fixture(t, { phase = "deployment", provider = "sdk", rulesVersion
   let time = Date.now(), run, lost = false, accepted = null, calls = [], providerCalls = 0;
   const current = { matchId, side: "a", buildId: "immutable-test-build", phase, turn: 0, time: 0,
     own: [], contacts: [], relic: {}, events: [], submitted: false, resolving: false,
-    rules: { version: rulesVersion, budget: 91, victoryTarget: 1, relicCount: 4, surveyDwell: 137, captureAltitude: 85,
+    rules: { version: 21, budget: 91, victoryTarget: 1, relicCount: 4, surveyDwell: 137, captureAltitude: 85,
       captureSpeed: 3, excavationDwell: 1400, captureDwell: 41, fixedPlanningWindow: 600, outerRadius: 9000000 },
     objectives: { target: 1, total: 4, score: { a: 0, b: 0 } },
     costs: { drive: 3, sensor: 7, capture: 5, laser: 6, shield: 4, deceiver: 8, warhead: 2 },
@@ -51,27 +51,21 @@ async function fixture(t, { phase = "deployment", provider = "sdk", rulesVersion
       try { return await runtime.step(); } finally { await runtime.close(); }
     } };
 }
-test("deployment v21 exposes missile eligibility without planning tools; v20 is unchanged", async t => {
-  for (const rulesVersion of [20, 21]) {
-    const f = await fixture(t, { rulesVersion });
-    let checked = false;
-    await f.step(async ({ tools }) => {
-      assert.equal(tools.preview_pattern, undefined);
-      assert.equal(tools.stage_pattern, undefined);
-      const topic = "missile-strike";
-      assert.equal(tools.get_rules.inputSchema.properties.topic.enum.includes(topic), rulesVersion === 21);
-      if (rulesVersion === 21) {
-        const result = await tools.get_rules.call({ topic });
-        assert.deepEqual(Object.keys(result), ["topic", "guide", "text"]);
-        assert.match(result.text, /open in planning/i);
-        assert.doesNotMatch(result.text, /preview_pattern|stage_pattern|orders\(/);
-      } else await assert.rejects(tools.get_rules.call({ topic }), error => error.issues[0].code === "TYPED_FIELD");
-      checked = true;
-      return {};
-    });
-    assert.ok(checked);
-    assert.equal(f.calls.filter(call => call.method === "POST").length, 0);
-  }
+test("deployment exposes strike fit requirements without opening planning tools", async t => {
+  const f = await fixture(t);
+  let checked = false;
+  await f.step(async ({ tools }) => {
+    assert.equal(tools.preview_pattern, undefined);
+    assert.equal(tools.stage_pattern, undefined);
+    const result = await tools.get_rules.call({ topic: "missile-strike" });
+    assert.deepEqual(Object.keys(result), ["topic", "guide", "text"]);
+    assert.match(result.text, /open in planning/i);
+    assert.doesNotMatch(result.text, /preview_pattern|stage_pattern|orders\(/);
+    checked = true;
+    return {};
+  });
+  assert.ok(checked);
+  assert.equal(f.calls.filter(call => call.method === "POST").length, 0);
 });
 test("SDK and ACP commanders receive actual current public context before their authored strategy and fleet choice", async t => {
   for (const provider of ["sdk", "acp"]) {
@@ -79,7 +73,9 @@ test("SDK and ACP commanders receive actual current public context before their 
     const result = await f.step(async ({ tools, prompt, publicBriefing }) => {
       const brief = JSON.parse(prompt.split("\n")[0]), pub = brief.publicBriefing;
       assert.equal(brief.game, undefined, "The common briefing supplies game framing once.");
-      assert.match(publicBriefing, /fictional 2D relic-retrieval game/);
+      assert.match(publicBriefing, /fictional 2D relic-retrieval strategy game/);
+      assert.match(brief.playProcess, /skilled opponent.*fleet design.*arrival trajectories.*sensing geometry.*tactical timing/);
+      assert.match(brief.playProcess, /zero simulated time.*arrival limits.*gateways and catalogue.*neutral starting reference/);
       assert.deepEqual(brief.template.ships.map(ship => ship.id), f.current.plan.ships.map(ship => ship.id));
       const fields = Object.keys(brief);
       assert.ok(fields.indexOf("publicBriefing") >= 0 && fields.indexOf("publicBriefing") < fields.indexOf("template"),
@@ -91,7 +87,7 @@ test("SDK and ACP commanders receive actual current public context before their 
       assert.deepEqual(pub.resources.moduleCosts, f.current.costs);
       assert.equal(pub.mechanics, undefined);
       assert.equal(pub.assemblyProcess, undefined);
-      assert.ok(!tools.get_rules.inputSchema.properties.topic.enum.includes("missile-strike"), "deployment has no strike planner");
+      assert.equal(tools.preview_pattern, undefined, "deployment has no strike planner");
       assert.match((await tools.get_rules.call({ topic: "capture" })).text, /layer 0.*qualification.*85 km.*3 km\/s.*1400 s.*41 s/);
       assert.match((await tools.get_rules.call({ topic: "survey" })).text, /137 effective evidence seconds/);
       let navigation = await tools.get_rules.call({ topic: "navigation" }), navigationText = navigation.text;
@@ -322,20 +318,41 @@ test("planning can recover its own recorded deployment plan after conversation c
   });
   assert.equal(deployed.phase, "waiting");
   Object.assign(f.current, { phase: "planning", submitted: false });
+  const retainReason = "Reconsider the second site when the survey arrives. ".repeat(5).trim();
   const planned = await f.step(async ({ tools, prompt }) => {
     const continuity = JSON.parse(prompt.split("\n").find(s => s.startsWith("Own action state:")).slice("Own action state:".length));
     assert.deepEqual(continuity.plan.read, { tool: "recovery_status", field: "deploymentPlan" });
+    assert.equal(continuity.plan.openingObjective, facets.objectivesAndDenial);
+    assert.equal(continuity.plan.openingReserve, facets.reservePurpose);
+    assert.equal(continuity.plan.lastNote, undefined);
     const recovered = (await tools.recovery_status.call({})).deploymentPlan;
     assert.deepEqual(recovered.strategy, deployed.deploymentStrategy.strategy);
     assert.deepEqual(recovered.fleetFit, deployed.deploymentStrategy.fleetFit);
     assert.equal(tools.deployment_strategy, undefined);
     const snapshotId = (await tools.situation.call({})).snapshotId;
     const draft = await tools.draft_edit.call({ snapshotId });
-    await tools.seal_draft.call({ draftId: draft.draftId, snapshotId, validate: true,
+    await tools.seal_draft.call({ draftId: draft.draftId, snapshotId, validate: true, retainReason,
       hypotheses: [{ claim: "The opposing fleet may scout a gateway." }] });
     return {};
   });
   assert.equal(planned.phase, "waiting", JSON.stringify(planned.lastError));
+  assert.ok(!JSON.stringify(f.accepted).includes("Reconsider"), "Private notes never enter a game command.");
+  for (const turn of [1, 2]) {
+    Object.assign(f.current, { turn, time: turn * 60, submitted: false });
+    const next = await f.step(async ({ tools, prompt }) => {
+      const { plan } = JSON.parse(prompt.split("\n").find(s => s.startsWith("Own action state:")).slice("Own action state:".length));
+      assert.equal(plan.lastNote.turn, 0);
+      assert.match(plan.lastNote.text, /^Reconsider.*\.\.\.$/);
+      assert.ok(plan.lastNote.text.length < retainReason.length);
+      const recovered = (await tools.recovery_status.call({})).deploymentPlan;
+      assert.deepEqual(recovered.recentNotes, [{ turn: 0, text: retainReason }]);
+      const { snapshotId } = await tools.situation.call({});
+      const draft = await tools.draft_edit.call({ snapshotId });
+      await tools.seal_draft.call({ draftId: draft.draftId, snapshotId, validate: true });
+      return {};
+    });
+    assert.equal(next.phase, "waiting", JSON.stringify(next.lastError));
+  }
 });
 test("a legacy already-journaled deployment reconciles without fabricating a retrospective strategy", async t => {
   const f = await fixture(t), filename = path.join(f.controller, "state.json");

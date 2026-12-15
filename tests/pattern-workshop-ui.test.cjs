@@ -6,7 +6,7 @@ const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { createGameServer } = require("../game-server.cjs");
 const { fakeProvider } = require("../pattern-compile.cjs");
-const { launch } = require("./helpers/browser.cjs");
+const { launch, findMapObject, shipOrder } = require("./helpers/browser.cjs");
 const Sortie = require("./fixtures/pattern-sortie.cjs");
 
 let chromium;
@@ -183,8 +183,8 @@ test("assembly distinguishes kits, compares form-up and deploys a selected forma
   const headingError = (a, b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
   const expectReady = async () => {
     await page.locator("#kitPattern").selectOption(`${launchable.id}:${launchable.revision}`);
-    await page.waitForFunction(() => /Stowed .* · Lead .*Form-up ≥/.test(document.querySelector("#kitReadout").textContent));
-    await page.locator("#focusDeployFormed").press("Enter");
+    await page.waitForFunction(() => /Rated acceleration: stowed .* lead .*Form-up estimate: ≥/s.test(document.querySelector("#kitReadout").dataset.tip));
+    assert.equal(await page.locator("#focusDeployFormed").isVisible(), false);
   };
   await expectReady();
   const offsetGeometry = await geometry();
@@ -206,17 +206,17 @@ test("assembly distinguishes kits, compares form-up and deploys a selected forma
   assert.ok(box.width <= 270 && box.x >= 0 && box.x + box.width <= 1920 && box.y + box.height <= 1080);
   await capture(page, "deploy-formed-radial-band", { keepPointer: true });
   await formed.press("Enter");
-  assert.doesNotMatch(await page.locator("#kitReadout").innerText(), /Draft · formed/);
+  assert.doesNotMatch(await page.locator("#kitReadout").innerText(), /Staged/);
   await page.locator("#kitPattern").selectOption(`${shortKit.id}:${shortKit.revision}`);
   const vacancyReasons = ["sw slot empty: transfer missing kit.", "Purchase limit: 8 modules of each kind per ship.",
     "Refund 1 point before buying this kit."];
   await page.waitForFunction(text => document.querySelector("#deployFormed").getAttribute("aria-description")?.includes(text), vacancyReasons[0]);
   assert.deepEqual((await formed.getAttribute("aria-description")).split("; "), vacancyReasons);
-  await page.locator("#focusDeployFormed").press("Enter");
+  assert.equal(await page.locator("#focusDeployFormed").isVisible(), false);
   assert.deepEqual(await ghostLabels(), ["ne · SLOT", "nw · SLOT", "se · SLOT", "sw · EMPTY"]);
   assert.equal(await formed.getAttribute("aria-disabled"), "true");
   await formed.press("Enter");
-  assert.doesNotMatch(await page.locator("#kitReadout").innerText(), /Draft · formed/);
+  assert.doesNotMatch(await page.locator("#kitReadout").innerText(), /Staged/);
   await formed.hover();
   await page.waitForFunction(text => [...document.querySelectorAll('[role="tooltip"]')].some(el => !el.hidden && el.textContent === text),
     vacancyReasons.join("\n"));
@@ -234,11 +234,11 @@ test("assembly distinguishes kits, compares form-up and deploys a selected forma
   const forwardOffsets = { ne: 1100, nw: 1100, se: -1100, sw: -1100 };
   await capture(page, "deploy-formed-slots");
   await formed.press("Enter");
-  await page.waitForFunction(() => document.querySelector("#kitReadout").textContent.includes("Draft · formed"));
+  await page.waitForFunction(() => document.querySelector("#kitReadout").textContent.includes("Staged"));
   await page.waitForFunction(() => document.querySelector("#deploy").getAttribute("aria-disabled") === "false");
+  await page.locator("#focusDeployFormed").press("Enter");
   assert.deepEqual(await ghostLabels(), ["ne · SLOT", "nw · SLOT", "se · SLOT", "sw · SLOT"]);
-  const armedStatus = page.locator("#kitReadout").getByText("Weapons", { exact: true });
-  await armedStatus.focus();
+  await page.locator("#kitReadout").focus();
   const posture = page.locator('[role="tooltip"]').filter({ hasText: /ne: No laser/ });
   await posture.waitFor();
   assert.match(await posture.innerText(), /Lead: .*ne: No laser[\s\S]*sw: No laser/s);
@@ -310,7 +310,7 @@ test("assembly distinguishes kits, compares form-up and deploys a selected forma
     return [map.left + x, map.top + y];
   }, a.own.find(h => h.id !== leadId && !slots.some(slot => h.id === slot.shipId)).id);
   await page.mouse.click(...marker);
-  await page.locator("#patternSortie > summary").press("Enter");
+  await shipOrder(page, "patterns");
   await page.locator("#sortiePattern").selectOption(`${kit.id}:${kit.revision}`);
   const preview = page.locator("#sortiePreview");
   await page.waitForFunction(() => /no detachable slots/.test(document.querySelector("#sortiePreview").getAttribute("aria-description")));
@@ -373,7 +373,7 @@ test("ship-local sortie previews, forecasts and stages an unchanged draft before
     return [map.left + x, map.top + y];
   });
   await page.mouse.click(...marker);
-  await page.locator("#patternSortie > summary").click();
+  await shipOrder(page, "patterns");
   await page.waitForFunction(() => document.querySelector("#sortieReadout").textContent === "No saved patterns");
   assert.match(await page.locator("#sortiePreview").getAttribute("aria-description"), /Select a saved formation/);
   const normal = await api("/import", saved);
@@ -386,7 +386,7 @@ test("ship-local sortie previews, forecasts and stages an unchanged draft before
   noDrive.roles[1].kit = noDrive.roles[1].kit.filter(m => m.kind !== "drive");
   const invalidRole = await api("/import", noDrive);
   await page.locator("#closeSortie").press("Escape");
-  await page.locator("#patternSortie > summary").press("Enter");
+  await shipOrder(page, "patterns");
   await page.waitForFunction(() => document.querySelector("#sortiePreview").getAttribute("aria-disabled") === "false");
   await page.locator("#continueRemaining").click();
   await page.locator("#sortiePattern").selectOption(`${heavy.id}:${heavy.revision}`);
@@ -426,8 +426,7 @@ test("ship-local sortie previews, forecasts and stages an unchanged draft before
   await page.locator("#sortieStage").click();
   assert.match(await page.locator("#sortieReadout").innerText(), /staged/);
   await capture(page, "sortie-staged");
-  await page.click("#duration-combobox");
-  await page.getByRole("option", { name: "1 minutes", exact: true }).click();
+  await page.selectOption("#duration", "60");
   assert.match(await page.locator("#sortieReadout").innerText(), /draft changed; preview again/);
   assert.equal(await page.locator("#sortieStage").getAttribute("aria-disabled"), "true");
   assert.equal(await page.locator("#roll").getAttribute("aria-disabled"), "true");
@@ -511,7 +510,7 @@ test("saved revision opens an exact-budget SYSTEM test, with separate deployment
     await page.locator('[data-source="b-pattern"][data-module="shield"]').first().click();
     await page.getByRole("button", { name: "Remove one shield" }).press("Enter");
     await page.locator("#patternKit > summary").press("Enter");
-    await page.waitForFunction(() => /Stowed .* · Lead /.test(document.querySelector("#kitReadout").textContent));
+    await page.waitForFunction(() => /Rated acceleration: stowed .* lead /.test(document.querySelector("#kitReadout").dataset.tip));
     const [header, redo, options, purchase, statusRow, kitCallout] = await Promise.all([
       "#deployment .instrument-heading", "#redoFleet", ".assembly-option-row", ".module-palette button", "#status", "#kitCallout",
     ].map(selector => page.locator(selector).first().boundingBox()));
@@ -535,15 +534,18 @@ test("saved revision opens an exact-budget SYSTEM test, with separate deployment
     await page.locator("#deploy").press("Enter");
     await page.waitForFunction(() => window.__systemUI.state.sortieStaged?.slots.length === 4);
     assert.equal(await page.evaluate(() => window.__systemUI.state.view.submitted), false);
-    await assertCalloutPlacement(page, "#sortieCallout", ".planner", "#closeSortie");
+    await assertCalloutPlacement(page, "#sortieCallout", "#shipCommandStrip", "#closeSortie");
     await capture(page, "p5-detach-callout");
     await page.locator("#closeSortie").press("Escape");
     assert.equal(await page.locator("#sortieCallout").isVisible(), false);
     assert.equal(await page.evaluate(() => window.__systemUI.state.sortieStaged.slots.length), 4);
     await page.locator("#focusShip").click();
+    await page.locator('#roll[aria-disabled="false"]').waitFor();
     await page.locator("#roll").click();
     await page.waitForFunction(() => window.__systemUI.state.view.turn === 1);
-    await page.locator("#patternSortie > summary").click();
+    await page.locator("#map").press("End");
+    await findMapObject(page, "b-pattern");
+    await shipOrder(page, "patterns");
     await page.waitForFunction(() => document.querySelector("#sortieReadout").textContent.includes("Effective"));
     await capture(page, "p5-in-flight");
     const accepted = await page.evaluate(() => {
@@ -571,7 +573,7 @@ test("saved revision opens an exact-budget SYSTEM test, with separate deployment
       if (view.turn !== turn) throw new Error("Skirmish unexpectedly advanced");
       accept(view);
     }, accepted);
-    await page.locator("#patternSortie > summary").press("Enter");
+    await shipOrder(page, "patterns");
     if (await page.locator("#continueRemaining").isEnabled()) await page.locator("#continueRemaining").click();
     await page.waitForFunction(() => {
       const control = document.querySelector("#sortieRecall");
@@ -589,6 +591,7 @@ test("saved revision opens an exact-budget SYSTEM test, with separate deployment
     await page.locator("#roll").press("Enter");
     await page.waitForFunction(() => window.__systemUI.state.view.turn === 2);
     await page.waitForFunction(() => window.__systemUI.state.view.saved !== false);
+    await page.locator("#map").press("End");
     if (await page.locator("#continueRemaining").isEnabled()) await page.locator("#continueRemaining").click();
     breakSave = true;
     await page.locator("#roll").click();
@@ -679,7 +682,7 @@ test("workshop pointer and keyboard gestures edit one variant, and Escape cancel
   await byButton(page, "Kit").click();
   assert.match(await page.locator(".kit-metrics").innerText(), /0\.28 km\/s²[\s\S]*8 pts/);
   assert.match(await page.locator(".role-usage").innerText(), /used by 4 slots/);
-  assert.match(await page.locator(".kit-band").innerText(), /Below ordinary thrust band/);
+  assert.match(await page.locator(".kit-band").innerText(), /Low thrust/);
   assert.match(await byButton(page, "Add Drive").getAttribute("data-tip"), /\+1 drive → 0\.44 km\/s²/);
   const addShield = byButton(page, "Add Shield");
   await addShield.dragTo(page.getByRole("group", { name: "Role kit" }));
@@ -793,7 +796,7 @@ test("workshop count commits preserve focus and save kits beyond the purchase li
   assert.equal(await byButton(page, "Add Laser").isEnabled(), true);
   await plus.click();
   assert.equal(await spin.inputValue(), "9");
-  assert.match(await page.locator("#kit-purchase-note").innerText(), /Above the 8-per-ship purchase limit: assemble by transfer or merge/);
+  assert.match(await page.locator("#kit-purchase-note").innerText(), /8\/ship buy cap.*transfer\/merge/i);
   assert.equal(await save.isEnabled(), true);
   await save.click(); await status(page, "Revision 2 · Saved");
   const [record] = (await api("")).rows;

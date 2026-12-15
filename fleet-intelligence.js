@@ -2,15 +2,18 @@
 const Combat = require("./combat-model.js");
 const Bubbles = require("./fleet-contact-bubbles.js");
 const Parameters = require("./ordinary-parameters.js");
-const ContactTargeting = require("./contact-targeting.js");
 const { devFlags: development } = require("./dev-flags.cjs");
-const bubbleRules = w => (w.rules?.version ?? w.rulesVersion ?? 0) >= 20;
 const hullPictures = new WeakMap();
 const hullLocals = new WeakMap();
 const pictureLocals = new WeakMap();
 const wrappedPictures = new WeakSet();
 const bubbleAdapters = new WeakMap();
 const tacticalPictures = new WeakMap(), tacticalImports = new WeakMap();
+const surveyRayExpiries = new WeakMap();
+const SURVEY_RETENTION_SECONDS = 1800;
+const surveyRayLive = (at, receivedAt) => at - receivedAt < SURVEY_RETENTION_SECONDS;
+const contactSupportAt = q => Math.max(Combat.contactEvidenceEpoch(q) ?? -Infinity,
+  q.deliveredAt ?? q.receivedAt ?? -Infinity);
 const bubbleFields = ["contacts", "bearings", "operations", "messages", "captureStatus", "seen", "survey", "surveyDirty",
   "contactAliases", "retiredContacts", "lastKnownContacts", "lastKnownContactsOmitted", "experimentFacts", "evidenceRevision"];
 const optionalBubbleFields = ["captureStatus", "survey", "surveyDirty", "retiredContacts",
@@ -94,7 +97,6 @@ function shipSide(w) {
   };
 }
 function settleBubbles(w) {
-  if (!bubbleRules(w)) return;
   const state = w.contactBubbles ||= Bubbles.create();
   let adapter = bubbleAdapters.get(w);
   if (!adapter) bubbleAdapters.set(w, adapter = {
@@ -134,6 +136,14 @@ function settleBubbles(w) {
       const contacts = Bubbles.unionContacts(contactLists, aliases, writable).map(writable);
       picture.contactAliases = aliases;
       picture.contacts = Object.fromEntries(contacts.map(q => [q.id, q]));
+      let sweeps;
+      for (const p of pictures) for (const id in p.tacticalSweeps) {
+        const mark = p.tacticalSweeps[id], q = picture.contacts[id];
+        if (q && contactSupportAt(q) <= mark.at && !(sweeps?.[id]?.at >= mark.at))
+          (sweeps ||= Object.create(null))[id] = mark;
+      }
+      if (sweeps) picture.tacticalSweeps = sweeps;
+      else delete picture.tacticalSweeps;
       touchContacts(picture);
       const bearings = new Map(), messages = new Map();
       const repeatedSeen = repeat("seen", picture.seen), repeatedOperations = repeat("operations", picture.operations),
@@ -229,13 +239,19 @@ function receiveBubble(w, ship, report, { at = w.time, arrivedAt = at, available
   if (report.kind === "contact") {
     if (intel.seen[report.id] && (!old || (old.stateEpoch ?? old.epoch) >= (data.stateEpoch ?? data.epoch))) return false;
     intel.seen[report.id] = true;
-    const prior = old?.observationId === data.observationId ? old : null;
+    const prior = data.observationId != null && old?.observationId === data.observationId ? old : null;
     touchContacts(intel);
     const received = { ...data, origin: data.origin || { observerId: report.originId, trackId: data.id },
       deliveredAt: prior?.deliveredAt ??
       (report.receiverLocal || report.originId === ship.id ? data.deliveredAt ?? availableAt : availableAt),
       provenance: prior?.provenance ?? data.provenance ?? { evidenceId: report.id, originId: report.originId,
         observedAt: report.observedAt, sentAt: report.sentAt, arrivedAt, availableAt } };
+    delete received.sweptClear; // Negative evidence is local to the receiving picture.
+    if (old?.lastOwnEchoAt > (received.lastOwnEchoAt ?? -Infinity)) received.lastOwnEchoAt = old.lastOwnEchoAt;
+    if (old?.sweptClear && contactSupportAt(received) <= old.sweptClear.at)
+      received.sweptClear = old.sweptClear;
+    if (intel.tacticalSweeps?.[data.id] && contactSupportAt(received) > intel.tacticalSweeps[data.id].at)
+      delete intel.tacticalSweeps[data.id];
     retainPassiveRays(w, intel, received, old, at);
     intel.contacts[data.id] = storedContact(received);
     let aliasesDirty = false;
@@ -261,7 +277,12 @@ function receiveBubble(w, ship, report, { at = w.time, arrivedAt = at, available
     const received = immutableRecord({ ...data, provenance: { evidenceId: report.id, originId: report.originId,
       observedAt: report.observedAt, sentAt: report.sentAt, arrivedAt, availableAt } });
     if (report.kind === "beacon") {
-      editRecordList(intel.bearings, records => records.push(received)); intel.surveyDirty = true;
+      if (surveyRayLive(at, received.receivedAt)) {
+        const rays = intel.bearings, expiry = surveyRayExpiries.get(rays);
+        if (expiry !== undefined && received.receivedAt < expiry) surveyRayExpiries.set(rays, received.receivedAt);
+        editRecordList(rays, records => records.push(received));
+      }
+      intel.surveyDirty = true;
     }
     else if (report.kind === "operation") intel.operations[`${report.originId}:${data.bodyId}`] = received;
     else if (report.kind === "message") editRecordList(intel.messages, records => records.push(received));
@@ -281,8 +302,12 @@ function rememberLastKnown(intel, contact, at, reason, mergedInto) {
   const summary = { id: contact.id, kind: contact.kind, layer: contact.layer ?? 0,
     measurementEpoch: Combat.contactEvidenceEpoch(contact), retiredAt: at, reason,
     ...(mergedInto ? { mergedInto } : {}) };
-  for (const key of ["x", "y", "vx", "vy", "epoch", "positionSigma", "velocitySigma", "bearing", "bearingSigma"])
+  for (const key of ["x", "y", "vx", "vy", "epoch", "positionSigma", "velocitySigma", "bearing", "bearingSigma", "sweptClear"])
     if (contact[key] !== undefined) summary[key] = contact[key];
+  if (intel.tacticalSweeps?.[contact.id]) {
+    summary.sweptClear = intel.tacticalSweeps[contact.id];
+    delete intel.tacticalSweeps[contact.id];
+  }
   const history = intel.lastKnownContacts ||= [];
   immutableRecord(summary);
   editRecordList(history, records => {
@@ -320,6 +345,36 @@ function retireBubbleContacts(w, byId = shipByIdMap(w)) {
       contacts[retained++] = contact;
     }
     contacts.length = retained;
+  }
+}
+function markSweptContacts(w, coverageFor) {
+  const bubbles = w.contactBubbles;
+  for (const group of bubbles.groups) {
+    const picture = group.picture, contacts = picture.contacts;
+    for (const id in contacts) {
+      const raw = contacts[id];
+      if (raw.kind !== "track" || raw.mergedInto || raw.supersededBy ||
+          !(w.time - contactSupportAt(raw) > 5)) continue;
+      const old = picture.tacticalSweeps?.[id] ?? raw.sweptClear;
+      if (old && w.time - old.at < 5) continue;
+      const position = playerContactState(raw, w.time);
+      let mark;
+      for (const index of group.members) {
+        const ship = Bubbles.hullFor(bubbles, index);
+        if (!Bubbles.live(ship) || (ship.layer ?? 0) !== (raw.layer ?? 0)) continue;
+        const evidence = coverageFor(w, ship, raw, position, contacts, old?.at);
+        if (evidence && (!mark || mark.coverage === "center" && evidence.coverage === "region")) mark = evidence;
+        if (mark?.coverage === "region") break;
+      }
+      if (!mark) continue;
+      if (borrowedPicture(picture)?.native.has(raw)) {
+        (picture.tacticalSweeps ||= Object.create(null))[id] = immutableRecord(mark);
+      } else {
+        const writable = writableContact(picture, raw);
+        writable.sweptClear = immutableRecord(mark);
+        storeContact(picture, writable);
+      }
+    }
   }
 }
 function transmitBubble(w, S, source, kind, data, recipients, { at = w.time } = {}) {
@@ -404,6 +459,10 @@ function ownedValue(value) {
   return result;
 }
 function storedContact(record) {
+  if (record.sweptClear && contactSupportAt(record) > record.sweptClear.at) {
+    const { sweptClear, ...refreshed } = record;
+    record = refreshed;
+  }
   try { return immutableRecord(ownedValue(record)); } catch (error) { if (error === ownedValue) return record; throw error; }
 }
 // Writers holding a stored contact replace it in its picture with a private copy before editing.
@@ -428,6 +487,7 @@ function setContact(picture, id, contact) {
 function deleteContact(picture, id) {
   if (!picture?.contacts || !Object.hasOwn(picture.contacts, id)) return;
   delete picture.contacts[id];
+  if (picture.tacticalSweeps) delete picture.tacticalSweeps[id];
   touchContacts(picture);
 }
 function setAlias(picture, fromId, toId) {
@@ -437,43 +497,80 @@ function setAlias(picture, fromId, toId) {
   else aliases[fromId] = toId;
   touchContacts(picture);
 }
-const passiveDirty = new WeakSet();
+const passiveDirty = new WeakSet(), passiveTrustDirty = new WeakSet(), passiveTrustWorlds = new WeakSet();
+function passiveTrustChanged(w, source) {
+  if (w.mode === "tactical") return; // The paused native runner applies its own order revision.
+  for (const ship of w.ships) if (ship.side === source.side && ship.alive) {
+    const picture = ensure(ship);
+    if (passiveTrustDirty.has(picture) || !Object.values(picture.contacts).some(q =>
+      q._passiveRays && (q.sourceId ?? q.observerId) === source.id || q._crossFix?.sourceIds?.includes(source.id))) continue;
+    passiveTrustDirty.add(picture);
+    passiveDirty.add(picture);
+    passiveTrustWorlds.add(w);
+  }
+}
 function retainPassiveRays(w, picture, data, previous, at) {
-  if (w.mode === "tactical" || w.rulesVersion < 18 || data.kind !== "bearing" || data.channel !== "scout" || data._crossFix) return;
+  if (w.mode === "tactical" || data.kind !== "bearing" || data.channel !== "scout" || data._crossFix) return;
   const ray = { ...measurement(data.measurement || data), kind: "bearing", channel: "scout",
     bearing: data.bearing, spectrum: data.spectrum, deliveredAt: data.deliveredAt ?? at,
     angularResolution: data.angularResolution, angularSpread: data.angularSpread, layer: data.layer };
   data._passiveRays = Combat.appendPassiveRay(previous?._passiveRays || data._passiveRays || [], ray, at);
   passiveDirty.add(picture);
 }
-function publishPassivePictures(w, S) {
-  if (w.mode === "tactical") return;
-  let config;
+function publishPassivePictures(w, S, trustOnly = false) {
+  if (w.mode === "tactical" || (trustOnly && !passiveTrustWorlds.has(w))) return;
+  passiveTrustWorlds.delete(w);
+  let config, byId;
   for (const ship of w.ships) {
     const picture = hullPictures.get(ship) || ship.receivedIntel;
-    if (!ship.alive || !picture || !passiveDirty.has(picture)) continue;
+    if (!ship.alive || !picture || !passiveDirty.has(picture) || (trustOnly && !passiveTrustDirty.has(picture))) continue;
     passiveDirty.delete(picture);
+    const force = passiveTrustDirty.delete(picture);
     const contacts = Object.values(picture.contacts).filter(q => q._passiveRays || q._crossFix)
       .map(q => writableContact(picture, q));
     const obs = { contacts };
     config ||= { ...S.SENSOR, rulesVersion: w.rulesVersion, signalPropagation: w.signalPropagation };
     Combat.publishPassiveFixes(obs, ship, w.time, config, {
       cacheOwner: picture, changed() { touchContacts(picture); },
+      excluded(receiver, id) {
+        const source = (byId ||= shipByIdMap(w)).get(id);
+        if (source?.side === receiver.side) return !!source.systems?.sensor?.excludeFromFusion;
+      },
       newContact() {
         return Combat.allocateContactId(ship.id,
           ship.receiverIdentityCounters ||= { contacts: 0, observations: 0, scans: 0 });
       },
-    });
+    }, force);
     for (const q of contacts) {
-      picture.contacts[q.id] = q;
-      if (bubbleRules(w)) storeContact(picture, q);
-      if (!bubbleRules(w)) {
-        const side = w.intel[ship.side].contacts, prior = findSideContact(side, ship.id, q.id);
-        const data = { ...q, ownerId: ship.id };
-        if (prior) side[side.indexOf(prior)] = data; else pushSideContact(side, data);
-      }
+      if (picture.contacts[q.id] === q) storeContact(picture, q);
+      else setContact(picture, q.id, q);
     }
   }
+}
+function sensorHealth(ship, at, receiver = ship) {
+  const picture = receiverPicture(receiver);
+  const contacts = (picture && borrowedPicture(picture)?.owner.contacts) ?? Object.values(picture?.contacts || {});
+  return Combat.sensorHealth(contacts, ship.id, at, !!ship.systems?.sensor?.excludeFromFusion);
+}
+function passiveVisible(ship, q) {
+  return !q._fusionExcluded || (q.sourceId ?? q.observerId) === ship.id;
+}
+function observationContacts(ship, contacts, at, copies) {
+  if (!copies) return Object.fromEntries(Object.entries(contacts)
+    .filter(([, q]) => !q.supersededBy && passiveVisible(ship, q)).map(([id, q]) => [id, playerContact(q, at)]));
+  let shared = copies.get(contacts);
+  if (!shared) {
+    shared = clone(Object.fromEntries(Object.entries(contacts).filter(([, q]) => !q.supersededBy && !q._fusionExcluded)
+      .map(([id, q]) => [id, playerContact(deliveredContact(ship, q), at)])));
+    copies.set(contacts, shared);
+  }
+  let own = shared;
+  if (ship.systems.sensor?.excludeFromFusion) for (const [id, q] of Object.entries(contacts)) {
+    if (!q._fusionExcluded || q.supersededBy || !passiveVisible(ship, q)) continue;
+    if (own === shared) own = { ...shared };
+    own[id] = playerContact(deliveredContact(ship, q), at);
+  }
+  return own;
 }
 function editRecordList(records, edit) {
   try { return edit(records); }
@@ -519,7 +616,6 @@ function surveyView(survey) {
   }
   return cached.view;
 }
-const exactAllies = w => (w.rules?.version ?? w.rulesVersion ?? 0) >= 19;
 function assignFriendlyFix(fix, source, at, ended) {
   fix.id = source.id; fix.layer = source.layer ?? 0;
   fix.x = source.x; fix.y = source.y; fix.vx = source.vx; fix.vy = source.vy;
@@ -540,7 +636,6 @@ function friendlyFrame(w, receiver, at = w.time) {
 }
 function refreshFriendlies(w, { at = w.time, receiver } = {}) {
   settleBubbles(w);
-  if (!exactAllies(w)) return;
   for (const ship of receiver ? [receiver] : w.ships) {
     if (endedHull(ship)) continue;
     const friendly = ship.receivedIntel?.friendly || (ensure(ship), ship.receivedIntel.friendly ||= {});
@@ -555,15 +650,15 @@ function observationRecord(ship, id) {
 const contactFields = ["id", "kind", "layer", "x", "y", "vx", "vy", "epoch", "receivedAt", "deliveredAt",
   "positionSigma", "velocitySigma", "covariance", "confidence", "bearing", "bearingSigma",
   "observations", "sourceId", "sensorSourceId", "channel", "receiverX", "receiverY", "exposureId", "scanId", "activity",
-  "stateEpoch", "measurementEpoch", "measurementRangeEstimateKm", "observationId", "evidenceIds", "evidenceIdsOmitted", "originReceiverId",
+  "stateEpoch", "measurementEpoch", "measurementRangeEstimateKm", "lastOwnEchoAt", "observationId", "evidenceIds", "evidenceIdsOmitted", "originReceiverId",
   "origin", "cargoOrigin", "aliases", "estimateReceiverId", "relayPath", "relayHops", "relayPathOmitted", "supersededBy",
   "mergedFrom", "lastMerge", "mergedInto", "retiredAt", "resolvedWith", "angularResolution", "angularSpread"];
 // Rules v18 received band evidence (absent on v17 contacts).
-contactFields.push("spectrum", "bands");
+contactFields.push("spectrum", "bands", "sweptClear");
 const reviewContactFields = ["id", "kind", "epoch", "measurementEpoch", "deliveredAt", "layer", "x", "y",
   "vx", "vy", "positionSigma", "velocitySigma", "bearing", "bearingSigma",
   "origin", "supersededBy", "mergedInto", "mergedFrom", "bands"];
-reviewContactFields.push("crossFix");
+reviewContactFields.push("crossFix", "sweptClear");
 const measurementFields = ["v", "observationId", "epoch", "receivedAt", "deliveredAt", "acceptedAt",
   "exposureAt", "sentAt", "transmitAt", "sourceId", "sensorSourceId", "originReceiverId", "sensorModuleIds",
   "exposureId", "scanId", "numericLayout", "noisePolicy", "sourcePhase", "phase", "topology", "sourceRevision",
@@ -585,15 +680,14 @@ function contact(c) {
   if (c.measurement) result.measurement = measurement(c.measurement);
   return result;
 }
-function passiveCrossFix(c) {
-  return c.channel === "passive-cross-fix" || c.provenance?.kind === "passive-cross-fix";
-}
-function retainReceiverMetadata(data, c) {
-  Object.assign(data, Combat.contactEstimator(c));
-  if (!c.crossFix) return;
-  data.crossFix = contactField(c.crossFix);
-  if (c.provenance?.kind === "passive-cross-fix")
-    data.provenance = { ...data.provenance, kind: c.provenance.kind, policy: c.provenance.policy };
+function planningContact(c) {
+  const out = contact(c), accepted = c.measurement ?? c._measurement;
+  for (const key of ["ownerId", "receiverId", "observerId", "sensorModuleIds", "measuredPower", "measuredSNR", "measuredNoise",
+    "crossFix", "shieldEvidence", "provenance", "observedExtent", "evidenceAge", "reportAge", "stale", "status",
+    "accelerationBound", "anchorEpoch", "bearingRate", "_estimateBase"])
+    if (c[key] !== undefined) out[key] = c[key];
+  if (accepted) out.measurement = measurement(accepted);
+  return out;
 }
 function ensure(ship) {
   const picture = hullPictures.get(ship);
@@ -604,45 +698,12 @@ function ensure(ship) {
   intel.friendly ||= {}; intel.seen ||= {};
   return intel;
 }
-// During one fleet advance, receive() is the only writer of the side contact
-// lists and never changes an entry's (ownerId, id). A per-array index table
-// keeps relay delivery linear without module-global state or re-entrancy collisions.
-const activeSideContactIndexes = new WeakMap();
-function sideContactIndex(contacts) {
-  let index = activeSideContactIndexes.get(contacts);
-  if (!index) return null;
-  if (index.size === 0 && contacts.length > 0) {
-    for (let i = 0; i < contacts.length; i++) {
-      const c = contacts[i], key = `${c.ownerId}|${c.id}`;
-      if (!index.has(key)) index.set(key, i);
-    }
-  }
-  return index;
-}
-function findSideContact(contacts, ownerId, id) {
-  const index = sideContactIndex(contacts);
-  if (!index) return contacts.find(c => c.id === id && c.ownerId === ownerId);
-  const at = index.get(`${ownerId}|${id}`);
-  return at === undefined ? undefined : contacts[at];
-}
-function pushSideContact(contacts, contact) {
-  const index = sideContactIndex(contacts);
-  contacts.push(contact);
-  if (!index) return;
-  const key = `${contact.ownerId}|${contact.id}`;
-  if (!index.has(key)) index.set(key, contacts.length - 1);
-}
 function originKey(origin) {
   return `${origin.observerId}\n${origin.trackId}`;
 }
-function origins(data) {
-  return data.origin ? [data.origin] : [];
-}
 function reportIdentity(w, source, data, kind = "contact") {
   if (Number.isSafeInteger(data.observationId)) return data.observationId;
-  const radio = w.fleetRadio ||= { pending: [], published: {} };
-  const table = bubbleRules(w) ? w.contactBubbles : { ids: radio.originIds ||= w.ships.map(h => h.id).sort(),
-    origins: radio.originWords ||= [] };
+  const table = w.contactBubbles ||= Bubbles.create();
   const origins = table.ids;
   let index = origins.indexOf(source.id);
   if (index < 0) { index = origins.length; origins.push(source.id); }
@@ -714,6 +775,9 @@ function playerContact(contact, at) {
   const state = playerContactState(contact, at);
   const result = {};
   for (const key of playerContactFields) result[key] = state[key] ?? null;
+  if (contact._fusionExcluded || contact.receiverLocal === true) result.receiverLocal = true;
+  if (contact.suspect === true) result.suspect = true;
+  if (contact.sweptClear) result.sweptClear = contact.sweptClear;
   if (contact.kind === "bearing")
     for (const key of ["x", "y", "vx", "vy", "positionSigma", "velocitySigma", "covariance"]) result[key] = null;
   const measurement = contact.measurement || contact._measurement;
@@ -750,186 +814,49 @@ function resolveContactId(ship, id) {
   while (aliases[id] && !visited.has(id)) { visited.add(id); id = aliases[id]; }
   return aliases[id] === null ? null : id;
 }
-function retireContact(w, ship, old, survivor, at = w.time) {
-  if (!old || old.id === survivor.id) return;
-  const intel = ensure(ship);
-  (intel.retiredContacts ||= {})[old.id] = { ...old, supersededBy: survivor.id, retiredAt: at };
-  (intel.contactAliases ||= {})[old.id] = survivor.id;
-  for (const origin of origins(old)) (intel.originContacts ||= {})[originKey(origin)] = survivor.id;
-  delete intel.contacts[old.id];
-  Bubbles.normalizeAliases(intel.contactAliases, new Set(Object.keys(intel.contacts)));
-  touchContacts(intel);
-  const prior = findSideContact(w.intel[ship.side].contacts, ship.id, old.id);
-  if (prior) { prior.supersededBy = survivor.id; prior.retiredAt = at; }
-}
-function promoteContact(w, ship, old, survivor) {
-  const intel = ensure(ship);
-  survivor.origin ||= { observerId: ship.id, trackId: survivor.id };
-  survivor.mergedFrom = [...new Set([...(survivor.mergedFrom || []), ...(old ? [old.id] : [])])];
-  if (old?.origin) survivor.aliases = [...new Set([...(survivor.aliases || []), old.id,
-    `fleet:${ContactTargeting.encodePair(old.origin.observerId, old.origin.trackId)}`])];
-  for (const origin of origins(survivor)) (intel.originContacts ||= {})[originKey(origin)] = survivor.id;
-  retireContact(w, ship, old, survivor);
-}
 function receive(w, ship, report, { at = w.time, arrivedAt = at, availableAt = at } = {}) {
   if (Number.isSafeInteger(report.data.observationId) && report.id !== report.data.observationId)
     report = { ...report, id: report.data.observationId };
-  if (bubbleRules(w)) { settleBubbles(w); return receiveBubble(w, ship, report, { at, arrivedAt, availableAt }); }
-  if (!Number.isFinite(arrivedAt) || !Number.isFinite(availableAt) || availableAt < arrivedAt ||
-      !Number.isFinite(at) || availableAt > at + 1e-8)
-    throw new Error("Fleet evidence cannot be available before physical arrival or after its receiver epoch.");
-  // Only raw passive observations travel between receivers; each receiver fits its own range.
-  if (report.kind === "contact" && !report.receiverLocal && passiveCrossFix(report.data)) return false;
-  const seen = ship.receivedIntel?.seen || {}, hasMeasurement = report.kind === "contact" && report.data.measurement;
-  const fresh = !seen[report.id];
-  if (!fresh && (!hasMeasurement || !report.receiverLocal)) return false;
-  const input = hasMeasurement ? contact(report.data) : report.data;
-  const origin = report.kind === "contact" ? report.data.origin ||
-    { observerId: report.receiverLocal ? ship.id : report.originId, trackId: report.data.id } : null;
-  const knownOrigins = origin ? [origin] : [];
-  const bindings = ship.receivedIntel?.originContacts || {};
-  for (const id of report.data.aliases || []) {
-    const address = Combat.fleetContactAddress(id);
-    if (address) knownOrigins.push({ observerId: address[0], trackId: address[1] });
-  }
-  const boundIds = knownOrigins.map(o => bindings[originKey(o)]).filter(Boolean);
-  const boundId = boundIds.find(id =>
-    ship.receivedIntel?.contacts?.[resolveContactId(ship, id)]?.origin?.observerId === ship.id) || boundIds[0];
-  const localId = origin ? resolveContactId(ship, boundId ||
-    (report.receiverLocal ? report.data.id : origin.observerId === ship.id ? origin.trackId :
-      `report:${origin.observerId}:${origin.trackId}`)) : report.data.id;
-  const oldContact = report.kind === "contact" && ship.receivedIntel?.contacts?.[localId];
-  const priorMeasurement = oldContact?.observationId === report.data.observationId ? oldContact : undefined;
-  const originalProvenance = priorMeasurement?.provenance ||
-    !fresh && oldContact?.observationId === report.data.observationId && oldContact.provenance;
-  const receiptProvenance = { evidenceId: report.id, originId: report.originId,
-    observedAt: report.observedAt, sentAt: report.sentAt, arrivedAt,
-    ...(w.signalPropagation === "instant-v1" ? { availableAt } : {}) };
-  let data = { ...copyContact(input),
-    provenance: originalProvenance || receiptProvenance };
-  if (report.receiverLocal) retainReceiverMetadata(data, report.data);
-  if (priorMeasurement?.measurement)
-    data.measurement = priorMeasurement.measurement;
-  else if (!fresh && oldContact?.observationId === data.observationId && oldContact.measurement)
-    data.measurement = oldContact.measurement;
-  const intel = ensure(ship);
-  if (fresh) intel.seen[report.id] = true;
-  if (report.kind === "contact") {
-    // A report remains a source-frame estimate, not a new independent observation.
-    data.id = localId;
-    data.estimateReceiverId = input.estimateReceiverId ?? origin.observerId;
-    data.origin = oldContact?.origin || origin;
-    for (const o of knownOrigins) {
-      const other = bindings[originKey(o)];
-      if (other && other !== localId) retireContact(w, ship, intel.contacts[other], data, at);
-    }
-    intel.originContacts ||= {};
-    intel.originContacts[originKey(data.origin)] = localId;
-    if (oldContact?.numericMutable && !Object.isFrozen(oldContact) && data.kind === "bearing") {
-      for (const key of Object.keys(data)) oldContact[key] = data[key];
-      data = oldContact;
-    }
-    data.deliveredAt = originalProvenance?.availableAt ?? (fresh ? availableAt :
-      priorMeasurement?.provenance?.availableAt ?? oldContact?.deliveredAt ?? data.deliveredAt ?? availableAt);
-    retainPassiveRays(w, intel, data, oldContact, at);
-    noteExperimentMeasurement(ship, data, at);
-    const old = intel.contacts[data.id];
-    if (!old || (report.receiverLocal || (observationEpoch(old) ?? -Infinity) <= (observationEpoch(data) ?? -Infinity)) &&
-        (old.epoch ?? -Infinity) <= (data.epoch ?? -Infinity)) {
-      intel.contacts[data.id] = data;
-      touchContacts(intel);
-      if (!report.receiverLocal) {
-        const contacts = w.intel[ship.side].contacts, prior = findSideContact(contacts, ship.id, data.id);
-        const delivered = { ...copyContact(data), ownerId: ship.id };
-        if (prior) Object.assign(prior, delivered); else pushSideContact(contacts, delivered);
-      }
-    }
-  } else if (report.kind === "beacon") {
-    immutableRecord(data);
-    editRecordList(intel.bearings, records => {
-      records.push(data);
-      const sameChannel = records.filter(b => b.anchored === data.anchored);
-      if (sameChannel.length > 1024) {
-        const oldest = sameChannel[0];
-        records.splice(records.indexOf(oldest), 1);
-        delete intel.seen[oldest.provenance.evidenceId];
-      }
-    });
-    intel.surveyDirty = true;
-  }
-  else if (report.kind === "operation") {
-    const key = `${report.originId}:${data.bodyId}`, old = intel.operations[key];
-    if (!old || old.receivedAt <= data.receivedAt) intel.operations[key] = immutableRecord(data);
-  }
-  else if (report.kind === "message") editRecordList(intel.messages, records => records.push(immutableRecord(data)));
-  else if (report.kind === "capture-status") storeCaptureStatus(intel.captureStatus ||= {}, immutableRecord(data));
-  else if (report.kind === "friendly") {
-    const old = intel.friendly[report.originId];
-    if (!old || old.epoch <= data.epoch) intel.friendly[report.originId] = {
-      ...data, ...(old?.threat && !data.threat ? { threat: old.threat } : {}) };
-  } else if (report.kind === "friendly-threat") {
-    const friendly = intel.friendly[report.originId] ||= { id: report.originId };
-    if (!friendly.threatProvenance || friendly.threatProvenance.observedAt <= data.provenance.observedAt) {
-      friendly.threat = data.threat;
-      friendly.threatProvenance = { ...data.provenance, availableAt };
-    }
-  } else throw new Error("Unknown fleet intelligence report kind.");
-  return fresh;
+  settleBubbles(w);
+  return receiveBubble(w, ship, report, { at, arrivedAt, availableAt });
 }
-function transmit(w, S, source, kind, data, recipients, { at = w.time } = {}) {
-  if (bubbleRules(w)) return transmitBubble(w, S, source, kind, data, recipients, { at });
-  if (kind === "friendly" && exactAllies(w)) return;
-  if (kind === "contact" && passiveCrossFix(data)) return;
-  const observedAt = observationEpoch(data) ?? data.receivedAt ?? at;
-  const id = reportIdentity(w, source, data, kind);
-  if (kind === "contact") {
-    if (data.crossFix !== undefined || data.provenance !== undefined) {
-      data = { ...data };
-      delete data.crossFix; delete data.provenance;
-    }
-  }
-  if (kind === "contact") data = { ...data,
-    origin: data.origin || { observerId: source.id, trackId: data.id } };
-  if (kind === "contact") {
-    const path = [...(data.relayPath || []), source.id];
-    data = { ...data, relayPath: path.slice(-8), relayHops: (data.relayHops || 0) + 1,
-      relayPathOmitted: (data.relayPathOmitted || 0) + Math.max(0, path.length - 8) };
-  }
-  const state = w.fleetRadio ||= { pending: [], published: {} };
-  const key = `${source.id}:${kind}:${kind === "contact" ? originKey(data.origin) : data.id || data.evidenceId || id}`;
-  if (state.published[key] === id) return;
-  const report = { id, kind, originId: source.id, observedAt, sentAt: at, data: copyContact(data) };
-  const receivers = w.ships.filter(s => s.alive && s.side === source.side && s.id !== source.id &&
-      S.Space.sameLayer(s, source) && (!recipients || recipients.includes(s.id)));
-  state.published[key] = id;
-  receive(w, source, kind === "contact" ? { ...report, receiverLocal: true } : report, { at });
-  for (const receiver of receivers) {
-    const pending = { ...report, receiverId: receiver.id, layer: S.Space.layer(source),
-      receiverSegment: receiver.layerSegment || receiver.segment || 0, x: source.x, y: source.y };
-    if (w.signalPropagation === "instant-v1") receiveAndFuse(w, S, receiver, pending, { at, arrivedAt: at, availableAt: at });
-    else {
-      if (state.pending.length >= 100000) throw new Error("Fleet radio pending-report safety limit exceeded.");
-      state.pending.push(pending);
-    }
-  }
+function transmit(w, S, source, kind, data, recipients, context) {
+  return transmitBubble(w, S, source, kind, data, recipients, context);
 }
 function sensorReport(w, S, report, processedContact, context = {}) {
   const id = report.data.observerId || report.data.ownerId;
   const source = w.ships.find(s => s.id === id && s.alive);
   if (!source) return;
-  const data = report.type === "contact" ?
-    bubbleRules(w) ? processedContact : contact(processedContact) : report.data;
+  const data = report.type === "contact" ? processedContact : report.data;
   transmit(w, S, source, report.type, data, undefined, context);
   if (report.type === "contact") processedContact.observationId = data.observationId;
+}
+function pruneSurveyBearings(received, at) {
+  const rays = received?.bearings;
+  if (rays?.length && !surveyRayLive(at, surveyRayExpiries.get(rays) ?? -Infinity)) {
+    let first = Infinity;
+    const retained = [];
+    for (const ray of rays) if (surveyRayLive(at, ray.receivedAt)) {
+      retained.push(ray);
+      first = Math.min(first, ray.receivedAt);
+    }
+    if (retained.length !== rays.length) received.bearings = retained;
+    surveyRayExpiries.set(received.bearings, first);
+  }
+}
+function trimSurveyBearings(w) {
+  for (const hull of w.ships) pruneSurveyBearings(hullPictures.get(hull) ?? hull.receivedIntel, w.time);
 }
 function surveyReceiverAt(w, S, ship, at) {
   if (!Number.isFinite(at)) throw new Error("Receiver fusion requires a finite absolute epoch.");
   const received = ensure(ship);
+  pruneSurveyBearings(received, at);
+  // Expiry retires raw evidence, not published last-known fixes. Preserve the
+  // fusion cadence: the next delivered/merged survey reassesses its live evidence.
   if (!received.surveyDirty) return false;
   const previous = received.survey;
   const intel = { nextId: 1, ...(received.survey || {}),
-    bearings: received.bearings.slice(), contacts: [] };
-  if (S.copySurveyState) S.copySurveyState(intel);
+    bearings: received.bearings, contacts: [] };
   S.triangulate(w, ship.side, { at, intel, ships: [], announce: false });
   const { bearings, contacts, ...survey } = intel;
   received.survey = survey; received.surveyDirty = false;
@@ -949,69 +876,11 @@ function receiveAndFuse(w, S, ship, report, context = {}) {
   const fresh = receive(w, ship, report, context);
   return fresh;
 }
-function advance(w, S, frame, context = {}) {
-  const owned = [];
-  for (const side of ["a", "b"]) {
-    const list = w.intel?.[side]?.contacts;
-    if (list && !activeSideContactIndexes.has(list)) {
-      activeSideContactIndexes.set(list, new Map());
-      owned.push(list);
-    }
-  }
-  try { return advanceScoped(w, S, frame, context); }
-  finally { for (let i = 0; i < owned.length; i++) activeSideContactIndexes.delete(owned[i]); }
-}
-function advanceScoped(w, S, frame, context) {
+function advance(w, S, frame, dt = 0, sweepCoverage) {
   refreshFriendlies(w);
-  if (bubbleRules(w)) return advanceBubbles(w, S, frame);
-  const state = w.fleetRadio ||= { pending: [], published: {} };
-  // Tactical fire control already transports raw sensor observations. Do not
-  // broadcast its fused remote tracks again as independent measurements.
-  if (frame) for (const c of frame.contacts || []) {
-    if (c.numericMutable) continue;
-    const ship = w.ships.find(s => s.id === c.ownerId && s.alive);
-    if (!ship) continue;
-    const data = contact(S.contactClock(c, w.engagement?.originTime || 0));
-    retainReceiverMetadata(data, c);
-    const originId = data.sourceId || data.sensorSourceId || ship.id;
-    receive(w, ship, { id: reportIdentity(w, ship, data), kind: "contact",
-      originId, receiverLocal: true, observedAt: data.measurementEpoch ?? data.epoch,
-      sentAt: data.measurement ? w.time : data.deliveredAt, data });
-  }
-  for (const ship of w.ships.filter(s => s.alive)) {
-    ensure(ship);
-    if (!exactAllies(w) && w.time >= (ship.nextFleetReport ?? 0)) {
-      transmit(w, S, ship, "friendly", { id: ship.id, name: ship.name, layer: S.Space.layer(ship),
-        x: ship.x, y: ship.y, vx: ship.vx, vy: ship.vy, epoch: w.time });
-      ship.nextFleetReport = w.time + 60;
-    }
-  }
-  const pending = [];
-  for (const report of state.pending) {
-    const ship = w.ships.find(s => s.id === report.receiverId);
-    if (!ship?.alive || S.Space.layer(ship) !== report.layer || (ship.layerSegment || 0) !== report.receiverSegment) continue;
-    if (Math.hypot(ship.x - report.x, ship.y - report.y) > S.RULES.lightSpeed * (w.time - report.sentAt) + 1e-8) {
-      pending.push(report); continue;
-    }
-    let arrivedAt = w.time;
-    if (context.poseAt && Number.isFinite(context.from)) {
-      let lo = Math.max(report.sentAt, context.from), hi = w.time;
-      const reached = at => {
-        const pose = context.poseAt(ship.id, at);
-        return pose && S.Space.layer(pose) === report.layer &&
-          Math.hypot(pose.x - report.x, pose.y - report.y) <= S.RULES.lightSpeed * (at - report.sentAt);
-      };
-      if (reached(lo)) hi = lo;
-      else for (let i = 0; i < 48; i++) { const mid = (lo + hi) / 2; if (reached(mid)) hi = mid; else lo = mid; }
-      arrivedAt = hi;
-    }
-    receive(w, ship, report, { arrivedAt, availableAt: w.time });
-  }
-  state.pending = pending;
-  publishPassivePictures(w, S);
-  for (const ship of w.ships) if (ship.alive && ship.receivedIntel?.surveyDirty) surveyReceiverAt(w, S, ship, w.time);
+  return advanceBubbles(w, S, frame, dt, sweepCoverage);
 }
-function advanceBubbles(w, S, frame) {
+function advanceBubbles(w, S, frame, dt, sweepCoverage) {
   const settlement = frame && Combat.frameSettlement(frame);
   if (settlement) {
     adoptTacticalPictures(w, frame, settlement);
@@ -1036,12 +905,14 @@ function advanceBubbles(w, S, frame) {
   radio.pending = retained;
   publishPassivePictures(w, S);
   retireBubbleContacts(w, byId);
+  if (sweepCoverage && Math.floor(w.time * 2 + 1e-8) > Math.floor((w.time - dt) * 2 + 1e-8))
+    markSweptContacts(w, sweepCoverage);
   surveyBubbles(w, S, byId);
 }
 function surveyBubbles(w, S, byId = shipByIdMap(w)) {
   for (const group of w.contactBubbles.groups) {
     const ship = byId.get(w.contactBubbles.ids[group.members[0]]);
-    if (hullPictures.get(ship)?.surveyDirty) surveyReceiverAt(w, S, ship, w.time);
+    if (ship) surveyReceiverAt(w, S, ship, w.time);
   }
 }
 function adoptTacticalPictures(w, frame, settlement) {
@@ -1061,6 +932,10 @@ function adoptTacticalPictures(w, frame, settlement) {
     for (const q of owner.contacts) {
       if (q.mergedInto) continue;
       native.add(q);
+      const mark = picture.tacticalSweeps?.[q.id] ?? picture.contacts[q.id]?.sweptClear;
+      if (mark && contactSupportAt(q) <= mark.at) {
+        (picture.tacticalSweeps ||= Object.create(null))[q.id] = mark;
+      } else if (picture.tacticalSweeps?.[q.id]) delete picture.tacticalSweeps[q.id];
       picture.contacts[q.id] = q;
       if (picture.contactAliases && Object.prototype.hasOwnProperty.call(picture.contactAliases, q.id)) {
         delete picture.contactAliases[q.id];
@@ -1090,6 +965,17 @@ function adoptTacticalPictures(w, frame, settlement) {
 function borrowedPicture(picture) {
   return tacticalPictures.get(picture) || tacticalPictures.get(picture.contacts);
 }
+const sweepPublications = new WeakMap();
+function sweepPublication(picture, q) {
+  const contact = publishedContact(picture, q), sweptClear = picture.tacticalSweeps?.[q.id];
+  if (!sweptClear) return contact;
+  let published = sweepPublications.get(contact);
+  if (published?.sweptClear !== sweptClear) {
+    published = { ...contact, sweptClear };
+    sweepPublications.set(contact, published);
+  }
+  return published;
+}
 function publishedContact(picture, q) {
   const borrowed = borrowedPicture(picture);
   if (!borrowed || !borrowed.native.has(q) && !q._measurement) return q;
@@ -1101,11 +987,11 @@ function publishedContact(picture, q) {
   return projection;
 }
 function deliveredContact(ship, q) {
-  return publishedContact(ensure(ship), q);
+  return sweepPublication(ensure(ship), q);
 }
 function receiverContacts(ship) {
   const picture = ensure(ship);
-  return Object.values(picture.contacts).filter(q=>!q.supersededBy&&!q.mergedInto)
+  return Object.values(picture.contacts).filter(q=>!q.supersededBy&&!q.mergedInto&&passiveVisible(ship, q))
     .map(q=>publishedContact(picture,q));
 }
 function publishTacticalPictures(w, frame) {
@@ -1116,14 +1002,18 @@ function publishTacticalPictures(w, frame) {
     if (visited.has(picture)) continue;
     visited.add(picture);
     const borrowed = borrowedPicture(picture);
-    if (!borrowed && !settlement) continue;
+    if (!borrowed && !settlement && !picture.tacticalSweeps) continue;
     for (const [id, q] of Object.entries(picture.contacts)) {
       const contact = publishedContact(picture, q);
       const projected = contact === q && q._measurement && settlement ? settlement.project(q, ship.id) : contact;
-      if (projected === q && !q._measurement && isSnapshotRecord(q)) continue;
+      const sweptClear = picture.tacticalSweeps?.[id] ?? q.sweptClear;
+      if (projected === q && !q._measurement && isSnapshotRecord(q) && sweptClear === q.sweptClear) continue;
       picture.contacts[id] = immutableRecord(Combat.copyPublication({ ...projected,
-        ...Combat.contactEstimator(q), _estimateBase: Combat.retainContactEstimate(projected) }, isSnapshotRecord));
+        ...Combat.contactEstimator(q), _estimateBase: Combat.retainContactEstimate(projected),
+        ...(sweptClear && contactSupportAt(projected) <= sweptClear.at && { sweptClear })
+      }, isSnapshotRecord));
     }
+    delete picture.tacticalSweeps;
     if (borrowed) tacticalPictures.delete(borrowed.contacts);
     tacticalPictures.delete(picture);
   }
@@ -1151,7 +1041,7 @@ function publishedContacts(intel) {
   const borrowed = !!borrowedPicture(intel), stored = Object.values(intel.contacts || {}), entries = [];
   let shared = true;
   for (const q of stored) {
-    const contact = publishedContact(intel, q);
+    const contact = sweepPublication(intel, q);
     if (borrowed && contact !== q || snapshotRecords.has(q)) entries.push(publishedRecord(contact));
     else {
       shared = false;
@@ -1178,6 +1068,12 @@ function snapshot(ship, { reviewOnly = false, includeFriendly = true, at } = {})
     bearingHistoryLimitPerChannel: 1024 } :
     { contacts: [], bearings: [], operations: [], messages: [], friendly: [] };
   if (!reviewOnly && intel?.captureStatus) result.captureStatus = Object.values(intel.captureStatus).map(recordView);
+  if (intel && Object.values(intel.contacts || {}).some(q => q._fusionExcluded && !passiveVisible(ship, q))) {
+    result.contacts = result.contacts.filter(q => {
+      const source = intel.contacts[q.id];
+      return !source || passiveVisible(ship, source);
+    });
+  }
   if (Number.isFinite(at)) result.contacts = result.contacts.map(contact => playerContact(contact, at));
   if (!reviewOnly && intel?.retiredContacts) {
     result.retiredContacts = clone(Object.fromEntries(Object.entries(intel.retiredContacts)
@@ -1199,12 +1095,12 @@ function snapshot(ship, { reviewOnly = false, includeFriendly = true, at } = {})
   return result;
 }
 function receiverMembers(w, ship) {
-  const state = w.contactBubbles, group = bubbleRules(w) && state && Bubbles.groupFor(state, ship.id);
+  const state = w.contactBubbles, group = state && Bubbles.groupFor(state, ship.id);
   return group ? group.members.map(i => state.ids[i]) : [ship.id];
 }
 function reviewContacts(intel) {
   const stored = Object.values(intel.contacts || {});
-  return clone(stored.map(q => publishedContact(intel, q)).map(contact =>
+  return clone(stored.map(q => sweepPublication(intel, q)).map(contact =>
     Object.fromEntries(reviewContactFields.filter(key => contact[key] !== undefined).map(key => [key, contact[key]]))))
     .filter(contact => !contact.supersededBy).map(contact => {
       delete contact._numericEvidenceIds;
@@ -1264,11 +1160,11 @@ function planningHullEvidence(ship, useLivePicture, fallback) {
   const { seen, ...evidence } = picture ? { ...picture, friendly: ship?.receivedIntel?.friendly } : fallback ?? {};
   return evidence;
 }
-function planningIntelligence(ship, intel, planningSurvey) {
+function planningIntelligence(ship, intel) {
   return {
-    survey: planningSurvey ?? intel?.survey,
+    survey: intel?.survey,
     bearings: intel?.bearings,
-    operations: planningSurvey?.operations ?? Object.values(intel?.operations ?? {}),
+    operations: Object.values(intel?.operations ?? {}),
     contactAliases: contactAliasesOf(ship),
     friendly: Object.values(intel?.friendly ?? {}),
   };
@@ -1332,14 +1228,14 @@ function advanceAt(w, S, context) {
     throw new Error("Fleet advance requires the current committed absolute epoch.");
   return advance(w, S, context.frame, context);
 }
-module.exports = { contact, measurement, ensure, receive, receiveAndFuse, transmit, sendAddressed, deliverAddressed, addressedPeers, receiverMembers,
+module.exports = { contact, planningContact, measurement, ensure, receive, receiveAndFuse, transmit, sendAddressed, deliverAddressed, addressedPeers, receiverMembers,
   sensorReport, advance, advanceAt, snapshot, observationRecord,
   receiverPicture, ensureSurvey, contactsOf, contactOf, contactAliasesOf, retiredContactsOf, originContactOf, friendlyOf, friendliesOf,
   setFriendlyFix,   withoutIntel, withFriendly, detachForPlanning, planningHullEvidence, planningIntelligence, inheritChildContacts,
   rebindChildContacts, stripForPlanning, installPlanningIntel, setProjectedIntel, setProjectedContacts, projectPlanningIntel,
-  settleBubbles, publishTacticalPictures, deliveredContact, writableContact, storeContact, setContact, deleteContact, setAlias, receiverContacts, playerContact, playerContactState, reportIdentity, publishPassivePictures,
+  settleBubbles, markSweptContacts, publishTacticalPictures, deliveredContact, writableContact, storeContact, setContact, deleteContact, setAlias, receiverContacts, playerContact, playerContactState, reportIdentity, publishPassivePictures, passiveTrustChanged, passiveVisible, sensorHealth, observationContacts,
   refreshFriendlies, friendlyFrame,
   isSnapshotRecord,
-  observationEpoch, currentContact, resolveContactId, promoteContact,
-  surveyReceiverAt, surveyBubbles, editRecordList, storeRecord: immutableRecord, cargoOrigin,
+  observationEpoch, currentContact, contactSupportAt, resolveContactId,
+  surveyReceiverAt, surveyBubbles, trimSurveyBearings, surveyRayLive, editRecordList, storeRecord: immutableRecord, cargoOrigin,
   encodingMetrics: () => ({ ...encoding }) };

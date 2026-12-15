@@ -10,6 +10,7 @@ const { EventEmitter } = require("node:events");
 const { PassThrough, Writable } = require("node:stream");
 const { atomicJSON } = require("./durable-store.cjs");
 const { cloneJSON } = require("./json-snapshot.js");
+const { schemaBytes } = require("./tools/schema-bytes.cjs");
 const json = value => JSON.stringify(value);
 const bytes = value => Buffer.byteLength(value);
 const estimate = n => Math.ceil(n / 4);
@@ -17,7 +18,8 @@ const digest = value => crypto.createHash("sha256").update(value).digest("hex");
 const clone = value => cloneJSON(value);
 const MODEL = "audit-no-model";
 const SOURCES = ["agent-surface-audit.cjs", "AGENTS.md", "system-acp-player.cjs", "commander-tool-contract.cjs",
-  "agent-surface-format.cjs", "agent-rules-pages.cjs", "agent-reflection-schema.cjs",
+  "agent-surface-format.cjs", "agent-rules-pages.cjs", "agent-reflection-schema.cjs", "provider-schema.cjs",
+  "order-tool-registry.cjs", "closed-tool-schema.cjs", "tools/schema-bytes.cjs",
   "commander-map.cjs", "agent-snapshots.cjs", "planning-clock.cjs", "officer-decision-aid.cjs",
   "officer-sdk.cjs", "officer-acp.cjs", "officer-policy.cjs", "officer-providers.cjs", "officer-context.cjs",
   "play-state.js", "play-commands.js", "system-player-run.cjs", "captain-orders.js", "captain-model.js",
@@ -25,7 +27,7 @@ const SOURCES = ["agent-surface-audit.cjs", "AGENTS.md", "system-acp-player.cjs"
   ".github/agents/cbeams-player.md", ".github/agents/cbeams-captain.md"];
 
 class Pack {
-  constructor(out) { this.out = out; this.items = []; this.contracts = []; this.calls = []; this.prompts = []; this.returns = new Map(); this.documentation = new Map(); }
+  constructor(out) { this.out = out; this.items = []; this.contracts = []; this.editors = []; this.calls = []; this.prompts = []; this.returns = new Map(); this.documentation = new Map(); }
   async write(filename, value) {
     const text = typeof value === "string" || Buffer.isBuffer(value) ? value : json(value);
     await fs.mkdir(path.dirname(path.join(this.out, filename)), { recursive: true });
@@ -43,15 +45,25 @@ class Pack {
     if (acp !== undefined) item.variants = [{ transport: "ACP", ...await this.write(file.replace(/\.txt$/, ".acp.txt"), acp) }];
     this.prompts.push(item); return item;
   }
+  editor(namespace, phase, callbacks) {
+    const before = this.contracts.find(c => c.namespace === namespace && c.phase === phase).sdkTools;
+    const sdkTools = callbacks.map(({ handler, ...tool }) => tool);
+    const changed = sdkTools.filter(t => !before.some(old => old.name === t.name && json(old) === json(t)));
+    const next = { namespace, phase, ...schemaBytes(sdkTools), changed };
+    if (!this.editors.some(c => c.namespace === namespace && c.phase === phase && json(c) === json(next))) this.editors.push(next);
+  }
   contract(namespace, phase, callbacks) {
     const sdkTools = callbacks.map(({ handler, ...tool }) => clone(tool));
+    const sizes = schemaBytes(sdkTools);
     const mcpTools = sdkTools.map(({ name, description, parameters }) => ({
       name: name.slice(namespace.length + 1), description, inputSchema: parameters,
     }));
-    const record = { namespace, phase, sdkTools, mcpTools, bytes: bytes(json(sdkTools)),
-      estimatedTokens: estimate(bytes(json(sdkTools))), mcpBytes: bytes(json(mcpTools)),
-      estimatedMcpTokens: estimate(bytes(json(mcpTools))), toolCount: sdkTools.length,
-      toolSizes: sdkTools.map((t, i) => ({ name: t.name, bytes: bytes(json(t)), estimatedTokens: estimate(bytes(json(t))),
+    const record = { namespace, phase, sdkTools, mcpTools, bytes: sizes.raw,
+      estimatedTokens: estimate(sizes.raw), mcpBytes: bytes(json(mcpTools)),
+      estimatedMcpTokens: estimate(bytes(json(mcpTools))), expandedBytes: sizes.expanded,
+      estimatedExpandedTokens: estimate(sizes.expanded), toolCount: sdkTools.length,
+      toolSizes: sdkTools.map((t, i) => ({ name: t.name, bytes: sizes.toolSizes[i].raw, expandedBytes: sizes.toolSizes[i].expanded,
+        estimatedTokens: estimate(sizes.toolSizes[i].raw),
         mcpBytes: bytes(json(mcpTools[i])), descriptionTextBytes: bytes(t.description), schemaBytes: bytes(json(t.parameters)) })) };
     const old = this.contracts.find(c => c.namespace === namespace && c.phase === phase);
     if (old) assert.deepEqual(old.sdkTools, sdkTools, `${namespace}/${phase} contract changed within capture`);
@@ -101,9 +113,10 @@ class Pack {
     }
     await this.write("tools.json", { units: "UTF-8 JSON bytes; approximate tokens = ceil(bytes/4), not provider accounting",
       naming: "Actual SDK callback configuration (handler omitted by JSON); actual ACP tools/list uses unprefixed name and inputSchema. Injected clients record both production adapters; no model or native service was contacted.",
-      phases: this.contracts });
+      phases: this.contracts, editors: this.editors });
     await this.write("tools.md", "# Native tool contracts\n\nApproximate tokens = ceil(UTF-8 bytes / 4). SDK configuration includes permission/terminal flags; functions have no JSON bytes. MCP equivalents appear in tools.json. Phase totals count the complete SDK array once, including read_context_result.\n\n" +
-      this.contracts.map(c => `## ${c.namespace} / ${c.phase}\n\n${c.bytes} bytes; ~${c.estimatedTokens} tokens; ${c.toolCount} tools.\n\n` +
+      this.contracts.map(c => `## ${c.namespace} / ${c.phase}\n\n${c.bytes} raw bytes (~${c.estimatedTokens} tokens); ` +
+        `${c.expandedBytes} bytes with local references inlined (~${c.estimatedExpandedTokens} tokens); ${c.toolCount} tools.\n\n` +
         c.sdkTools.map(t => `### ${t.name}\n\n${bytes(json(t))} bytes; ~${estimate(bytes(json(t)))} tokens.\n\n\`\`\`json\n${JSON.stringify(t, null, 2)}\n\`\`\`\n`).join("\n")).join("\n"));
     await this.write("calls.json", this.calls);
     const missing = this.contracts.flatMap(c => c.mcpTools.filter(t =>
@@ -221,6 +234,7 @@ function recorder(pack, root, namespace) {
         const result = await tool.handler(args);
         const value = await pack.result(namespace, label.phase, group, name, args, result);
         assert.equal(result.resultType, expected, `${namespace}/${name}: ${json(value)}`);
+        if (name === "open_program_editor" && expected === "success") pack.editor(namespace, label.phase, currentTools);
         return value;
       };
       emit({ type: "assistant.turn_start", data: {} });
@@ -309,7 +323,7 @@ function fakeClock() {
     setTimeout: () => ({ unref() {} }), clearTimeout() {} };
 }
 
-async function fixture(root, { loaded = false, experiment = true } = {}) {
+async function fixture(root, { loaded = false, experiment = true, budget = 25 } = {}) {
   const clock = fakeClock(), { createGameServer } = require("./game-server.cjs");
   const model = { ...S, deploy(w, side, plan) {
     S.deploy(w, side, plan);
@@ -338,7 +352,7 @@ async function fixture(root, { loaded = false, experiment = true } = {}) {
   const token = JSON.parse(html.match(/window.CBEAMS_BUILD=(\{.*?\});/)[1]).token;
   const response = await fetch(url + "/api/system/matches", { method: "POST",
     headers: { "Content-Type": "application/json", "X-Cbeams-Token": token },
-    body: json({ budget: 25, seed: 1573, relicSeed: 73, rulesVersion: 20, executionWindow: 60,
+    body: json({ budget, seed: 1573, relicSeed: 73, rulesVersion: 21, executionWindow: 60,
       planningClock: { initialSeconds: 600, incrementSeconds: 90 }, controllers: { a: "external", b: "external" } }) });
   const made = await response.json(); assert.equal(response.status, 201, json(made));
   const players = Object.fromEntries(["a", "b"].map(side => [side, { url, matchId: made.matchId, ...made.players[side] }]));
@@ -423,8 +437,7 @@ async function deploy(c, f, { full = false, phase = "deployment", promptName = "
 }
 
 async function inspections(call, o, { captain = false, indexesOnly = false, facetsOnly = false } = {}) {
-  for (const kind of facetsOnly ? [] : Play.kinds) {
-    if (captain && kind === "board") continue;
+  for (const kind of facetsOnly ? [] : captain ? Play.receiverKinds : Play.kinds) {
     await call("inspect", { kind }, `inspect:${kind}`);
   }
   if (indexesOnly) return;
@@ -449,6 +462,10 @@ async function quietPlanning(pack, c, f) {
     await inspections(call, o);
     await call("inspect", { kind: "ship", id: o.own[0].id, facet: "escape" }, "errors", "failure");
     await call("get_rules", { topic: "officers" });
+    await call("preview_pattern", {}, "errors", "failure");
+    await call("stage_pattern", {}, "errors", "failure");
+    await call("coordinate_salvo", { snapshotId: state.snapshotId }, "errors", "failure");
+    await call("list_squadron_playbooks", {});
     const invalid = await call("orders", { snapshotId: state.snapshotId, stage: true, changes: [{ hulls: [o.own[0].id],
       actions: [{ action: "coast", ...Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`unknownField${i}`, true])) }] }] }, "errors", "failure");
     assert.equal(invalid.compacted, undefined, "A multi-field rejection must fit without automatic paging");
@@ -467,6 +484,9 @@ async function quietPlanning(pack, c, f) {
     await call("open_program_editor", { snapshotId: state.snapshotId });
     const draft = await call("edit_program", { snapshotId: state.snapshotId, hulls: ids,
       program: { briefing: "Audit fixture: retain assigned tasks and report uncertainty; no strategic conclusion." } });
+    const binding = { snapshotId: state.snapshotId, draftId: draft.draftId };
+    const squadron = await call("configure_squadron", { ...binding, op: "upsert", name: "Audit", shipIds: ids });
+    await call("configure_squadron", { ...binding, op: "remove", id: squadron.id });
     await call("orders", { draftId: draft.draftId, snapshotId: state.snapshotId, stage: true, changes: [{ hulls: [ids[0]],
       actions: [{ action: "fire", settings: { enabled: false } }] }] });
     await call("seal_draft", { draftId: draft.draftId, snapshotId: state.snapshotId, hash: "wrong-revision" }, "errors", "failure");
@@ -627,7 +647,7 @@ async function loadedMatch(pack, root) {
 async function captainSurfaces(pack, root) {
   const Orders = require("./captain-orders.js"), Officers = require("./officer-policy.cjs");
   const Providers = require("./officer-providers.cjs");
-  const w = S.create(1573, 73, { budget: 25, rulesVersion: 20 });
+  const w = S.create(1573, 73, { budget: 25, rulesVersion: 21 });
   for (const side of ["a", "b"]) S.deploy(w, side, S.observe(w, side).plan);
   for (const [i, hull] of w.ships.entries())
     Object.assign(hull, { layer: 0, x: -3000000 + i * 10000, y: 0, vx: 10, vy: 0 });
@@ -714,6 +734,7 @@ async function captainSurfaces(pack, root) {
     for (const kind of ["action"]) assert.ok(kinds.has(kind), `Missing Decision1 ${kind} prompt`);
     await pack.prompt("prompt:decision1/routine-action", json(requests),
       "Decision1 watch; one finite bound-action choice, including all legal targets, produced by the real policy and provider wire adapter.");
+    questionMode = "wake";
     for (const [phase, task] of [
       ["captain-default", { defaultWake: [{ id: "own-alert", description: "Fixture own hardware review." }] }],
       ["captain-compilation", { compile: true, planning: true }],
@@ -722,7 +743,7 @@ async function captainSurfaces(pack, root) {
       p = packet();
       p.captainTask = task;
       if (task.defaultWake) {
-        p.standingOrders = { ...p.standingOrders, authority: { flightModes: [], systems: ["shield", "laser"] } };
+        p.standingOrders = { ...C.standingOrders(), authority: { flightModes: [], systems: ["shield", "laser"] } };
         p.fleetDirective = { program: p.standingOrders };
       }
       native.set(phase, task.compile ? task.planning ? "planning-compilation" : "text-compilation" : "default-wake", async ({ call }) => {
@@ -779,6 +800,17 @@ async function ordinarySurfaces(pack, root) {
     await deploy(c, f, { phase: "deployment-ordinary", promptName: "deployment:ordinary" });
     await c.step("planning-ordinary", "turn:ordinary", async ({ call }) => {
       const { snapshotId } = await call("situation", {});
+      const hulls = (await f.call("a")).own.map(s => s.id);
+      const { draftId } = await call("orders", { snapshotId, stage: true,
+        changes: [{ hulls, actions: [{ action: "coast" }] }] });
+      const validation = await call("validate_draft", { draftId, snapshotId, detail: true });
+      const gap = validation.warnings.find(row => row.code === "NO_PREPARED_REFLEXES");
+      const { tool, arguments: args } = gap.ships[0].correctiveCall;
+      assert.equal(args.stage, true);
+      assert.equal(args.draftId, draftId);
+      const staged = await call(tool, args);
+      assert.equal(staged.draftId, draftId);
+      assert.ok(staged.revision > validation.revision);
       await call("concede", { snapshotId });
     });
   } finally { await c.close(); await f.close(); }
@@ -789,7 +821,7 @@ function contextText() {
 
 Commanders play Relic Run through game tools in one persistent SDK/ACP conversation; captains use ship tools for one receiver. SDK exposes namespace-name callbacks; ACP binds the shared MCP catalogue under that namespace. Review each stable ID for fitness-for-purpose and efficiency (target ≥9/10), preserving decisions and evidence. Grouped variants require a score that covers the weakest variant.
 
-The optional Fischer planning clock defaults to 2700+90 in experiments. Only an attended, unsealed planning decision consumes it. Deployment, execution and downtime do not. At zero the server retains standing orders and discards drafts; no defeat. The developer measured about 118s/decision for Sol in r4 against a 90s increment, mostly native compaction. Historical planning contracts were about 339KB before tool-diet and 128KB after it. This pack measures current bytes, NOT model tokens, compaction time or gameplay latency. Tokens = ceil(UTF-8 bytes/4); image tokens and provider wire traffic remain unknown.
+The optional Fischer planning clock defaults to 1200+90 through experimentMatchOptions. Only an attended, unsealed planning decision consumes it. Fixed planning grants the increment at the first decision and 600 s sync boundaries, not mid-window wakes. At zero the server retains standing orders and discards drafts; no defeat. The host keeps experiment deadlines out of the player's clock display and warnings. The developer measured about 118s/decision for Sol in r4 against a 90s increment, mostly native compaction. Historical planning contracts were about 339KB before tool-diet and 128KB after it. This pack measures current bytes, NOT model tokens, compaction time or gameplay latency. Tokens = ceil(UTF-8 bytes/4); image tokens and provider wire traffic remain unknown.
 
 Hard constraints (AGENTS.md): use delivered own evidence only; never inject hidden truth into player input. Preserve complete evidence/intelligence behind lossless pages, finite budgets, typed command coverage and structured diagnostics with corrective calls. Humans and AI use the same commands; production and injected providers get identical toolsets. Drafts require player review and explicit normal sealing; no fast-submit/auto-seal. Captains get own hull, delivered bubble picture, directive and bounded authority, never fleet-wide truth or another captain's memory. Native SDK/ACP manage compaction: no manual compaction, rolling token gate, replacement session or READY turn. Keep receipt reconciliation and required same-session experiment debriefs. Preserve player autonomy; strategy advice remains optional. Do not remove intelligence to save tokens.
 
@@ -816,7 +848,7 @@ async function generate({ out }) {
     const files = await Promise.all(SOURCES.map(async file => ({ file, sha256: digest(await fs.readFile(path.join(__dirname, file))) })));
     const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: __dirname, encoding: "utf8" }).trim();
     return await pack.finish({ commit, sourceHashes: files, noModel: true, seed: 1573, relicSeed: 73,
-      rulesVersion: 20, budget: 25, nativeClient: "injected SDK/ACP connections; production adapters and localhost MCP handlers",
+      rulesVersion: 21, budget: 25, nativeClient: "injected SDK/ACP connections; production adapters and localhost MCP handlers",
       limitations: ["Byte/token estimates are not provider tokenization.", "Seeded carrier encounter is initial fixture setup, not natural acquisition.",
         "Provider-internal framing/native tokenization is unavailable; no native SDK runtime or ACP process/model was launched.",
         "Scripted reflection schema submissions are format fixtures, not authentic player debriefs."] });
@@ -833,4 +865,4 @@ if (require.main === module) {
       phases: summary.contracts, largest: summary.largest.map(({ id, bytes, estimatedTokens }) => ({ id, bytes, estimatedTokens })) }, null, 2));
   }).catch(error => { console.error(error.stack); process.exitCode = 1; });
 }
-module.exports = { generate };
+module.exports = { generate, Pack, fixture, controller, deploy };

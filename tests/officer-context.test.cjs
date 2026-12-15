@@ -133,7 +133,7 @@ test("Copilot context discovery uses the exact model and refuses missing or unkn
   await assert.rejects(copilotModelLimits("test", {}, undefined, request), { code: "CAPTAIN_CONFIGURATION" });
 });
 test("watch compaction fits large received histories without changing directive or source evidence", () => {
-  const w = S.create(1573, 12, { rulesVersion: 19 });
+  const w = S.create(1573, 12, { rulesVersion: 21 });
   for (const side of ["a", "b"]) S.deploy(w, side, S.initialPlan(side, w.entryBearings[side], w.arrival));
   const ship = w.ships[0], p = { ...C.observation(w, S, ship), standingOrders: C.standingOrders(), events: ["contacts"], actions: [], hpLoss: 0 };
   p.contacts = Array.from({ length: 1000 }, (_, i) => ({ id: `contact-${i}`, layer: 0, x: i, y: 0,
@@ -490,15 +490,18 @@ test("stopped callback gates and errors stay bounded without conversation accoun
   } finally { await bridge.close(); }
 });
 test("G14 regression: Decision1 combat reviews with hundreds of retained hypotheses fit under half the input limit", async () => {
-  const w = S.create(1573, 12, { rulesVersion: 19 });
+  const w = S.create(1573, 12, { rulesVersion: 21 });
   for (const side of ["a", "b"]) S.deploy(w, side, S.initialPlan(side, w.entryBearings[side], w.arrival));
   const ship = w.ships.find(s => s.side === "b");
-  const intel = require("../fleet-intelligence.js").ensure(ship);
+  const Fleet = require("../fleet-intelligence.js");
+  w.time = 600;
+  Fleet.settleBubbles(w);
+  const intel = Fleet.ensure(ship);
   const digest = i => (i * 2654435761 >>> 0).toString(16).padStart(8, "0").repeat(8);
   const lineage = n => Array.from({ length: n }, (_, i) => ({ observerId: `b-${1 + i % 14}`, trackId: `contact-b-${1 + i % 14}-${i}` }));
   const covariance = [[1234.567891, 12.3456789, 0.123456, 0.0123], [12.3456789, 1234.567891, 0.0123, 0.123456],
     [0.123456, 0.0123, 3.21987654, 0.001234], [0.0123, 0.123456, 0.001234, 3.21987654]];
-  const hypothesis = i => ({ id: `contact-${ship.id}-${i}`, kind: i % 3 ? "ranged" : "bearing", layer: 1,
+  const hypothesis = i => ({ id: `contact-${ship.id}-${i}`, kind: i % 3 ? "track" : "bearing", layer: ship.layer,
     x: 104512.123456789 + i * 977.31, y: -3001.987654321 - i * 311.7, vx: 12.3456789, vy: -4.987654321, epoch: 500 + i % 60,
     receivedAt: 560, deliveredAt: 560, positionSigma: 41.23456789, velocitySigma: 0.7654321, covariance,
     confidence: .8765, bearing: 1.234567891, bearingSigma: .0123456789,
@@ -506,14 +509,12 @@ test("G14 regression: Decision1 combat reviews with hundreds of retained hypothe
     evidenceIds: Array.from({ length: 12 }, (_, j) => digest(i * 31 + j)), lineage: lineage(i % 7 ? 20 : 120),
     measurement: { bearing: 1.234567891, range: 98765.4321, snr: 12.3456789, receiverX: 1234.5678, receiverY: 8765.4321 },
     provenance: { evidenceId: digest(i), originId: `b-${1 + i % 14}`, observedAt: 500, arrivedAt: 560, digest: digest(i + 1) } });
-  for (let i = 0; i < 300; i++) intel.contacts[`contact-${ship.id}-${i}`] = hypothesis(i);
+  for (let i = 0; i < 300; i++) Fleet.setContact(intel, `contact-${ship.id}-${i}`, hypothesis(i));
   intel.retiredContacts = Object.fromEntries(Array.from({ length: 60 }, (_, i) =>
     [`retired-${i}`, { ...hypothesis(1000 + i), id: `retired-${i}`, lineage: lineage(200), supersededBy: `contact-${ship.id}-0`, retiredAt: 400 }]));
-  intel.contactAliases = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`retired-${i}`, `contact-${ship.id}-0`]));
+  for (let i = 0; i < 60; i++) Fleet.setAlias(intel, `retired-${i}`, `contact-${ship.id}-0`);
   for (let i = 0; i < 40; i++) intel.operations[`op-${i}`] = { id: `op-${i}`, kind: "sensor", shipId: `b-${1 + i % 14}`,
     epoch: 10 * i, provenance: { originId: `b-${1 + i % 14}`, digest: digest(i) }, note: "x".repeat(120) };
-  for (let i = 1; i <= 14; i++) intel.friendly[`b-${i}`] = { id: `b-${i}`, name: `Hull ${i}`, layer: 1, x: i * 1000.123456, y: 2.5,
-    vx: 1.23456789, vy: 2.3456789, epoch: 590, provenance: { originId: `b-${i}`, observedAt: 590, arrivedAt: 591, digest: digest(i) } };
   const candidates = Array.from({ length: 30 }, (_, i) => ({ bodyId: `moon-${i}`, score: 0.123456789 * i, evidenceIds: [digest(i)] }));
   intel.survey = { bodies: { identification: { candidates }, anchored: { candidates, identification: { candidates } }, candidates } };
   const orders = "Hold the flank and shield the extractor; break off only when the shield bank fails. ".repeat(8);
@@ -548,7 +549,7 @@ test("G14 regression: Decision1 combat reviews with hundreds of retained hypothe
   assert.equal(compaction.access, undefined, "Interpretation instructions appear once per invocation.");
 });
 test("routine officer choices reference the own timeline without copying its history or losing active work clocks", () => {
-  const w = S.create(1573, 12, { rulesVersion: 19 });
+  const w = S.create(1573, 12, { rulesVersion: 21 });
   for (const side of ["a", "b"]) S.deploy(w, side, S.initialPlan(side, w.entryBearings[side], w.arrival));
   const ship = w.ships.find(s => s.side === "a"), packet = C.observation(w, S, ship);
   packet.own.captainTrace = { entries: [{ at: 0, id: "return", status: "resume-blocked", reason: "NO_PROPULSION",

@@ -11,12 +11,12 @@ function graph(hulls) {
   settle(0);
   return { state, settle, groups: () => state.groups.map(g => g.members.map(i => state.ids[i])) };
 }
-function world(n = 3, version = 20) {
+function world(n = 3, version = 21, shield = false) {
   const w = S.create(1573, 73, { rulesVersion: version });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.ships = plan.ships.slice(0, side === "a" ? n : 1);
-    for (const ship of plan.ships) ship.modules = { drive: 2, sensor: 1, laser: 1, warhead: 1 };
+    for (const ship of plan.ships) ship.modules = { drive: 2, sensor: 1, laser: 1, warhead: 1, ...(shield ? { shield: 1 } : {}) };
     S.deploy(w, side, plan);
   }
   for (const [i, h] of w.ships.entries()) {
@@ -32,6 +32,130 @@ const contact = (id = "known", observationId = 4294967297) => ({ id, observation
   layer: 2, x: 100, y: 0, vx: -1, vy: 0, epoch: 1, measurementEpoch: 1,
   receivedAt: 1, deliveredAt: 1.35, observations: 4, positionSigma: 2, velocitySigma: .1,
   sourceId: "a-1" });
+test("mature active sweeps mark only covered private tracks and fresh support clears the mark", () => {
+  for (const mode of ["strategic", "tactical"]) {
+    const w = world(1), ship = w.ships[0], picture = F.ensure(ship);
+    w.mode = mode;
+    Object.assign(ship.systems.sensor, { active: true, mode: "fixed", heading: 0, width: .3 });
+    const store = (id, fields) => F.setContact(picture, id, { ...contact(id), vx: 0, ...fields });
+    store("region", {});
+    store("center", { positionSigma: 20 });
+    store("opposite", { x: -100 });
+    store("other-layer", { layer: 1 });
+    store("too-recent", { measurementEpoch: 5 });
+    w.nextSense = 100;
+    w.nextScoutSense = 100;
+    w.time = 7;
+    if (mode === "strategic") {
+      w.time -= .5;
+      S.afterStep(w, .5);
+    }
+    S.afterStep(w, .5);
+    assert.equal(F.contactOf(ship, "region").sweptClear, undefined, `${mode}: current task alone is not a sweep`);
+    if (mode === "strategic") {
+      S.sense(w, { survey: true, scout: true });
+      w.phase = "planning";
+      S.applyCommands(w, ship.side, { duration: 600, continue: [ship.id], groups: [] }, { assess: false });
+    }
+    S.afterStep(w, .5);
+    const marked = F.contactOf(ship, "region");
+    assert.equal(marked.sweptClear?.coverage, "region", mode);
+    assert.equal(marked.sweptClear.observerId, ship.id);
+    assert.equal(marked.sweptClear.rangeKm, 100);
+    assert.equal(marked.sweptClear.at, 8);
+    assert.ok(Object.isFrozen(marked.sweptClear));
+    assert.equal(F.contactOf(ship, "center").sweptClear?.coverage, "center");
+    for (const id of ["opposite", "other-layer", "too-recent"])
+      assert.equal(F.contactOf(ship, id).sweptClear, undefined, `${mode}: ${id}`);
+    S.afterStep(w, .5);
+    assert.equal(F.contactOf(ship, "region"), marked, "Identical coverage doesn't rewrite the record");
+    const projected = S.observe(w, "a").contacts.find(c => c.id === "region");
+    assert.deepEqual(projected.sweptClear, marked.sweptClear);
+    assert.equal(S.observe(w, "b").contacts.some(c => c.id === "region"), false);
+    w.time++;
+    const refreshed = { ...contact("region", 4294967299), vx: 0, epoch: 7.5, measurementEpoch: 7.5,
+      channel: "targeter", ownerId: ship.id, sourceId: ship.id, receivedAt: 8, deliveredAt: w.time };
+    if (mode === "strategic") {
+      w.pendingReports.push({ type: "contact", side: ship.side, availableAt: w.time, data: refreshed });
+      S.deliver(w);
+    } else {
+      F.receive(w, ship, { id: refreshed.observationId, kind: "contact", data: refreshed, originId: ship.id, receiverLocal: true });
+    }
+    assert.ok(F.contactOf(ship, "region").deliveredAt > marked.sweptClear.at);
+    assert.ok(F.contactOf(ship, "region").measurementEpoch < marked.sweptClear.at);
+    assert.equal(F.contactOf(ship, "region").sweptClear, undefined);
+  }
+});
+
+test("a strategic scout-only window cannot mark a live target as swept empty", () => {
+  const w = world(1), [ship, target] = w.ships;
+  assert.equal(w.mode, "strategic");
+  target.x = 100;
+  Object.assign(ship.systems.sensor, { active: true, mode: "fixed", heading: 0, width: .3 });
+  F.setContact(F.ensure(ship), "known", { ...contact(), vx: 0 });
+  w.time = 7;
+  w.nextSense = 100;
+  w.nextScoutSense = 100;
+  S.afterStep(w, .5);
+  S.sense(w, { survey: false, scout: true });
+  S.afterStep(w, .5);
+  assert.equal(F.contactOf(ship, "known").sweptClear, undefined);
+  S.sense(w, { survey: true, scout: true });
+  S.afterStep(w, .5);
+  assert.equal(F.contactOf(ship, "known").sweptClear, undefined, "A full receive window delivers the hull's echo");
+  assert.ok(F.contactOf(ship, "known").deliveredAt > 8, "The fixture target is inside real echo reach");
+});
+
+test("marked tactical rows remain borrowed across exchanges and only project at publication", () => {
+  const w = world(1), [ship] = w.ships;
+  const { settlementFrames } = require("../combat-helpers.js");
+  w.mode = "tactical";
+  let projections = 0;
+  const tick = (time, evidence) => {
+    w.time = time;
+    const row = { ...evidence, epoch: time };
+    const frame = {};
+    settlementFrames.set(frame, { owners: [{ id: ship.id, contacts: [row] }], project(q) {
+      projections++;
+      return { ...q };
+    } });
+    F.advance(w, S, frame, .5, () => ({ at: time, observerId: ship.id, coverage: "region" }));
+    assert.equal(F.contactOf(ship, row.id), row, "Settlement must keep the original native row");
+    assert.equal(row.sweptClear, undefined, "The native row must not own the mark");
+    return frame;
+  };
+  tick(8, contact());
+  tick(8.5, contact());
+  const frame = tick(9, contact());
+  assert.equal(projections, 0);
+  const view = S.observe(w, ship.side);
+  assert.equal(view.contacts.find(q => q.id === "known").sweptClear?.at, 8);
+  assert.equal(view.own[0].receivedIntel.tacticalSweeps, undefined, "Only the public per-contact mark is exposed");
+  assert.equal(F.contactOf(ship, "known").sweptClear, undefined);
+  assert.equal(projections, 1);
+  F.publishTacticalPictures(w, frame);
+  assert.equal(projections, 1);
+  assert.equal(F.snapshot(ship).contacts[0].sweptClear.at, 8);
+  tick(9.5, contact());
+  assert.equal(projections, 1, "A new borrowed frame retains the accepted mark without projecting");
+  tick(10, { ...contact("known", 4294967298), deliveredAt: 10 });
+  assert.equal(F.snapshot(ship).contacts[0].sweptClear, undefined);
+});
+test("stale contacts pinned only by sensor or deceiver groups remain visible until dropped", () => {
+  const w = world(1), [ship] = w.ships, picture = F.ensure(ship);
+  const types = ["sensor", "deceiver"];
+  for (const [i, type] of types.entries()) {
+    ship.systems[type] = { targetId: null, groups: [{ mode: "track", targetId: type }] };
+    F.setContact(picture, type, contact(type, 4294967297 + i));
+  }
+  w.time = 182;
+  F.advance(w, S);
+  const view = S.observe(w, ship.side);
+  assert.deepEqual(view.contacts.filter(q => q.stale).map(q => q.id).sort(), ["deceiver", "sensor"]);
+  for (const type of types) ship.systems[type].groups[0] = { mode: "fixed", targetId: null };
+  F.advance(w, S);
+  assert.equal(S.observe(w, ship.side).contacts.length, 0);
+});
 test("detached validation retains the live bubble hysteresis and legal durations", () => {
   const { w, ship, wing } = require("../tools/capture-diff-fixture.cjs").inputFixture(S, "hysteresis");
   assert.equal(B.groupFor(w.contactBubbles, ship.id), B.groupFor(w.contactBubbles, wing.id));
@@ -76,6 +200,7 @@ test("a partial passive window never mutates an unrelated frozen ranged posterio
 });
 test("joining strategic bubbles cross-fixes already-delivered passive rays without another sensor return", () => {
   const w = world(2), [main, probe] = w.ships;
+  w.signalPropagation = "instant-v1";
   probe.x = 150001;
   w.time = 4;
   let observationId = 1;
@@ -129,6 +254,65 @@ test("v20 expires unsupported pictures without expiring explicit targets or fres
   const view = Play.commander(Observation.compact(S.observe(w, "a")));
   for (const id of ["old", "legacy"]) assert.throws(() => Play.inspect(view, { kind: "contact", id, shipId: ship.id, facet: "payload-risk" }),
     e => e.issues[0].code === "CONTACT_ADDRESS_STALE" && e.issues[0].evidenceAgeSeconds === 180.5);
+});
+test("bubble auto pointing ignores shield-pinned stale tracks and uses the freshest local track", async () => {
+  const Play = require("../play-state.js"), Battle = require("../system-battle.js");
+  const Diag = require("../receiver-diagnostics.js");
+  const w = world(2, 21, true), [pin, receiver] = w.ships;
+  receiver.x = 1000;
+  const pinner = pin.inventory.find(m => m.type === "shield");
+  Object.assign(pinner.mission, { mode: "track", targetId: "pinned" });
+  pinner.missionOwners = { targetId: { kind: "reflex", id: "cover-beam", at: 1 } };
+  const sensor = Object.assign(receiver.systems.sensor, { mode: "auto", targetId: null, active: true,
+    heading: .25, width: 2, focusWidth: .5 });
+  w.time = 181.5;
+  F.settleBubbles(w);
+  const picture = F.ensure(pin);
+  assert.equal(F.ensure(receiver), picture);
+  const store = (id, fields = {}) => F.setContact(picture, id, { ...contact(id), vx: 0, ...fields });
+  store("pinned");
+  F.advance(w, S);
+  assert.ok(F.contactOf(receiver, "pinned"), "Another hull's explicit shield cue retains the expired record.");
+  assert.equal(S.systemPointing(pin, pinner.mission, w.time).target?.id, "pinned");
+  const view = Play.commander(S.observe(w, "a"));
+  let page = Play.inspect(view, { kind: "orders", id: pin.id, facet: "effective-orders" }), shield;
+  for (;;) {
+    shield = page.data.find(row => row.type === "shield" && row.staleCues?.length);
+    if (shield || !page.next) break;
+    page = Play.inspect(view, page.next);
+  }
+  assert.deepEqual(shield?.staleCues, [{ targetId: "pinned", localId: "pinned", cueStatus: "stale-pinned",
+    evidenceAgeSeconds: 180.5, effectiveWriter: "module/reflex:cover-beam" }]);
+
+  function verify(expected, heading) {
+    const aim = S.systemPointing(receiver, sensor, w.time);
+    const view = Play.commander(S.observe(w, "a")), own = view.own.find(s => s.id === receiver.id);
+    assert.equal(aim.target?.id, expected);
+    assert.equal(aim.heading, heading);
+    const [aperture] = Diag.sensorApertures(view, own);
+    assert.equal(aperture.cue, expected);
+    assert.equal(aperture.heading, heading);
+    assert.equal(aperture.width, expected ? sensor.focusWidth : sensor.width);
+    const [published] = Play.inspect(view, { kind: "ship", id: receiver.id, facet: "sensing" }).data.rows;
+    assert.equal(published.cue, expected ?? null);
+    assert.equal(published.cueStatus, expected ? "delivered" : "search");
+  }
+  verify(undefined, sensor.heading);
+  store("horizon-edge", { measurementEpoch: 1.5, x: receiver.x + 100 });
+  verify("horizon-edge", 0);
+  store("fresh-z", { measurementEpoch: 178, deliveredAt: 180, x: receiver.x - 100 });
+  store("fresh-a", { measurementEpoch: 178, deliveredAt: 179, x: receiver.x, y: 100 });
+  store("wrong-layer", { measurementEpoch: 180, deliveredAt: 181, layer: 1 });
+  store("not-delivered", { measurementEpoch: 181, deliveredAt: 182 });
+  verify("fresh-a", Math.PI / 2);
+
+  w.history = {}; w.moduleHistory = {}; S.remember(w);
+  try {
+    await Battle.enter(w, S, [[pin.id, receiver.id]]);
+    const window = w.tacticalFrame.windows.find(q => q.observerId === receiver.id && q.kind === "targeter");
+    assert.equal(window.heading, Math.PI / 2, "Native combat must use the freshest same-layer track too.");
+    assert.equal(window.width, sensor.focusWidth);
+  } finally { Battle.discard(w); }
 });
 test("v20 last-known summaries are bounded and merged IDs resolve only to the survivor", () => {
   const w = world(1), ship = w.ships[0], picture = F.ensure(ship);
@@ -233,7 +417,7 @@ test("v20/v21 shared picture exposes each member's exact address to inspection a
   const Commands = require("../play-commands.js"), Typed = require("../closed-tool-schema.cjs");
   const tool = require("../order-tool-registry.cjs").planning().edit_actions;
   const inspectSchema = Typed.wire(Play.commanderInspectSchema("planning"));
-  for (const version of [20, 21]) {
+  for (const version of [21]) {
     const w = world(4, version), [representative, sensor, sensorless, isolated] = w.ships;
     for (const [i, ship] of [representative, sensor, sensorless].entries()) ship.x = i * 1000;
     isolated.x = 900000;
@@ -305,9 +489,9 @@ test("v20/v21 shared picture exposes each member's exact address to inspection a
     assert.throws(() => S.validateCommands(w, "a", { groups: [{ shipIds: [isolated.id],
       flight: { mode: "strike", contactId: wrong, horizon: 60 } }] }, { assess: false }),
       e => e.issues[0].code === "CONTACT_ADDRESS_UNAVAILABLE");
-    assert.throws(() => S.validateCommands(w, "a", { groups: [{ shipIds: [sensor.id],
+    assert.equal(S.validateCommands(w, "a", { groups: [{ shipIds: [sensor.id],
       flight: { mode: "strike", contactId: `receiver:${JSON.stringify([representative.id, "known"])}`, horizon: 60 } }] },
-    { assess: false }), e => e.issues[0].code === "CONTACT_ADDRESS_UNAVAILABLE");
+    { assess: false }).valid, true);
     assert.equal(Play.resolveReceiverDesignations(view, { groups: [{ shipIds: [sensor.id],
       flight: { mode: "strike", contactId: wrong } }] }).unresolved[0].code, "CONTACT_RECEIVER_MISMATCH");
 
@@ -462,8 +646,6 @@ test("bubble copy restores checkpoint ownership; commander and captain views do 
   F.settleBubbles(w);
   assert.deepEqual(S.observe(w, "a"), before);
   assert.equal(JSON.stringify(before).includes("contactBubbles"), false);
-  assert.equal(S.create(1, 2).rulesVersion, 20);
-  assert.equal(S.create(1, 2, { rulesVersion: 19 }).rulesVersion, 19);
 });
 test("shared ranged evidence arms and qualifies fire using each hull's own geometry", () => {
   const w = world(2), [near, far] = w.ships;
@@ -489,7 +671,7 @@ function battleConfig() {
     units: [{ id, modules: { sensor: 1, laser: 1 }, doctrine: "coast", offset: { x: 0, y: 0 },
       approachAngle: 0, objective: true }] });
   const c = C.createFairScenario(fleet("a"), fleet("b"), { duration: 60, attackBudgetPoints: 30 });
-  Object.assign(c, { rulesVersion: 20, spectralLaw: "discrete-kind-v1", moduleGroups: true, mu: 0, centralRadius: 0,
+  Object.assign(c, { rulesVersion: 21, spectralLaw: "discrete-kind-v1", moduleGroups: true, mu: 0, centralRadius: 0,
     dt: .05, sampleInterval: .5, c: 299792.458, maxSpeed: 600, signalScale: 2000000,
     hitThreshold: 0, laserPower: .001, delayNoise: 0 });
   for (const [i, h] of c.bodies.entries()) {

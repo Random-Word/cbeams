@@ -1,5 +1,5 @@
 "use strict";
-const { launch } = require("./helpers/browser.cjs");
+const { launch, startGameAgainstAutopilot, findMapObject, clearMapSelection, openShipTask } = require("./helpers/browser.cjs");
 const test = require("node:test"), assert = require("node:assert/strict"), fs = require("node:fs/promises"), path = require("node:path");
 const S = require("../system-model.js"), { createGameServer } = require("../game-server.cjs");
 let chromium;
@@ -16,7 +16,8 @@ test("three-relic score is a tiny map affordance; selection/cargo context surviv
     const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } }), errors = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}/system.html`);
-    await page.click("#setupOptions > summary"); await page.click('[data-open-dialog="scenarioDialog"]'); await page.click("#newMatch");
+    await page.click("#setupOptions > summary"); await page.click('[data-open-dialog="scenarioDialog"]');
+    await startGameAgainstAutopilot(page);
     await page.waitForFunction(() => window.__systemUI.state.view?.phase === "deployment" && !window.__systemUI.state.busy);
     assert.equal(await page.locator("#objectiveScore").isHidden(), true);
     await page.click("#deploy");
@@ -29,12 +30,12 @@ test("three-relic score is a tiny map affordance; selection/cargo context surviv
     await page.click("#objectiveScore"); assert.equal(await page.locator("#evidenceDialog").isVisible(), true);
     assert.match(await page.textContent("#evidenceDialog"), /first does not end the match/);
     await page.locator("#evidenceDialog [data-close-dialog]").click();
-    const w = S.create(1573, 12, { arrivalScenario: "legacy-normal", objectiveVisibility: "public-v1" });
+    const w = S.create(1573, 12, { arrivalScenario: "fold-arrival", objectiveVisibility: "public-v1" });
     for (const side of ["a", "b"]) S.deploy(w, side, S.initialPlan(side, w.entryBearings[side], w.arrival));
     const courier = w.ships.find(s => s.id === "a-1"), worker = w.ships.find(s => s.id === "a-5");
     function orbit(ship, bodyId) {
       const body = w.bodies.find(b => b.id === bodyId), p = S.bodyPose(w.bodies, bodyId, w.time);
-      Object.assign(ship, { x: p.x + body.radius + 80, y: p.y, vx: p.vx, vy: p.vy,
+      Object.assign(ship, { layer: 0, x: p.x + body.radius + 80, y: p.y, vx: p.vx, vy: p.vy,
         flight: { mode: "capture", bodyId, startedAt: 0 } });
     }
     orbit(courier, w.relics[0].bodyId); orbit(worker, w.relics[1].bodyId); S.capture(w, 0);
@@ -53,7 +54,7 @@ test("three-relic score is a tiny map affordance; selection/cargo context surviv
         readiness: { a: false, b: false } } });
     });
     await page.reload(); await page.waitForFunction(time => window.__systemUI.state.view?.time === time, w.time);
-    await page.selectOption("#mapObject", "a-5"); await page.click("#fitSelection");
+    await findMapObject(page, "a-5"); await page.click("#fitSelection");
     assert.match(await page.textContent("#siteTelemetry"), /COUPLING/);
     assert.ok((await page.textContent("#siteTelemetry")).includes(
       `${S.RULES.excavationDwell.toLocaleString("en-US")} / ${S.RULES.excavationDwell}`));
@@ -74,14 +75,15 @@ test("three-relic score is a tiny map affordance; selection/cargo context surviv
     await page.click("#fitSelection");
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     const size = await page.locator("#objectiveScore").boundingBox(); assert.ok(size.width < 300 && size.height < 48);
-    const planner = await page.locator(".planner").boundingBox();
+    await openShipTask(page, "flight");
+    const planner = await page.locator("#planning").boundingBox();
     assert.ok(size.y + size.height <= planner.y || size.y >= planner.y + planner.height ||
       size.x + size.width <= planner.x || size.x >= planner.x + planner.width,
     "selected panel cannot occlude mandatory extraction score");
-    await page.click("#clearSelection"); assert.equal(await page.locator(".planner").isHidden(), true);
+    await clearMapSelection(page); assert.equal(await page.locator("#planning").isHidden(), true);
 
-    await page.selectOption("#mapObject", "a-1"); await page.click("#fitSelection");
-    await page.click("#clearSelection");
+    await findMapObject(page, "a-1"); await page.click("#fitSelection");
+    await clearMapSelection(page);
     const marker = await page.evaluate(() => window.__systemUI.state.markers.find(m => m.id === "a-1"));
     const canvas = await page.locator("#map").boundingBox();
     await page.mouse.click(canvas.x + marker.x, canvas.y + marker.y);

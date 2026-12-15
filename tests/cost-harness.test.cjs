@@ -17,8 +17,8 @@ test.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
 test("relic-late missing fixture stays INCOMPLETE and refuses a cross-rules replay", () => {
   const Relic = require("../tools/cost-relic-worker.cjs");
   assert.equal(Relic.descriptor(path.join(scratch, "missing")), null);
-  assert.equal(Harness.parseArgs(["--suite", "relic-late"]).rulesVersion, 20);
-  assert.throws(() => Harness.parseArgs(["--suite", "relic-late", "--rules", "19"]), /requires rules20/);
+  assert.equal(Harness.parseArgs(["--suite", "relic-late"]).rulesVersion, 21);
+  assert.throws(() => Harness.parseArgs(["--suite", "relic-late", "--rules", "19"]), /rulesVersion must be 21/);
   execFileSync(process.execPath, ["tools/cost-harness.cjs", "--suite", "relic-late", "--bare",
     "--fixture", path.join(scratch, "missing"), "--out", path.join(scratch, "incomplete")], { cwd: ROOT });
   const report = JSON.parse(fs.readFileSync(path.join(scratch, "incomplete/report.json")));
@@ -28,7 +28,7 @@ test("relic-late missing fixture stays INCOMPLETE and refuses a cross-rules repl
   assert.equal(report.summaries[0].profile, null);
   const Combat = require("../tools/cost-combat-worker.cjs");
   assert.equal(Combat.descriptor(path.join(scratch, "missing"), 11), null);
-  assert.throws(() => Harness.parseArgs(["--suite", "relic-combat", "--rules", "19"]), /requires rules20/);
+  assert.throws(() => Harness.parseArgs(["--suite", "relic-combat", "--rules", "19"]), /rulesVersion must be 21/);
 });
 
 test("marshalling profile counts self residence rather than caller-inclusive time", () => {
@@ -290,8 +290,8 @@ test("worker horizon accepts accumulated float drift without running an extra wi
 });
 
 test("engaged soak fixture is a named weapons-free stock fleet with a long contested timeline", () => {
-  const stock = Fixture.makeLog(S, { rulesVersion: 20 });
-  const log = Fixture.makeLog(S, { shape: "engaged-soak", rulesVersion: 20 });
+  const stock = Fixture.makeLog(S, { rulesVersion: 21 });
+  const log = Fixture.makeLog(S, { shape: "engaged-soak", rulesVersion: 21 });
   assert.equal(log.fixture.version, Fixture.SOAK_VERSION);
   assert.deepEqual([log.options.excavationDone, log.options.timeLimit], [2250, 1650]);
   const cost = { drive: 1, sensor: 2, laser: 3, capture: 3, shield: 2, deceiver: 2 };
@@ -304,7 +304,7 @@ test("engaged soak fixture is a named weapons-free stock fleet with a long conte
   }
   assert.equal(Fixture.deployLog(S, log).ships.length, 28);
   assert.throws(() => Fixture.makeLog(S, { shape: "engaged-soak", totalHulls: 14 }), /SOAK_FIXTURE_HAS_28_HULLS/);
-  assert.equal(Harness.parseArgs(["--suite", "soak"]).rulesVersion, 20);
+  assert.equal(Harness.parseArgs(["--suite", "soak"]).rulesVersion, 21);
   const row = (from, duration, mode) => ({ from, to: from + duration, duration, mode, capacity: { hulls: 28, contacts: from },
     metrics: { wallMs: duration * 10, cpuMs: duration * 5, gcMs: duration, allocatedBytesEstimate: null,
       sampledPeakHeapBytes: from, sampledPeakRSSBytes: 2 * from } });

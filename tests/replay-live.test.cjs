@@ -9,6 +9,28 @@ const { startReplay } = require("../replay-parallel.cjs");
 const { hash } = require("../system-service.cjs");
 const { atomicJSON } = require("../durable-store.cjs");
 const { createSystemService } = require("../system-service.cjs");
+const { createSampler } = require("../replay-sampling.cjs");
+
+test("a delivered range fix samples immediately; ordinary track motion keeps the five-second cadence", () => {
+  const contact = { id: "local", kind: "bearing", layer: 0 };
+  const contacts = { local: contact };
+  const world = { time: 0, ships: [{ id: "scout", inventory: [] }] };
+  const sampler = createSampler({ contactsOf: () => contacts });
+  assert.ok(sampler.consider(world));
+  Object.assign(contact, { kind: "track", x: 10, y: 3, deliveredAt: 1.5, crossFix: { status: "localized" } });
+  world.time = 1;
+  assert.equal(sampler.consider(world), null, "pending evidence does not trigger a frame");
+  world.time = 1.5;
+  assert.deepEqual(sampler.consider(world), { boundary: true });
+  world.time = 4;
+  contact.x = 12;
+  assert.equal(sampler.consider(world), null);
+  world.time = 6.5;
+  assert.deepEqual(sampler.consider(world), { boundary: false });
+  world.time = 7;
+  contacts.second = { id: "second", kind: "track", x: 20, y: 5, deliveredAt: 7 };
+  assert.deepEqual(sampler.consider(world), { boundary: true });
+});
 async function setup(t, options) {
   const directory = path.resolve(".test-work", "replay-live-" + crypto.randomUUID());
   const f = await fixture({ directory, ...options });
@@ -110,7 +132,10 @@ test("live combat retains actual emitted effects and their private delivery chro
 
 test("frames inside a fixed-planning continuation retain the last accepted turn", async t => {
   const f = await setup(t);
-  f.world.executionWindows = { a: 2, b: 2 };
+  for (const side of ["a", "b"]) {
+    const { own } = f.entry.game.observe(f.world, side);
+    f.entry.game.applyCommands(f.world, side, { duration: 600, continueWindows: 2, groups: [], continue: own.map(ship => ship.id) });
+  }
   await f.entry.game.advance(f.world, 600);
   assert.equal(f.world.time, 1200, "quiet fixture advances through both execution windows");
   assert.equal(f.world.turn, 1, "there is just one accepted planning turn");

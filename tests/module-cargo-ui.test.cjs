@@ -1,5 +1,5 @@
 "use strict";
-const { launch } = require("./helpers/browser.cjs");
+const { launch, findMapObject, openShipTask, shipOrder } = require("./helpers/browser.cjs");
 const test = require("node:test"), assert = require("node:assert/strict");
 const fs = require("node:fs/promises"), path = require("node:path");
 const S = require("../system-model.js"), { createGameServer } = require("../game-server.cjs");
@@ -11,13 +11,14 @@ test("module-bound cargo occupancy is legible on selected desktop hulls without 
   const shots = path.resolve(".test-work/module-reconfiguration-validation");
   await fs.mkdir(shots, { recursive: true });
   const dir = await fs.mkdtemp(path.join(shots, "cargo-ui-")), server = createGameServer({ logDir: dir });
-  const w = S.create(1573, 12, { arrivalScenario: "legacy-normal" });
+  const w = S.create(1573, 12, { arrivalScenario: "fold-arrival" });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.ships = [plan.ships[0]]; plan.ships[0].modules.capture = 3;
     S.deploy(w, side, plan);
   }
   const ship = w.ships[0], slots = ship.inventory.filter(m => m.type === "capture");
+  ship.layer = 0;
   for (let i = 0; i < 2; i++) Object.assign(w.relics[i], {
     kind: "carried", bodyId: null, carrierId: ship.id, moduleId: slots[i].id,
   });
@@ -31,7 +32,7 @@ test("module-bound cargo occupancy is legible on selected desktop hulls without 
     const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } }), errors = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.addInitScript(() => localStorage.setItem("cbeams-system-player",
-      JSON.stringify({ matchId: "cargo-ui-fixture", token: "fixture", url: location.origin })));
+      JSON.stringify({ matchId: "cargo-ui-fixture", side: "a", token: "fixture", url: location.origin })));
     const serveFixture = async route => {
       if (new URL(route.request().url()).pathname.endsWith("/preview")) {
         const body = route.request().postDataJSON();
@@ -43,80 +44,57 @@ test("module-bound cargo occupancy is legible on selected desktop hulls without 
     await page.route("**/api/system/matches/cargo-ui-fixture**", serveFixture);
     await page.goto(`http://127.0.0.1:${server.address().port}/system.html`);
     await page.waitForFunction(() => window.__systemUI.state.view?.phase === "planning");
-    await page.selectOption("#mapObject", ship.id); await page.click("#fitSelection");
-    assert.equal(await page.locator(".module-cargo-slots span").count(), 3);
-    assert.match(await page.textContent(".module-cargo-slots"), /LOADED.*LOADED.*EMPTY/);
-    assert.match(await page.textContent("#ships .ship.selected b"), /2/);
-    await page.click('[data-mission="capture"]');
-    assert.equal(await page.locator("#destinationField").evaluate(el => el.hidden), false, "another body remains targetable with an empty module");
+    await findMapObject(page, ship.id); await page.click("#fitSelection");
+    await openShipTask(page, "regroup");
+    const inventory = page.locator(`#regroupClusters [data-cluster="${ship.id}"] [data-module="capture"]`);
+    assert.equal(await inventory.count(), 3);
+    assert.equal(await inventory.evaluateAll(parts => parts.filter(part => part.title.includes("CARGO")).length), 2);
+    await page.click("#closeSocket");
+    await shipOrder(page, "capture-orders");
+    assert.equal(await page.locator("#orderPickStatus").isVisible(), true, "another body remains targetable with an empty module");
     await page.screenshot({ path: path.join(shots, "multi-cargo-desktop.png") });
-    await page.click("#clearOrders");
-    await page.click("#moduleTopology > summary");
-    assert.equal(await page.locator("#topologyHint").isVisible(), false, "no permanent instructions");
-    assert.equal(await page.locator("#cancelDock").isVisible(), false, "idle cancellation is absent");
-    for (const [id, name] of [["separateModules", "Separate selected modules"], ["dockModules", "Choose friendly docking target"]]) {
-      assert.equal(await page.locator(`#${id}`).getAttribute("aria-label"), name);
-      assert.equal((await page.locator(`#${id}`).textContent()).trim(), "", "glyph-only actions");
-      assert.equal(await page.locator(`#${id} svg`).count(), 1);
-      assert.ok(await page.locator(`#${id}`).getAttribute("data-tip"));
-    }
-    assert.notEqual(await page.locator("#separateModules path").getAttribute("d"),
-      await page.locator("#dockModules path").getAttribute("d"), "outward separation and inward docking have distinct glyphs");
+    await page.keyboard.press("Escape");
+    await openShipTask(page, "regroup");
     const driveId = ship.inventory.find(m => m.type === "drive").id;
-    const module = page.locator(`[data-module-id="${driveId}"]`);
-    await module.click();
-    await page.getByRole("button", { name: "Separate selected modules", exact: true }).click();
+    const module = page.locator(`[data-physical-id="${driveId}"]`);
+    const splitTarget = page.getByRole("button", { name: "Split to new hull", exact: true });
+    const cancel = page.getByRole("button", { name: "Cancel module move", exact: true });
+    assert.equal(await cancel.isVisible(), false, "idle cancellation is absent");
+    await module.press("Space");
+    assert.equal(await cancel.isVisible(), true);
+    await module.press("Escape");
+    assert.equal(await cancel.isVisible(), false);
+    assert.equal(await page.evaluate(() => window.__systemUI.state.reconfigure.length), 0);
+    await module.press("Space");
+    await splitTarget.press("Enter");
     await page.waitForFunction(() => !window.__systemUI.state.previewing);
-    assert.equal(await page.evaluate(() => window.__systemUI.state.reconfigure[0].kind), "separate", "separation glyph queues exact selected physical inventory");
-    await page.click("#clearOrders");
+    assert.deepEqual(await page.evaluate(() => window.__systemUI.state.reconfigure[0].moduleIds), [driveId]);
+    await page.click("#undoRegroup");
     await module.scrollIntoViewIfNeeded();
-    const bubble = await module.boundingBox(), map = await page.locator("#map").boundingBox();
+    const bubble = await module.boundingBox(), split = await splitTarget.boundingBox();
     await page.mouse.move(bubble.x + bubble.width / 2, bubble.y + bubble.height / 2); await page.mouse.down();
-    await page.mouse.move(map.x + 80, map.y + 80, { steps: 10 }); await page.mouse.up();
+    await page.mouse.move(split.x + split.width / 2, split.y + split.height / 2, { steps: 10 }); await page.mouse.up();
     await page.waitForFunction(() => !window.__systemUI.state.previewing);
     assert.equal(await page.evaluate(() => window.__systemUI.state.reconfigure[0].kind), "separate");
     assert.equal(await page.evaluate(() => window.__systemUI.state.reconfigure[0].moduleIds.length), 1);
     assert.equal(w.ships.filter(s => s.side === "a" && s.inventory.length).length, 2, "drag only drafts; fixture topology unchanged");
     await page.screenshot({ path: path.join(shots, "module-separation-desktop.png") });
-    await page.click("#clearOrders");
-    await page.locator(`[data-module-id="${driveId}"]`).press("Space");
-    assert.equal(await page.locator("#topologyHint").isVisible(), true, "pickup instructions contextual");
-    assert.equal(await page.locator("#cancelDock").isVisible(), true);
-    await page.locator("#map").focus(); await page.keyboard.press("Escape");
-    assert.equal(await page.evaluate(() => window.__systemUI.state.reconfigure.length), 0);
-    assert.equal(await page.locator("#cancelDock").isVisible(), false);
-    if (await page.locator(`[data-module-id="${driveId}"]`).getAttribute("aria-pressed") !== "true")
-      await page.locator(`[data-module-id="${driveId}"]`).click();
-    await page.click("#dockModules");
-    assert.equal(await page.locator("#topologyHint").isVisible(), true);
-    await page.click("#cancelDock");
-    assert.equal(await page.evaluate(() => window.__systemUI.state.dockPicking), false);
-    assert.equal(await page.locator("#cancelDock").isVisible(), false);
-    await page.click("#dockModules");
-    await page.evaluate(() => { const s = window.__systemUI.state, p = s.view.own[0]; s.camera.x = p.x + 500; s.camera.y = p.y; s.camera.radius = 2000; window.__systemUI.draw(); });
-    const receiver = await page.evaluate(() => window.__systemUI.state.markers.find(m => m.kind === "ship" && m.id === "a-receiver"));
-    const dockMap = await page.locator("#map").boundingBox();
-    await page.mouse.click(dockMap.x + receiver.x, dockMap.y + receiver.y);
+    await findMapObject(page, ship.id);
+    await shipOrder(page, "dock-merge-orders");
+    const receiver = page.getByRole("menuitem", { name: "Dock & merge into Dock receiver" });
+    await receiver.press("Escape");
+    assert.equal(await page.evaluate(() => window.__systemUI.state.reconfigure.length), 1, "cancelling the picker leaves the split");
+    await shipOrder(page, "dock-merge-orders");
+    await receiver.press("Enter");
     await page.waitForFunction(() => !window.__systemUI.state.previewing);
     assert.equal(await page.evaluate(() => window.__systemUI.state.reconfigure.at(-1).kind), "dock");
     assert.equal(await page.evaluate(() => window.__systemUI.state.reconfigure.at(-1).targetId), "a-receiver");
-    assert.equal(await page.locator("#topologyHint").isVisible(), false);
-    assert.equal(await page.locator("#cancelDock").getAttribute("aria-label"), "Undo draft docking");
-    const actions = await page.locator(".topology-controls button:visible").evaluateAll(buttons => buttons.map(b => b.getBoundingClientRect().y));
-    assert.ok(actions.every(y => y === actions[0]), "one compact action row");
     await page.screenshot({ path: path.join(shots, "module-docking-desktop.png") });
-    await page.click("#cancelDock");
+    await page.click("#commitPhase");
+    await page.click("#commitUndoRegroup");
     await page.waitForFunction(() => !window.__systemUI.state.previewing);
     assert.equal(await page.evaluate(() => window.__systemUI.state.reconfigure.some(op => op.kind === "dock")), false);
     assert.equal(await page.evaluate(() => window.__systemUI.state.reconfigure.some(op => op.kind === "separate")), true, "undo docking preserves drafted separation");
-    assert.equal(await page.locator("#cancelDock").isVisible(), false);
-    await page.click("#clearOrders");
-    await page.locator(`[data-module-id="${driveId}"]`).press("Space");
-    await page.click("#dockModules");
-    await page.keyboard.press("ArrowRight"); await page.keyboard.press("Enter");
-    await page.waitForFunction(() => !window.__systemUI.state.previewing);
-    assert.equal(await page.evaluate(() => window.__systemUI.state.reconfigure.length), 2, "keyboard queues selected-module separation then physical docking");
-    assert.equal(await page.evaluate(() => window.__systemUI.state.reconfigure.at(-1).targetId), "a-receiver");
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();

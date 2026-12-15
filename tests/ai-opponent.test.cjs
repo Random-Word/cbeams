@@ -1,4 +1,5 @@
 "use strict";
+const { findMapObject } = require("./helpers/browser.cjs");
 const { launch: launchBrowser } = require("./helpers/browser.cjs");
 const test = require("node:test"), assert = require("node:assert/strict");
 const fs = require("node:fs/promises"), path = require("node:path"), { randomUUID } = require("node:crypto");
@@ -6,7 +7,7 @@ const { spawn } = require("node:child_process"), { EventEmitter } = require("nod
 const { createGameServer } = require("../game-server.cjs");
 const AI = require("../system-ai-opponent.cjs"), M = require("../system-acp-match.cjs"), P = require("../system-acp-player.cjs");
 const { atomicJSON, readJSON } = require("../durable-store.cjs");
-const available = async () => ({ available: true, provider: "sdk", models: AI.models, reason: "" });
+const available = () => AI.capability({ provider: "sdk", disabled: false, runtime: async () => {}, environment: async () => {} });
 let chromium;
 try { ({ chromium } = require(process.env.PLAYWRIGHT || "playwright")); }
 catch (error) { if (error.code !== "MODULE_NOT_FOUND") throw error; }
@@ -28,19 +29,54 @@ async function fixture(t, aiOpponent = { probe: async () => ({ available: false,
     observe: (game, action = "") => fetch(`${url}/api/system/matches/${game.matchId}${action ? "/" + action : ""}`,
       { headers: { Authorization: `Bearer ${game.players.a.token}` } }) };
 }
-test("AI setup restricts model IDs and AI authority to B before creating a match", async t => {
+test("AI setup validates difficulty, model and side before creating a match", async t => {
   const f = await fixture(t);
-  for (const data of [
-    { controllers: { a: "ai", b: "external" } },
-    { controllers: { a: "heuristic", b: "ai" } },
-    { controllers: { a: "external", b: "ai", c: "external" } },
-    { controllers: { a: "external", b: "ai" }, aiModel: "unapproved-model" },
-    { controllers: { a: "external", b: "ai" }, aiModel: "gpt-6.1-sol" },
-    { controllers: { a: "external", b: "ai" }, aiModel: null },
-    { controllers: { a: "external", b: "heuristic" }, aiModel: "gpt-6-luna" },
-  ]) assert.equal((await f.create(data)).status, 400);
-  assert.equal((await f.create({ controllers: { a: "external", b: "ai" } })).status, 503);
+  const controllers = { a: "external", b: "ai" }, nonAI = { a: "external", b: "heuristic" };
+  for (const [data, mentions] of [
+    [{ controllers: { a: "ai", b: "external" } }, ["side B"]],
+    [{ controllers: { a: "heuristic", b: "ai" } }, ["side B"]],
+    [{ controllers: { ...controllers, c: "external" } }, ["side B"]],
+    [{ controllers, aiModel: "unapproved-model" }, AI.models.map(model => model.id)],
+    [{ controllers, aiModel: "gpt-6.1-sol" }, ["aiModel"]],
+    [{ controllers, aiModel: null }, ["aiModel"]],
+    [{ controllers, aiDifficulty: "legendary" }, ["easy", "normal", "hard", "expert"]],
+    [{ controllers, aiDifficulty: null }, ["aiDifficulty"]],
+    [{ controllers, aiDifficulty: "expert", aiModel: "gpt-6.2-sol" }, ["expert", "gpt-6.2-astra"]],
+    [{ controllers: nonAI, aiModel: "gpt-6-luna" }, ["side B"]],
+    [{ controllers: nonAI, aiDifficulty: "easy" }, ["side B"]],
+  ]) {
+    const response = await f.create(data);
+    assert.equal(response.status, 400, JSON.stringify(data));
+    const { error } = await response.json();
+    for (const text of mentions) assert.ok(error.includes(text), error);
+  }
+  assert.equal((await f.create({ controllers })).status, 503);
   assert.equal(await readJSON(path.join(f.dir, "ai-opponents", "manifest.json"), true), null);
+});
+test("new AI opponents persist the chosen or inferred difficulty and launch the matching model", async t => {
+  t.mock.method(M, "supervise", async () => {});
+  const f = await fixture(t, { probe: available });
+  const controllers = { a: "external", b: "ai" };
+  for (const [settings, difficulty, difficultyLabel, model, name] of [
+    [{ aiDifficulty: "easy" }, "easy", "Easy", "gpt-6.1-terra", "Terra 6.1"],
+    [{ aiDifficulty: "normal" }, "normal", "Normal", "gpt-6.2-sol", "Sol 6.2"],
+    [{ aiDifficulty: "hard", aiModel: "gemini-4-neon" }, "hard", "Hard", "gemini-4-neon", "Neon 4"],
+    [{ aiDifficulty: "expert" }, "expert", "Expert", "gpt-6.2-astra", "Astra 6.2"],
+    [{}, "normal", "Normal", "gpt-6.2-sol", "Sol 6.2"],
+    [{ aiModel: "gpt-6.1-terra" }, "easy", "Easy", "gpt-6.1-terra", "Terra 6.1"],
+    [{ aiModel: "gpt-6-luna" }, null, null, "gpt-6-luna", "Luna"],
+    [{ aiModel: "claude-sonnet-5.5" }, null, null, "claude-sonnet-5.5", "Sonnet 5.5"],
+  ]) {
+    const response = await f.create({ controllers, ...settings }), game = await response.json();
+    assert.equal(response.status, 201, JSON.stringify(game));
+    const { matchId } = game, dir = path.join(f.dir, "ai-opponents", matchId);
+    assert.deepEqual(await readJSON(path.join(dir, "launch.json")), { matchId, model, difficulty, provider: "sdk", url: f.url });
+    assert.equal((await P.status(path.join(dir, "b"))).model, model);
+    for (const status of [game.aiOpponent, await (await f.observe(game, "opponent")).json()]) {
+      assert.deepEqual({ difficulty: status.difficulty, difficultyLabel: status.difficultyLabel, model: status.model, name: status.name },
+        { difficulty, difficultyLabel, model, name });
+    }
+  }
 });
 test("capability checks runtime and configured authentication without creating a provider session", async t => {
   let runtimeCalls = 0, authCalls = 0;
@@ -53,12 +89,17 @@ test("capability checks runtime and configured authentication without creating a
   const f = await fixture(t, { probe: async () => result });
   const publicConfig = await (await fetch(f.url + "/api/system")).json();
   assert.deepEqual(publicConfig.aiOpponent, result);
-  const setup = f.html.match(/<select id="opponentModel"[^>]*>([\s\S]*?)<\/select>/)[1];
-  const offered = ["gpt-6-luna", "gpt-6.2-sol", "claude-sonnet-5.5"];
+  const setup = f.html.match(/<select id="opponentDifficulty"[^>]*>([\s\S]*?)<\/select>/)[1];
+  const offered = ["gpt-6.1-terra", "gpt-6.2-sol", "gemini-4-neon", "gpt-6.2-astra", "gpt-6-luna", "claude-sonnet-5.5"];
   assert.deepEqual(publicConfig.aiOpponent.models.map(model => model.id), offered);
-  assert.deepEqual([...setup.matchAll(/<option value="([^"]+)"/g)].map(match => match[1]), offered);
-  assert.match(publicConfig.commands.create, /timeLimit.*AI commander/);
-  assert.match(publicConfig.commands.create, /gpt-6\.2-sol/);
+  assert.deepEqual(publicConfig.aiOpponent.difficulties, AI.difficulties);
+  assert.equal(publicConfig.aiOpponent.defaultDifficulty, "normal");
+  assert.deepEqual([...setup.matchAll(/<option value="([^"]+)"( selected)? data-tip="([^"]+)">([^<]+)<\/option>/g)]
+    .map(([, id, selected, tip, label]) => ({ id, selected: !!selected, tip, label })),
+  AI.difficulties.map(({ id, label, modelName, cost }) =>
+    ({ id, label, selected: id === AI.defaultDifficulty, tip: `${label} · ${modelName} — ${cost.toLowerCase()}.` })));
+  assert.match(publicConfig.commands.create, /timeLimit.*AI commander.*aiDifficulty\?:'easy'\|'normal'\|'hard'\|'expert' \(default 'normal'/);
+  assert.match(publicConfig.commands.create, /aiModel\?:.*'gpt-6\.2-sol'/);
   assert.doesNotMatch(publicConfig.commands.create, /No model-opponent creation API/);
   const onCheckout = AI.createOpponents({ logDir: path.resolve("match-logs") });
   assert.match((await onCheckout.capability()).reason, /outside the source checkout/);
@@ -87,9 +128,10 @@ test("restoring a saved Sol 6.1 opponent launches its recorded model without rev
     await wait(() => launched);
     assert.equal(launched, path.join(dir, "b"));
     assert.equal((await P.status(launched)).model, model);
-    const health = await opponents.publicStatus(id);
-    assert.equal(health.model, model);
-    assert.equal(health.name, "Sol 6.1");
+    const { model: restored, name, difficulty, difficultyLabel } = await opponents.publicStatus(id);
+    assert.deepEqual({ model: restored, name, difficulty, difficultyLabel },
+      { model, name: "Sol 6.1", difficulty: null, difficultyLabel: null });
+    assert.equal(Object.hasOwn(await readJSON(path.join(dir, "launch.json")), "difficulty"), false);
     assert.equal((await opponents.capability()).models.some(choice => choice.id === model), false);
   } finally { await opponents.close(); }
 });
@@ -219,7 +261,7 @@ test("server owns only B's credential, fake persistent runtime gets shared brief
   assert.deepEqual(await readJSON(path.join(dir, "b", "player.json")), b);
   await moved.shutdown();
 });
-test("setup enables allowed AI models, shows private-safe health and keeps unavailable reasons keyboard-accessible", { skip: !chromium }, async t => {
+test("setup enables AI difficulty, shows private-safe health and keeps unavailable reasons keyboard-accessible", { skip: !chromium }, async t => {
   const children = [];
   const f = await fixture(t, { probe: available, supervisorOptions: { tickMs: 25,
     launch() {
@@ -242,35 +284,33 @@ test("setup enables allowed AI models, shows private-safe health and keeps unava
   await page.goto(f.url + "/system.html");
   await page.locator('#intro [data-open-dialog="scenarioDialog"]').click();
   await page.waitForFunction(() => !document.querySelector('#opponent option[value="ai"]').disabled);
-  assert.equal(await page.getAttribute("#opponentModel-combobox", "aria-disabled"), "true");
-  await page.locator("#opponentModel-combobox").focus();
-  assert.match(await page.textContent("#instrument-tip"), /Only for AI commander/);
-  await page.locator("#opponent-combobox").click();
-  await page.keyboard.press("End"); await page.keyboard.press("Enter");
-  assert.equal(await page.inputValue("#opponent"), "ai");
-  assert.equal(await page.inputValue("#opponentModel"), "gpt-6-luna");
+  const difficulty = page.getByRole("combobox", { name: "AI difficulty", exact: true });
+  assert.equal(await page.inputValue("#opponent"), "ai", "new players default to AI when available");
+  assert.equal(await page.inputValue("#opponentDifficulty"), "normal");
   await page.locator('#gameTimeLimitChoices label').filter({ hasText: "12 h" }).click();
-  assert.equal(await page.getAttribute("#opponentModel-combobox", "aria-disabled"), "false");
-  assert.equal(await page.locator("#opponentModelRow").evaluate(el => getComputedStyle(el).opacity), "1");
+  assert.equal(await difficulty.getAttribute("aria-disabled"), "false");
+  assert.equal(await page.locator("#opponentDifficultyRow").evaluate(el => getComputedStyle(el).opacity), "1");
   await page.mouse.move(1900, 1000);
-  await page.locator("#opponentModel-combobox").focus();
-  assert.match(await page.textContent("#instrument-tip"), /lower cost/);
+  await difficulty.focus();
+  assert.match(await page.textContent("#instrument-tip"), /Sol 6\.2.*standard cost/);
   assert.ok((await page.locator("#scenarioDialog").boundingBox()).height < 650);
   await shot("setup-ai-selected");
-  await page.locator("#opponentModel-combobox").click();
+  await difficulty.click();
   await page.keyboard.press("End");
-  assert.match(await page.textContent("#instrument-tip"), /higher cost/);
+  assert.match(await page.textContent("#instrument-tip"), /Astra 6\.2.*highest cost/);
   await page.keyboard.press("Enter");
-  assert.equal(await page.inputValue("#opponentModel"), "claude-sonnet-5.5");
-  await page.selectOption("#opponentModel", "gpt-6-luna");
+  assert.equal(await page.inputValue("#opponentDifficulty"), "expert");
   await page.click("#newMatch");
   await page.waitForFunction(() => window.__systemUI.state.view?.aiOpponent && !window.__systemUI.state.busy);
-  assert.equal(payload.aiModel, "gpt-6-luna");
+  assert.equal(payload.aiDifficulty, "expert");
+  assert.equal(Object.hasOwn(payload, "aiModel"), false);
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("cbeams-new-game")).opponentDifficulty), "expert");
   assert.equal(payload.timeLimit, 43200);
   assert.deepEqual(payload.controllers, { a: "external", b: "ai" });
   assert.equal(await page.evaluate(() => window.__systemUI.state.opponent), null);
   assert.equal(await page.isVisible("#openOpponent"), false);
-  assert.match(await page.textContent("#aiOpponentStatus"), /AI · Luna · starting/);
+  assert.match(await page.textContent("#aiOpponentStatus"), /AI · Expert · starting/);
+  assert.match(await page.getAttribute("#aiOpponentStatus", "data-tip"), /Expert · Astra 6\.2 \(gpt-6\.2-astra\)/);
   const game = await page.evaluate(() => window.__systemUI.state.player);
   assert.equal(await page.isVisible("#openInviteDialog"), false);
   assert.equal((await fetch(`${f.url}/api/system/matches/${game.matchId}/invite`, { method: "POST",
@@ -291,18 +331,18 @@ test("setup enables allowed AI models, shows private-safe health and keeps unava
   await atomicJSON(path.join(controller, "state.json"), { ...await readJSON(path.join(controller, "state.json")), phase: "waiting" });
   await page.reload();
   await page.waitForFunction(() => window.__systemUI.state.view?.phase === "planning" && !window.__systemUI.state.busy);
-  await page.selectOption("#mapObject", "a-1"); await page.click("#fitSelection");
+  await findMapObject(page, "a-1"); await page.click("#fitSelection");
   await page.locator("#map").focus(); await page.mouse.move(1900, 1000);
-  assert.equal(await page.textContent("#commitPhase"), "PLANNING");
+  assert.match(await page.getAttribute("#commitPhase", "aria-label"), /Planning status · PLANNING/);
   assert.doesNotMatch(await page.textContent("#phaseReadout"), /PLANNING|ASSEMBLY|DEPLOYMENT|SEALED/);
   assert.match(await page.textContent("#timeLimitCountdown"), /12h 0m.*left/);
   assert.match(await page.textContent("#objectiveScore"), /Extracted 0 \/ 2 · Opp 0/);
-  assert.match(await page.textContent("#aiOpponentStatus"), /AI · Luna · sealed/);
+  assert.match(await page.textContent("#aiOpponentStatus"), /AI · Expert · sealed/);
   const layout = await page.evaluate(() => {
     const rect = el => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; };
     const ids = ["phaseReadout", "timeLimitCountdown", "aiOpponentStatus", "commitPhase", "objectiveScore", "roll"];
     return { instruments: Object.fromEntries(ids.map(id => [id, rect(document.getElementById(id))])),
-      verbs: [...document.querySelectorAll(".mission-verb-group")].map(el => ({
+      verbs: [...document.querySelectorAll("#shipCommandStrip > button")].map(el => ({
         name: el.getAttribute("aria-label"), ...rect(el), scrollWidth: el.scrollWidth, clientWidth: el.clientWidth })),
       overflow: document.documentElement.scrollWidth > innerWidth };
   });
@@ -335,14 +375,16 @@ test("setup enables allowed AI models, shows private-safe health and keeps unava
   assert.deepEqual(errors, []);
 
   const unavailable = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
+  await unavailable.addInitScript(() => localStorage.setItem("cbeams-new-game", JSON.stringify({ opponent: "heuristic" })));
   await unavailable.route("**/api/system", route => route.fulfill({ contentType: "application/json",
     body: JSON.stringify({ aiOpponent: { available: false, reason: "Copilot credentials are not configured; use gh auth login on the server." } }) }));
   await unavailable.goto(f.url + "/system.html");
   await unavailable.locator('#intro [data-open-dialog="scenarioDialog"]').click();
   await unavailable.waitForFunction(() => document.querySelector('#opponent option[value="ai"]').dataset.tip.includes("credentials"));
+  await unavailable.mouse.move(1900, 1000);
   await unavailable.locator("#opponent-combobox").focus(); await unavailable.keyboard.press("Enter");
   await unavailable.keyboard.press("End");
-  assert.match(await unavailable.textContent("#instrument-tip"), /credentials.*gh auth login/);
+  await unavailable.locator("#instrument-tip").filter({ hasText: /credentials.*gh auth login/ }).waitFor();
   assert.equal(await unavailable.locator('[role="option"]').filter({ hasText: "AI commander" }).getAttribute("aria-disabled"), "true");
   if (process.env.AI_OPPONENT_SHOTS) {
     await unavailable.evaluate(() => document.fonts.ready);
@@ -352,8 +394,9 @@ test("setup enables allowed AI models, shows private-safe health and keeps unava
   assert.equal(await unavailable.isVisible("#instrument-tip"), false, "an available choice must not retain the AI's unavailable reason");
   await unavailable.keyboard.press("End");
   await unavailable.keyboard.press("Enter");
-  assert.equal(await unavailable.inputValue("#opponent"), "heuristic", "disabled choice cannot issue a launch");
-  assert.equal(await unavailable.getAttribute("#opponentModel-combobox", "aria-disabled"), "true");
-  await unavailable.locator("#opponentModel-combobox").focus();
+  assert.equal(await unavailable.inputValue("#opponent"), "external", "legacy autopilot falls back to Human when AI is unavailable");
+  assert.equal(await unavailable.getAttribute("#newMatch", "aria-disabled"), "false");
+  assert.equal(await unavailable.getAttribute("#opponentDifficulty-combobox", "aria-disabled"), "true");
+  await unavailable.locator("#opponentDifficulty-combobox").focus();
   assert.match(await unavailable.textContent("#instrument-tip"), /Only for AI commander.*credentials.*gh auth login/);
 });

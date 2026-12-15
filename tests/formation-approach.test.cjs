@@ -1,9 +1,11 @@
 "use strict";
+const { replaceDeliveredContacts } = require("./helpers/delivered-contact.cjs");
+const Fleet = require("../fleet-intelligence.js");
 const test = require("node:test"), assert = require("node:assert/strict");
 const S = require("../system-model.js"), F = require("../system-formation.js");
 const Commands = require("../play-commands.js"), Play = require("../play-state.js");
 function fixture() {
-  const w = S.create(1573, 12, { rulesVersion: 19 });
+  const w = S.create(1573, 12, { rulesVersion: 21 });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.speed = 0; plan.ships = plan.ships.slice(0, side === "a" ? 3 : 1);
@@ -24,6 +26,141 @@ const flight = (extra = {}) => {
   return f;
 };
 const command = (f = flight()) => ({ duration: 600, groups: [{ shipIds: ["a-1", "a-2", "a-3"], flight: f }] });
+const sequence = (...legs) => command({ mode: "sequence", legs });
+const ownHulls = w => w.ships.filter(s => s.side === "a");
+test("formation validation keeps future formation peers in one component", () => {
+  const w = fixture(), c = sequence({ mode: "coast", duration: 5 }, flight());
+  const transitions = result => result.forecast.map(path => path.transitions);
+  const reference = transitions(S.validateSubmission(w, "a", c));
+  const reserve = { ...structuredClone(w.ships.find(s => s.side === "b")), id: "a-reserve", side: "a", layer: 1 };
+  w.ships.push(reserve);
+  const result = S.validateSubmission(w, "a", { ...c, continue: [reserve.id] });
+  assert.ok(reference.every(legs => legs.some(leg => leg.mode === "formation")));
+  assert.deepEqual(transitions(result), reference);
+});
+
+for (const mode of ["burn", "translate"]) test(`Form up → ${mode} forecasts and executes both legs`, async () => {
+  const w = fixture();
+  const gateway = S.observe(w, "a").gateways.find(g => g.layer === 2);
+  const formation = mode === "burn" ? flight() : flight({ pattern: "line", approachBearing: 0,
+    objective: { point: { x: gateway.x, y: gateway.y, vx: 0, vy: 0, layer: 2 } } });
+  if (mode === "translate") for (const [i, s] of ownHulls(w).entries()) Object.assign(s,
+    { x: gateway.x - 9500 - i * 1200, y: gateway.y + i * 200 });
+  const next = mode === "burn" ? { mode, heading: 0, power: .3, duration: 15 } :
+    { mode, nodeId: gateway.id, toLayer: gateway.toLayer, timeout: 900 };
+  const c = sequence(formation, next);
+  assert.doesNotThrow(() => Commands.validate(c.groups[0].flight, Commands.flight));
+  assert.doesNotThrow(() => S.validateCommands(w, "a", c));
+  const forecast = S.preview(w, "a", c, { horizon: 600 });
+  const shared = forecast.formations.find(f => f.legIndex === 0);
+  assert.equal(shared.allArrived, true);
+  assert.equal(shared.actualArrivalSpreadSeconds, 0);
+  for (const p of forecast.paths.filter(p => p.formation)) {
+    assert.ok(p.formation.propulsiveDeltaV > 0);
+    assert.deepEqual(p.transitions.map(t => t.mode), ["formation", mode]);
+  }
+  S.applyCommands(w, "a", c);
+  try {
+    await S.advance(w, 600);
+    for (const s of ownHulls(w)) {
+      assert.deepEqual(s.flightProgress.transitions.map(t => t.mode), ["formation", mode]);
+      assert.equal(s.flightProgress.transitions[0].time, forecast.paths.find(p => p.id === s.id).formation.arrivalAt);
+      if (mode === "translate") assert.equal(s.layer, gateway.toLayer);
+    }
+  } finally { require("../system-battle.js").discard(w); }
+});
+
+test("A later Form up activates after translation and has its own forecast on every hull", async t => {
+  const w = fixture(), gateways = S.observe(w, "a").gateways;
+  const gate = gateways.find(g => g.layer === 2), exit = gateways.find(g => g.id === gate.id && g.layer === gate.toLayer);
+  for (const [i, hull] of ownHulls(w).entries()) Object.assign(hull, { x: gate.x - 4000 - i * 1200, y: gate.y + i * 150, vx: 0, vy: 0 });
+  const c = sequence(flight({ objective: { point: { x: gate.x, y: gate.y, vx: 0, vy: 0, layer: 2 } } }),
+    { mode: "translate", nodeId: gate.id, toLayer: gate.toLayer, timeout: 900 },
+    flight({ objective: { point: { x: exit.x + 4500, y: exit.y, vx: 0, vy: 0, layer: gate.toLayer } } }));
+  const result = S.preview(w, "a", c, { horizon: 600 });
+  assert.deepEqual(result.formations.map(f => [f.legIndex, f.allArrived, f.actualArrivalSpreadSeconds]), [[0, true, 0], [2, true, 0]]);
+  for (const p of result.paths.filter(p => p.formation)) {
+    assert.equal(p.formation.legIndex, 0);
+    assert.equal(p.laterFormations[0].legIndex, 2);
+    assert.ok(p.laterFormations[0].propulsiveDeltaV > 0);
+  }
+  S.applyCommands(w, "a", c);
+  t.after(() => require("../system-battle.js").discard(w));
+  while (w.time < 600 && w.phase !== "complete") {
+    const time = w.time;
+    await S.advance(w, 600 - time);
+    assert.ok(w.time > time);
+  }
+  for (const s of ownHulls(w)) {
+    assert.equal(s.layer, gate.toLayer);
+    assert.deepEqual(s.flightProgress.transitions.map(row => row.mode), ["formation", "translate", "formation"],
+      JSON.stringify({ id: s.id, at: w.time, progress: s.flightProgress }));
+  }
+});
+
+for (const tactical of [false, true]) test(`Burn → Form up resumes a shared clock from a ${tactical ? "SYSTEM/native" : "macro"} save`, async t => {
+  const fs = require("node:fs/promises"), { randomUUID } = require("node:crypto");
+  const Battle = require("../system-battle.js"), { writeSave, restoreSave } = require("../boundary-store.cjs");
+  const w = fixture();
+  if (tactical) {
+    for (const [i, s] of ownHulls(w).entries()) Object.assign(s, { x: -20 * i, y: 30 * i, vx: 0, vy: 0 });
+    Object.assign(w.ships.find(s => s.side === "b"), { x: 0, y: 250, layer: 2, vx: 0, vy: 0 });
+  }
+  const c = sequence({ mode: "burn", heading: 0, power: .1, duration: 15 }, tactical ?
+    flight({ objective: { point: { x: 1000, y: 500, vx: 0, vy: 0, layer: 2 } } }) : flight());
+  const dir = `.test-work/formation-sequence-${randomUUID()}`;
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  t.after(() => Battle.discard(w));
+  assert.doesNotThrow(() => S.validateCommands(w, "a", c));
+  S.applyCommands(w, "a", c);
+  assert.ok(ownHulls(w).every(s => !s.flight.legs[1]._formation && s.flight.legs[1]._formationMembers.length === 3));
+  if (tactical) await Battle.enter(w, S, [["a-1", "b-1"]]);
+  await S.advance(w, 60);
+  const plans = ownHulls(w).map(s => s.flight.legs[1]._formation);
+  assert.ok(plans.every(p => p.startedAt === 15 && p.arrivalAt === plans[0].arrivalAt));
+  const native = w.mode === "tactical" ? await S.exportRuntime(w) : null;
+  if (tactical) assert.ok(native, "save includes the native tactical runner");
+  const ref = await writeSave(dir, { world: Battle.saveView(w, native), native }, 1);
+  const { world: resumed, native: save } = await restoreSave(dir, ref);
+  t.after(() => Battle.discard(resumed));
+  if (save) await S.restoreRuntime(resumed, save);
+  assert.deepEqual(ownHulls(resumed).map(s => s.flight.legs[1]._formation), plans);
+  await S.advance(resumed, 540);
+  assert.ok(ownHulls(resumed).every(s => s.flightProgress.status === "complete" &&
+    s.flightProgress.transitions[1].time === plans[0].arrivalAt));
+});
+
+test("Resubmitting a formation inside split command rows keeps its clock only with the same cohort", () => {
+  const w = fixture(), a = "a-1", b = "a-2";
+  const orders = (leadId, other = true) => ({ groups: [
+    { shipIds: [a], flight: { mode: "sequence", legs: [flight(leadId ? { leadId } : {})] } },
+    ...(other ? [{ shipIds: [b], flight: { mode: "sequence", legs: [flight(leadId ? { leadId } : {}),
+      { mode: "coast", duration: 30 }] } }] : []),
+  ] });
+  S.applyCommands(w, "a", orders(), { assess: false });
+  w.time = 10;
+  S.applyCommands(w, "a", orders(a), { assess: false });
+  assert.deepEqual(ownHulls(w).slice(0, 2).map(s => s.flight.startedAt), [0, 0]);
+  S.applyCommands(w, "a", orders(a, false), { assess: false });
+  assert.deepEqual(ownHulls(w).slice(0, 2).map(s => s.flight.startedAt), [10, 0]);
+  assert.deepEqual(ownHulls(w)[0].flight.legs[0]._formation.members, [a]);
+});
+
+test("Staggered entry into one Form up preserves the authored echelon across missing slots", async t => {
+  const w = fixture(), turns = [8, 2, 4], formation = flight({ echelonSeconds: 10, arrivalAfter: 450 });
+  const c = { groups: ownHulls(w).map((ship, i) => ({ shipIds: [ship.id], flight: { mode: "sequence", legs: [
+    { mode: "burn", heading: 0, power: .1, duration: turns[i] }, formation,
+  ] } })) };
+  const result = S.preview(w, "a", c, { horizon: 600 });
+  assert.deepEqual(result.formations.map(f => [f.memberOrder, f.actualArrivalSpreadSeconds]),
+    [[["a-1", "a-2", "a-3"], 20]]);
+  S.applyCommands(w, "a", c);
+  t.after(() => require("../system-battle.js").discard(w));
+  await S.advance(w, 60);
+  const plans = ownHulls(w).map(s => s.flight.legs[1]._formation);
+  assert.deepEqual(plans.map(p => p.startedAt), turns);
+  assert.deepEqual(plans.map(p => p.arrivalAt), [452, 462, 472]);
+});
 test("selecting a partially replanned standing formation retains every surviving slot", () => {
   const ids = ["a-1", "a-2", "a-3"];
   for (const pattern of ["wedge", "custom"]) for (let mask = 1; mask < 7; mask++) {
@@ -202,8 +339,8 @@ test("formation shape fields retain exact diagnostics; equivalent specifications
 });
 test("accepted contact approaches freeze delivered kinematics; failures stop guidance with explicit recovery", () => {
   const w = fixture();
-  w.intel.a.contacts.push({ id: "received", kind: "track", ownerId: "a-1", layer: 2,
-    x: 14000, y: 2000, vx: 2, vy: 0, epoch: 0 });
+  replaceDeliveredContacts(w, "a", [...w.intel.a.contacts, { id: "received", kind: "track", ownerId: "a-1", layer: 2,
+    x: 14000, y: 2000, vx: 2, vy: 0, epoch: 0 }]);
   S.applyCommands(w, "a", command(flight({ objective: { contactId: "received" } })), { assess: false });
   const ship = w.ships[0], target = F.target(ship.flight._formation, 600);
   Object.assign(w.intel.a.contacts[0], { x: 999999, vx: -100 });
@@ -214,14 +351,12 @@ test("accepted contact approaches freeze delivered kinematics; failures stop gui
   assert.equal(ship.flightProgress.failure.code, "FORMATION_TIMEOUT");
   assert.ok(ship.flightProgress.failure.recovery);
 });
-test("one formation objective survives receiver-specific aliases without splitting the shared specification", () => {
+test("one formation objective resolves a bubble alias without splitting the shared specification", () => {
   const w = fixture();
-  for (const [i, id] of ["local-a", "local-b"].entries()) {
-    const ship = w.ships[i]; ship.receivedIntel ||= {};
-    ship.receivedIntel.contactAliases = { old: id };
-    w.intel.a.contacts.push({ id, kind: "track", ownerId: ship.id, layer: 2,
-      x: 14000 + i * 100, y: 2000, vx: 2, vy: 0, epoch: 0 });
-  }
+  const ship = w.ships[0];
+  replaceDeliveredContacts(w, "a", [{ id: "local-a", kind: "track", ownerId: ship.id, layer: 2,
+    x: 14000, y: 2000, vx: 2, vy: 0, epoch: 0 }]);
+  Fleet.setAlias(Fleet.ensure(ship), "old", "local-a");
   S.applyCommands(w, "a", command(flight({ objective: { contactId: "old" } })), { assess: false });
   const own = w.ships.filter(s => s.side === "a");
   assert.ok(own.every(s => s.flight.objective.contactId === "old"));
@@ -236,7 +371,7 @@ test("commander group edits preserve individual system patches; previews expose 
   assert.equal(draft.command.groups[0].systems.sensor.active, false);
   assert.equal(draft.command.groups.length, 3);
   assert.equal(first.command.groups[0].flight, undefined);
-  const reconfigure = [{ kind: "transfer", shipId: "a-1", targetId: "a-2", moduleIds: ["example"] }];
+  const reconfigure = [{ kind: "dock", shipId: "a-1", targetId: "a-2", moduleIds: ["example"] }];
   assert.throws(() => Commands.compose(first, { shipIds: ["a-1", "a-2", "a-3"], patch: { flight: f }, continue: ["a-1", "a-3"], reconfigure }),
     error => error.issues[0].code === "ACKNOWLEDGEMENT_REPLACES_PATCH" && error.issues[0].shipIds.join() === "a-1" &&
       JSON.stringify(error.issues[0].correctiveCall) === JSON.stringify({ tool: "draft_edit", reconfigure, continue: ["a-3"],
@@ -246,8 +381,8 @@ test("commander group edits preserve individual system patches; previews expose 
   assert.equal(combined.command.groups.length, 3, "the selected patches supersede continuation once, not per member");
   assert.deepEqual(combined.command.continue, []);
   assert.equal(combined.command.reconfigure.length, 1, "shared topology is composed only once");
-  w.intel.a.contacts.push({ id: "delivered", kind: "track", ownerId: "a-1", layer: 2,
-    x: 14000, y: 2000, vx: 0, vy: 0, epoch: 0, positionSigma: 100, velocitySigma: 3 });
+  replaceDeliveredContacts(w, "a", [...w.intel.a.contacts, { id: "delivered", kind: "track", ownerId: "a-1", layer: 2,
+    x: 14000, y: 2000, vx: 0, vy: 0, epoch: 0, positionSigma: 100, velocitySigma: 3 }]);
   const preview = S.preview(w, "a", draft.command, { horizon: 600 });
   const summary = Play.compactAgentPreview(preview, { command: draft.command });
   assert.equal(summary.formations[0].allArrived, true);

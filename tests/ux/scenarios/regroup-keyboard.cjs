@@ -11,7 +11,7 @@ module.exports = {
     }, shot: true },
     { caption: "Space → arrows → Enter transfers the selected module", run: async c => {
       await c.press("Space"); await c.press("ArrowRight"); await c.press("ArrowRight"); await c.press("Enter"); await R.ready(c);
-      c.assert.equal(await R.kind(c), "transfer");
+      c.assert.equal(await R.kind(c), "dock");
     }, shot: true },
     { caption: "Undo; Tab to Split creates a coasting detached-hull draft", run: async c => {
       await R.undo(c); await c.page.locator(R.source).first().focus(); await c.press("Space");

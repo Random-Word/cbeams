@@ -4,7 +4,7 @@ const test = require("node:test"), assert = require("node:assert/strict");
 const C = require("../combat-model.js"), G = require("../game-model.js");
 const Physical = require("../module-physics.js"), Codec = require("../combat-checkpoint.js");
 
-const policy = { ...C.DEFAULTS, maxSpeed: 600, signalPropagation: "instant-v1", rulesVersion: 20 };
+const policy = { ...C.DEFAULTS, maxSpeed: 600, signalPropagation: "instant-v1", rulesVersion: 21 };
 const CHI2_2_99 = 9.21;
 function gaussian(seed) {
   let s = seed >>> 0;
@@ -82,7 +82,7 @@ test("v20 two receivers localize a mutually unique pair without a third confirma
 
 test("v20/v21 strategic scout scans deliver enough real bearings for a passive range", async () => {
   const S = require("../system-model.js");
-  for (const rulesVersion of [20, 21]) {
+  for (const rulesVersion of [21]) {
     const w = S.create(1573, 73, { rulesVersion });
     for (const side of ["a", "b"]) {
       const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
@@ -117,7 +117,7 @@ test("v20/v21 passive two-origin fixes feed standard fire and terminal arming ac
   const S = require("../system-model.js"), B = require("../system-battle.js"), F = require("../fleet-intelligence.js");
   const I = require("../system-intercept.js"), restore = require("./helpers/native-boundary.cjs");
   const base = 100000, point = { x: base + 75, y: base, vx: 0, vy: 0 };
-  for (const rulesVersion of [20, 21]) for (const variant of ["unique", "rival", "duplicate", "coincident"]) {
+  for (const rulesVersion of [21]) for (const variant of ["unique", "rival", "duplicate", "coincident"]) {
     const qualified = variant === "unique", label = `v${rulesVersion} ${variant}`;
     const w = S.create(1573, 73, { rulesVersion, signalPropagation: "instant-v1" });
     for (const side of ["a", "b"]) {
@@ -276,7 +276,7 @@ test("single-linkage resolution pools chains and splits only at gaps wider than 
 });
 
 // End-to-end engine scenes: one passive omni receiver and coasting emitters.
-function scene({ range, spacing = 0, members = 2, single = false, rulesVersion = 20, enemyPrefix = null }) {
+function scene({ range, spacing = 0, members = 2, single = false, rulesVersion = 21, enemyPrefix = null }) {
   const fleet = (id, modules) => ({ id, name: id, budgetPoints: 30, reportLink: "em",
     units: [{ id, modules, doctrine: "coast", offset: { x: 0, y: 0 }, approachAngle: 0, objective: true }] });
   const c = C.createFairScenario(fleet("a", { sensor: 1 }), fleet("b", { drive: single ? members : 1 }),
@@ -355,15 +355,13 @@ test("v20 transient flashes pool apart from module bearings and never enter pass
   assert.equal(quiet[0]._passiveRays.length, modules[0]._passiveRays.length);
 });
 
-test("v20 maneuver allowance is the public catalogue maximum, independent of configured process noise", () => {
+test("maneuver allowance is the public catalogue maximum, independent of configured process noise", () => {
   const drive = Physical.DRIVE;
   assert.equal(C.PASSIVE_RESOLUTION.acceleration, drive.emergencyMultiplier * drive.ratedForce);
   const contacts = tracks({ random: gaussian(77), sources: triangle, emitters: [target] });
   const rays = contacts.flatMap(q => q._passiveRays);
-  const fit = (rulesVersion, assumedAcceleration) =>
-    C.fitPassiveBearings(rays, 4, { ...policy, rulesVersion, assumedAcceleration }).covariance;
-  assert.deepEqual(fit(20, 3), fit(20, 0));
-  assert.ok(fit(19, 3)[0][0] > fit(19, 0)[0][0]);
+  const fit = assumedAcceleration => C.fitPassiveBearings(rays, 4, { ...policy, assumedAcceleration }).covariance;
+  assert.deepEqual(fit(3), fit(0));
 });
 
 function appendTracks(contacts, emitters, at, random, sigma = .001) {

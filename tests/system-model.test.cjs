@@ -2,20 +2,63 @@
 const restoreBoundary = require("./helpers/native-boundary.cjs");
 const test = require("node:test"), assert = require("node:assert/strict");
 const S = require("../system-model.js"), B = require("../system-battle.js"), P = require("../system-policy.js");
-function world() {
-  const w = S.create(1573, 12, { rulesVersion: 19, relicCount: 1, victoryTarget: 1 });
+const FleetIntel = require("../fleet-intelligence.js");
+function installIntel(w, ship, { contacts, contactAliases = {} }) {
+  FleetIntel.settleBubbles(w);
+  const picture = FleetIntel.ensure(ship);
+  for (const [id, contact] of Object.entries(contacts)) FleetIntel.setContact(picture, id, { ...contact });
+  for (const [id, alias] of Object.entries(contactAliases)) FleetIntel.setAlias(picture, id, alias);
+}
+function world(options = {}, ownHullCount = 1) {
+  const w = S.create(1573, 12, { rulesVersion: 21, relicCount: 1, victoryTarget: 1, ...options });
   for (const side of ["a", "b"]) {
-    const p = S.initialPlan(side, w.entryBearings[side], w.arrival); p.ships = p.ships.slice(0, 1);
+    const p = S.initialPlan(side, w.entryBearings[side], w.arrival); p.ships = p.ships.slice(0, side === "a" ? ownHullCount : 1);
     S.deploy(w, side, p);
   }
   return w;
 }
 function place(w, ship, bodyId, altitude = 80, speed = 0) {
   const b = w.bodies.find(b => b.id === bodyId), p = S.bodyPose(w.bodies, bodyId, w.time);
-  Object.assign(ship, { x: p.x + b.radius + altitude, y: p.y, vx: p.vx, vy: p.vy + speed });
-  ship.flight = { mode: "capture", bodyId };
-  w.intel[ship.side].fix = { kind: "body", bodyId };
+  Object.assign(ship, { layer: 0, x: p.x + b.radius + altitude, y: p.y, vx: p.vx, vy: p.vy + speed });
 }
+function captureSite(w, ship, bodyId, surveyed = true) {
+  FleetIntel.settleBubbles(w);
+  if (surveyed) FleetIntel.ensureSurvey(ship).fix = { kind: "body", bodyId, epoch: w.time };
+  S.applyCommands(w, ship.side, { groups: [{ shipIds: [ship.id], flight: { mode: "capture", bodyId } }] }, { assess: false });
+}
+test("full-circle sensor, shield and jammer orders accept rounded widths and install exact arcs", () => {
+  const w = world(), ship = w.ships.find(s => s.side === "a"), full = 2 * Math.PI;
+  for (const type of ["sensor", "shield", "deceiver"])
+    if (!ship.inventory.some(m => m.type === type))
+      ship.inventory.push({ id: `${ship.id}:${type}-test`, type, hp: 35, maxHp: 35, mass: 1 });
+  const moduleId = type => ship.inventory.find(m => m.type === type).id;
+  const { normalizeDeployment } = require("../play-commands.js");
+  const { defaultOrders } = require("../game-model.js");
+  const plan = S.initialPlan("a", w.entryBearings.a, w.arrival);
+  plan.ships[0].systems.sensor.width = 6.29;
+  assert.equal(normalizeDeployment(plan, defaultOrders()).ships[0].systems.sensor.width, full);
+  assert.equal(plan.ships[0].systems.sensor.width, 6.29);
+
+  const { groups: _groups, ...search } = ship.systems.sensor;
+  const command = width => ({ groups: [{ shipIds: [ship.id], systems: {
+    sensor: { width, groups: [{ ...search, id: "search", name: "Search",
+      moduleIds: ship.inventory.filter(m => m.type === "sensor").map(m => m.id), policy: "coverage", width, focusWidth: width }] },
+    shield: { width },
+    deceiver: { width, effect: "jam", signalTargetId: "self" },
+  }, moduleMissions: { [moduleId("shield")]: { width } } }] });
+  for (const width of [6.2832, 6.29]) {
+    const order = command(width);
+    S.applyCommands(w, "a", order, { assess: false });
+    const { sensor, shield, deceiver } = ship.systems;
+    assert.deepEqual([sensor.width, sensor.groups[0].width, sensor.groups[0].focusWidth,
+      shield.width, deceiver.width, ship.inventory.find(m => m.id === moduleId("shield")).mission.width],
+    Array(6).fill(full));
+    assert.equal(order.groups[0].systems.sensor.groups[0].width, width);
+  }
+  for (const width of [6.5, 7, -1, NaN])
+    assert.throws(() => S.validateCommands(w, "a", command(width), { assess: false }), { code: "INVALID_COMMAND" });
+});
+
 test("G37 quiet none with an empty deceiver group list validates and installs without fabricated group membership", () => {
   const w = world(), ship = w.ships.find(s => s.side === "a");
   ship.inventory.push({ id: "quiet-deceiver", type: "deceiver", hp: 35, maxHp: 35, mass: 1 });
@@ -32,6 +75,31 @@ test("G37 quiet none with an empty deceiver group list validates and installs wi
   const active = { groups: [{ shipIds: [ship.id], systems: { deceiver: { effect: "jam", groups: [] } } }] };
   assert.throws(() => S.validateCommands(w, "a", active, { assess: false }), /group/i, "Active uncovered groups still fail.");
 });
+test("clearing sensor and jammer groups restores active hull inheritance and removes per-module pointing owners", () => {
+  const w = world(), ship = w.ships.find(s => s.side === "a");
+  const { moduleSettings } = require("../play-commands.js");
+  for (const type of ["sensor", "deceiver"]) {
+    const modules = ship.inventory.filter(m => m.type === type);
+    for (let i = modules.length; i < 2; i++) {
+      const m = { id: `${ship.id}:regroup-${type}-${i}`, type, hp: 35, maxHp: 35, mass: 1 };
+      modules.push(m); ship.inventory.push(m);
+    }
+    const apply = patch => S.applyCommands(w, "a", { groups: [{ shipIds: [ship.id], ...patch }] }, { assess: false });
+    const active = type === "deceiver" ? { effect: "jam", signalTargetId: "self" } : { active: true };
+    apply({ moduleMissions: Object.fromEntries(modules.map((m, i) => [m.id,
+      { ...active, mode: "fixed", heading: 1 + i / 10, width: .5 }])) });
+    assert.ok(ship.systems[type].groups.length > 1);
+    const command = { groups: [{ shipIds: [ship.id], systems: { [type]: { ...moduleSettings(ship, modules[0]), groups: null } },
+      moduleMissions: Object.fromEntries(modules.map(m => [m.id, null])) }] };
+    assert.equal(S.validateCommands(w, "a", command, { assess: false }).valid, true);
+    S.applyCommands(w, "a", command, { assess: false });
+    assert.equal(ship.systems[type].groups, undefined);
+    for (const m of modules) {
+      assert.equal(moduleSettings(ship, m).heading, 1);
+      assert.equal(m.missionOwners?.heading, undefined);
+    }
+  }
+});
 test("G32 strike preview retains first arming and closest delivered-estimate approach through completion", () => {
   const w = world(), ship = w.ships.find(s => s.side === "a");
   Object.assign(ship, { layer: 2, x: 1000000, y: 0, vx: 30, vy: 0 });
@@ -39,16 +107,19 @@ test("G32 strike preview retains first arming and closest delivered-estimate app
   const track = { id: "target", ownerId: ship.id, kind: "track", layer: 2,
     x: ship.x + 600, y: ship.y, vx: 0, vy: 0, epoch: 0, measurementEpoch: 0, deliveredAt: 0,
     positionSigma: .1, velocitySigma: .01, observations: 10 };
-  ship.receivedIntel = { contacts: { target: track }, contactAliases: {}, friendly: {} };
+  installIntel(w, ship, { contacts: { target: track } });
   const before = S.clone(w);
   for (const arm of ["terminal", "immediate"]) {
     const result = S.preview(w, "a", { groups: [{ shipIds: [ship.id],
-      flight: { mode: "strike", contactId: "target", arm, armRange: 100, horizon: 60 } }] }, { horizon: 90 });
+      flight: { mode: "strike", contactId: "target", arm, armRange: 100, horizon: 60, coastSeconds: 5,
+        emergencyPower: true } }] }, { horizon: 90 });
     const path = result.paths.find(p => p.id === ship.id), gate = path.strikeForecast;
     assert.ok(Number.isFinite(gate.armedAt), JSON.stringify(gate));
     assert.ok(gate.closestEstimate.rangeKm < 100);
     assert.equal(gate.closestEstimate.observedAt, 0);
     assert.ok(gate.assessedThrough >= gate.armedAt);
+    assert.equal(gate.startedAt, 5);
+    assert.ok(gate.armedAt >= 5.5, "coasting never arms the payload");
     assert.equal(path.terminalReadiness.arming.forecastArmedAt, gate.armedAt);
     assert.equal(path.surfaceAssessment.status, "no-layer-0-segment");
     if (arm === "immediate") assert.equal(gate.armedAt, gate.startedAt + .5);
@@ -56,9 +127,30 @@ test("G32 strike preview retains first arming and closest delivered-estimate app
   }
   assert.deepEqual(w, before, "Forecasting changes neither physics nor player evidence.");
 });
+test("escape selects a public outward heading and brakeFirst installs a rated relative-velocity burn", () => {
+  const w = world(), ship = w.ships[0], body = w.bodies.find(b => b.id === w.relic.bodyId);
+  place(w, ship, body.id, 1800, 40);
+  const at = w.time, { bodyClearEscapeHeading, brakingEstimate } = require("../play-commands.js");
+  const heading = bodyClearEscapeHeading(ship, w.bodies, at);
+  assert.ok(Number.isFinite(heading));
+  const order = flight => S.applyCommands(w, "a", { groups: [{ shipIds: [ship.id], flight }] }, { assess: false });
+  order({ mode: "escape" });
+  assert.equal(ship.flight.heading, heading);
+  const estimate = brakingEstimate(ship, S.bodyPose(w.bodies, body.id, at));
+  assert.ok(estimate.minimumBrakingSeconds > 0);
+  order({ mode: "station", bodyId: body.id, brakeFirst: true, offset: { x: 2000, y: 500 } });
+  const [burn, station] = ship.flight.legs;
+  assert.deepEqual(burn, { mode: "burn", power: 1, duration: Math.round(estimate.minimumBrakingSeconds * 20) / 20,
+    heading: estimate.brakingHeadingRad });
+  assert.equal(station.mode, "station");
+  assert.equal(station.bodyId, body.id);
+  assert.deepEqual(station.offset, { x: 2000, y: 500 });
+});
 test("G31 preview preserves the freshest shared-site work despite later destroyed hulls and stops at the completion clock", () => {
   const w = world(), a = w.ships[0], id = w.relic.bodyId;
-  w.time = 350.25; place(w, a, id); S.capture(w, 0);
+  w.time = 350.25; place(w, a, id); captureSite(w, a, id);
+  w.sites[id] = { excavation: 3132, lastWorkedAt: w.time };
+  S.capture(w, 0);
   a.extraction = { bodyId: id, active: true, lastAt: w.time, excavation: 3132, requiredExcavation: 3600,
     coupling: 0, requiredCoupling: 300, complete: false };
   const dead = S.clone(a);
@@ -88,20 +180,24 @@ test("G31 orbit geometry milestones agree with capture readiness before a captur
     assert.equal(path.milestones.pickupAt, null, "An orbit alone does not task capture.");
   }
 });
-test("G31 match-site-velocity uses public ephemeris guidance through ordinary validation and preview", () => {
+test("orbit station hold without altitude uses public ephemeris through validation and preview", () => {
   const w = world(), a = w.ships[0], body = w.bodies.find(b => b.kind === "moon"), Commands = require("../play-commands.js");
   const pose = S.bodyPose(w.bodies, body.id, w.time), speed = Math.hypot(pose.vx, pose.vy);
   Object.assign(a, { layer: 0, x: pose.x - pose.vx / speed * (body.radius + 1800),
     y: pose.y - pose.vy / speed * (body.radius + 1800), vx: 0, vy: 0 });
   const before = S.clone(a);
   const draft = Commands.compose({ phase: "orders", turn: 0, command: { groups: [] } },
-    { shipId: a.id, patch: { flightPreset: { kind: "match-site-velocity", bodyId: body.id } } }, S.observe(w, "a"));
+    { shipId: a.id, patch: { flight: { mode: "orbit", hold: "station", bodyId: body.id } } }, S.observe(w, "a"));
   S.validateCommands(w, "a", draft.command, { assess: false });
   const path = S.preview(w, "a", draft.command, { horizon: 1200 }).paths.find(p => p.id === a.id);
   assert.equal(path.collision, false);
   assert.equal(path.failure, null);
   assert.ok(path.transitions.some(t => t.mode === "orbit"), "The normal finite station-hold goal converges.");
   assert.deepEqual(a, before, "Plotting and preview install no orders.");
+  S.applyCommands(w, "a", draft.command, { assess: false });
+  const [leg] = a.flight.legs;
+  assert.ok(Math.abs(leg.altitude - 1800) < 1e-8);
+  assert.equal(leg.arrivalAngle, Math.atan2(a.y - pose.y, a.x - pose.x));
 });
 test("G15 inspect and validation resolve one compatible shared-evidence designation per receiver, without importing a foreign estimate", () => {
   const w = world(), source = w.ships.find(s => s.side === "a"), Play = require("../play-state.js");
@@ -114,12 +210,15 @@ test("G15 inspect and validation resolve one compatible shared-evidence designat
     positionSigma: 14.983430047973664, velocitySigma: 6.881795196822793,
     observations: 5, observationId: "shared-cross-fix" });
   for (const ship of [source, receiver]) {
-    Object.assign(ship, { layer: 2, x: 0, y: 0, vx: 0, vy: 0 });
+    const x = ship === receiver ? 500000 : 0;
+    Object.assign(ship, { layer: 2, x, y: 0, vx: 0, vy: 0 });
     ship.inventory.push({ id: `${ship.id}:audit-laser`, type: "laser", hp: 10, maxHp: 10, mass: 1 });
     ship.systems.shield.enabled = false;
     ship.inventory.filter(m => m.type === "shield").forEach(m => { m.mission.enabled = false; });
+  }
+  for (const ship of [source, receiver]) {
     const c = track(ship, ship === source ? "contact-a-1-42" : "contact-a-2-43");
-    ship.receivedIntel = { contacts: { [c.id]: c }, contactAliases: {}, friendly: {} };
+    installIntel(w, ship, { contacts: { [c.id]: c } });
   }
   const id = `fleet:${JSON.stringify([source.id, "contact-a-1-42"])}`, view = Play.commander(S.observe(w, "a"));
   const inspected = Play.inspect(view, { kind: "contact", id, shipId: receiver.id, facet: "fire-control" }).data.rows[0];
@@ -141,9 +240,12 @@ test("G15 inspect and validation resolve one compatible shared-evidence designat
   receiver.receivedIntel.contacts["ambiguous"] = { ...track(receiver, "ambiguous") };
   const ambiguousView = Play.commander(S.observe(w, "a"));
   assert.equal(Play.resolveReceiverContact(ambiguousView, id, receiver.id).via, "ambiguous-shared-evidence");
-  const unresolved = S.validateCommands(w, "a", command, { assess: false }).warnings.find(r => r.code === "LASER_TARGET_UNRESOLVED");
-  assert.equal(unresolved.shipId, receiver.id); assert.deepEqual(unresolved.targetIds, [id]);
-  assert.match(unresolved.message, /ambiguous/); assert.deepEqual(unresolved.receiverCandidates[0].ids, ["ambiguous", "contact-a-2-43"]);
+  assert.throws(() => S.validateCommands(w, "a", command, { assess: false }), error => {
+    const issue = error.issues.find(r => r.code === "CONTACT_ADDRESS_AMBIGUOUS");
+    assert.equal(issue.shipId, receiver.id);
+    assert.deepEqual(issue.acceptedForms, [`fleet:["${receiver.id}","ambiguous"]`, `fleet:["${receiver.id}","contact-a-2-43"]`]);
+    return true;
+  });
   receiver.receivedIntel.contacts.ambiguous.deliveredAt = 361;
   receiver.receivedIntel.contacts.ambiguous.x = -1000000;
   assert.equal(!!S.validateCommands(w, "a", command, { assess: false }).warnings?.some(r => r.code === "LASER_TARGET_UNRESOLVED"), false);
@@ -157,7 +259,7 @@ test("G15 inspect and validation resolve one compatible shared-evidence designat
   assert.equal(laser.nextFire, 367, "alias binding does not reset physical laser cadence");
 });
 test("system shield recharge waits 30 hit-free seconds per module at 12/s in both rulesets", () => {
-  for (const rulesVersion of [17, 18]) {
+  for (const rulesVersion of [21]) {
     const w = S.create(1573, 12, { rulesVersion });
     for (const side of ["a", "b"]) {
       const p = S.initialPlan(side, w.entryBearings[side], w.arrival); p.ships = [p.ships[0]];
@@ -188,7 +290,7 @@ test("G9 topology validation names an obsolete post-transfer acknowledgement, pr
   w.ships.push(receiver); w.time = 20;
   for (const ship of [source, receiver]) Object.assign(ship, { x: 4000000, y: 0, vx: 0, vy: 0, layer: 2, localFleetId: "a-local" });
   w.localCouplings = { [`${[source.id, receiver.id].sort().join("|")}`]: { since: 0 } };
-  const reconfigure = [{ kind: "transfer", shipId: source.id, targetId: receiver.id, moduleIds: [capture.id] }];
+  const reconfigure = [{ kind: "dock", shipId: source.id, targetId: receiver.id, moduleIds: [capture.id] }];
   const command = { duration: 60, reconfigure, groups: [], continue: [receiver.id], hold: [source.id] };
   const before = source.inventory.map(m => m.id);
   assert.throws(() => S.validateCommands(w, "a", command, { assess: false, requireAll: true }), error => {
@@ -203,7 +305,7 @@ test("G9 topology validation names an obsolete post-transfer acknowledgement, pr
   assert.equal(S.validateCommands(w, "a", valid, { assess: false, requireAll: true }).valid, true);
   const preview = S.preview(w, "a", valid, { horizon: 10 });
   assert.ok(!preview.paths.some(p => p.id === source.id), "The emptied source has no future physical route.");
-  const rescue = preview.rescueReadiness.find(r => r.shipId === source.id && r.kind === "transfer");
+  const rescue = preview.rescueReadiness.find(r => r.shipId === source.id && r.kind === "dock");
   assert.equal(rescue.chain.gates.operationalAt, 20, "Keep the pre-transfer coupling proof after retiring the source route.");
   assert.equal(rescue.chain.postMerge.liveDrives, 1);
   assert.equal(rescue.chain.postMerge.mass, 2, "Do not count transferred hardware twice.");
@@ -228,8 +330,8 @@ test("consolidated contact fire control uses actual standing module gates, origi
   const contact = (id, measurementEpoch) => ({ id, ownerId: ship.id, kind: "track", layer: 2, x: 100, y: 0,
     vx: 0, vy: 0, epoch: 20, measurementEpoch, deliveredAt: 19.8, positionSigma: .1, velocitySigma: 0,
     observations: 5 });
-  ship.receivedIntel = { contacts: { "local-56": { ...contact("local-56", 11), aliases: ["old-53"] },
-    other: contact("other", 20) }, contactAliases: { "old-53": "local-56" }, friendly: {} };
+  installIntel(w, ship, { contacts: { "local-56": { ...contact("local-56", 11), aliases: ["old-53"] },
+    other: contact("other", 20) }, contactAliases: { "old-53": "local-56" } });
   const sensor = ship.inventory.find(m => m.type === "sensor");
   sensor.mission = { ...ship.systems.sensor, active: true, mode: "track", targetId: "local-56", width: .2 };
   ship.systems.sensor = { ...sensor.mission };
@@ -252,7 +354,9 @@ test("consolidated contact fire control uses actual standing module gates, origi
   assert.deepEqual(other.current.reasons, ["not-in-priority-list"]);
   assert.equal(other.conditionalDesignation.status, "eligible", "a possible retarget is separate from actual standing gates");
   assert.deepEqual(w, before, "observing gates changes neither clocks nor physical state");
-  ship.receivedIntel.contacts["local-56"].measurementEpoch = 20;
+  FleetIntel.setContact(FleetIntel.ensure(ship), "local-56", {
+    ...FleetIntel.contactOf(ship, "local-56"), measurementEpoch: 20,
+  });
   const friendly = { ...S.clone(ship), id: "own-lane-blocker", x: 50, radius: 3 };
   w.ships.push(friendly);
   ship.receivedIntel.friendly[friendly.id] = { id: friendly.id, layer: 2, x: 50, y: 0, vx: 0, vy: 0, epoch: 20, radius: 3 };
@@ -274,7 +378,7 @@ test("validation reports designated receiver alias, original relay age and actua
   const contact = { id: "local", ownerId: ship.id, estimateReceiverId: "a-relay", kind: "track",
     layer: 2, epoch: 20, measurementEpoch: 11, deliveredAt: 19, x: 100, y: 0, vx: 0, vy: 0,
     positionSigma: .1, velocitySigma: 0, observations: 5 };
-  ship.receivedIntel = { contacts: { local: contact }, contactAliases: { "old-alias": "local" }, friendly: {} };
+  installIntel(w, ship, { contacts: { local: contact }, contactAliases: { "old-alias": "local" } });
   const command = { groups: [{ shipIds: [ship.id], systems: { laser: { maxEvidenceAge: 8 } } }] };
   const before = S.clone(ship);
   const result = S.validateCommands(w, "a", command, { assess: false });
@@ -293,13 +397,16 @@ test("validation reports designated receiver alias, original relay age and actua
   assert.ok(Buffer.byteLength(JSON.stringify(summary)) <= 4096);
   assert.deepEqual(ship, before, "diagnostic validation installs no systems or clocks");
   contact.measurementEpoch = 20;
+  installIntel(w, ship, { contacts: { local: contact } });
   const fresh = S.validateCommands(w, "a", command, { assess: false }).fireGates[0].rows[0];
   assert.equal(fresh.standardProbability.result, "passed");
   assert.equal(fresh.reach.result, "passed");
   assert.equal(fresh.lane.result, "clear");
   contact.positionSigma = 100;
+  installIntel(w, ship, { contacts: { local: contact } });
   assert.equal(S.validateCommands(w, "a", command, { assess: false }).fireGates[0].rows[0].standardProbability.result, "blocked");
   contact.x = 3000;
+  installIntel(w, ship, { contacts: { local: contact } });
   assert.equal(S.validateCommands(w, "a", command, { assess: false }).fireGates[0].rows[0].reach.result, "blocked");
 });
 test("fire gates list qualified unlisted delivered tracks separately when every listed target is ineligible", () => {
@@ -314,8 +421,8 @@ test("fire gates list qualified unlisted delivered tracks separately when every 
   const track = (id, x, y, measurementEpoch) => ({ id, ownerId: ship.id, kind: "track", layer: 2, epoch: 20, measurementEpoch,
     deliveredAt: 19, x, y, vx: 0, vy: 0, positionSigma: .1, velocitySigma: 0, observations: 5 });
   // f3 is collinear behind f1 from the shooter: each delivered hypothesis stays its own row.
-  ship.receivedIntel = { contacts: { stale: track("stale", 300, 0, 1), f1: track("f1", 100, 0, 20), f2: track("f2", 0, 150, 20),
-    f3: track("f3", 200, 0, 20) }, contactAliases: {}, friendly: {} };
+  installIntel(w, ship, { contacts: { stale: track("stale", 300, 0, 1), f1: track("f1", 100, 0, 20), f2: track("f2", 0, 150, 20),
+    f3: track("f3", 200, 0, 20) } });
   const command = { groups: [{ shipIds: [ship.id], systems: { laser: { maxEvidenceAge: 15 } } }] };
   const result = S.validateCommands(w, "a", command, { assess: false }), unlisted = result.fireGates[0].unlisted;
   assert.equal(result.fireGates[0].rows[0].status, "stale");
@@ -331,7 +438,7 @@ test("fire gates list qualified unlisted delivered tracks separately when every 
   const review = Play.decisionReview(view, command, [], result);
   assert.ok(review.ships[0].warnings.some(r => r.code === "LASER_LIST_EXCLUDES_ELIGIBLE" && r.correctiveCall.arguments.snapshotId));
   assert.deepEqual(Play.validationSummary({ ...result, review }).fireGates.qualifyingUnlisted[0].allListedIneligible, true);
-  ship.receivedIntel.contacts.stale.measurementEpoch = 20;
+  installIntel(w, ship, { contacts: { stale: track("stale", 300, 0, 20) } });
   assert.equal(S.validateCommands(w, "a", command, { assess: false }).fireGates[0].unlisted.allListedIneligible, undefined,
     "an eligible listed target suppresses the all-ineligible warning");
 });
@@ -340,7 +447,7 @@ test("ordinary approach previews publish bounded exposure from delivered estimat
   Object.assign(ship, { layer: 2, x: -3000, y: 0, vx: 100, vy: 0, flight: { mode: "coast" } });
   const contact = { id: "delivered", ownerId: ship.id, kind: "track", layer: 2, epoch: 0, deliveredAt: 0,
     x: 0, y: 0, vx: 0, vy: 0, positionSigma: 1, velocitySigma: 0, observations: 4 };
-  ship.receivedIntel = { contacts: { delivered: contact }, friendly: {} };
+  installIntel(w, ship, { contacts: { delivered: contact } });
   const command = { groups: [{ shipIds: [ship.id], flight: { mode: "coast" } }] };
   const first = S.preview(w, "a", command, { horizon: 60 }).paths.find(p => p.id === ship.id).exposure;
   assert.equal(first.contacts[0].firstInsideAt, 10);
@@ -365,7 +472,7 @@ test("optional drive-loss coast forecasts public impacts without mutating flight
   Object.assign(ship, { layer: 0, x: 20, y: 0, vx: -1, vy: 0, flight: { mode: "coast" } });
   const contact = { id: "delivered", ownerId: ship.id, kind: "track", layer: 0, epoch: 0, deliveredAt: 0,
     x: 30, y: 0, vx: 0, vy: 0, positionSigma: 1, velocitySigma: 0 };
-  ship.receivedIntel = { contacts: { delivered: contact }, friendly: {} };
+  installIntel(w, ship, { contacts: { delivered: contact } });
   const command = { groups: [{ shipIds: [ship.id], flight: { mode: "burn", heading: 0, power: 1, duration: 20 } }] };
   const before = S.clone(w), normal = S.preview(w, "a", command, { horizon: 20 }).paths[0];
   const forecast = () => S.preview(w, "a", command, { horizon: 20, propulsionLoss: { shipId: ship.id } }).paths[0];
@@ -437,7 +544,9 @@ test("drive-loss coast retains public gravity and moving-body collision geometry
   assert.equal(moving.points.at(-1).x, 5); assert.equal(moving.points.at(-1).y, 20);
 });
 test("heuristic autopilot leaves propulsion-only reserves out of survey and escort goal orders", () => {
-  const observation = S.observe(world(), "a");
+  const w = world();
+  w.ships[0].layer = 0;
+  const observation = S.observe(w, "a");
   const reserve = { ...S.clone(observation.own[0]), id: "a-reserve",
     modules: { hull: 1, drive: 50 }, flight: { mode: "coast" } };
   observation.own.push(reserve);
@@ -450,8 +559,11 @@ test("heuristic autopilot withholds only surface-unsafe proposals and does not h
   const w = world(), observation = S.observe(w, "a"), first = observation.own[0];
   observation.own.push({ ...S.clone(first), id: "a-second" });
   const original = P.decide(observation), unsafeId = original.command.groups[0].shipIds[0];
-  const safer = P.decide(observation, () => { throw Object.assign(new Error("Surface intersection"), {
-    code: "INVALID_COMMAND", issues: [{ code: "PREDICTED_SURFACE_IMPACT", shipId: unsafeId }] }); });
+  const safer = P.decide(observation, command => {
+    if (command.groups.some(group => group.shipIds.includes(unsafeId) && group.flight.mode !== "coast"))
+      throw Object.assign(new Error("Surface intersection"), {
+        code: "INVALID_COMMAND", issues: [{ code: "PREDICTED_SURFACE_IMPACT", shipId: unsafeId }] });
+  });
   assert.deepEqual(safer.command.groups[0].flight, { mode: "coast" });
   assert.deepEqual(safer.command.groups[1], original.command.groups[1]);
   assert.equal(safer.turn, observation.turn);
@@ -557,14 +669,17 @@ test("private observations retain receiver evidence without traversing internal 
       bearings: [{ bearing: 1, receivedAt: 0 }], survey: { fix: { kind: "body", bodyId: "body" } },
       friendly: { ally: { id: "ally", epoch: 0 } }, messages: [{ text: "received" }],
       operations: { site: { bodyId: "body" } }, retiredContacts: { old: { id: "old" } } };
-    const intel = ship.receivedIntel = { ...S.clone(evidence), evidenceRevision: 7 };
+    const intel = FleetIntel.ensure(ship);
+    Object.assign(intel, S.clone(evidence), { evidenceRevision: 7 });
+    ship.receivedIntel.friendly = S.clone(evidence.friendly);
     for (const key of ["seen", "surveyDirty", "numericSeen", "tacticalStore"])
-      Object.defineProperty(intel, key, { enumerable: true, get() { throw new Error(`Traversed ${key}`); } });
+      Object.defineProperty(intel, key, { configurable: true, enumerable: true,
+        get() { throw new Error(`Traversed ${key}`); } });
     const observed = S.observe(w, ship.side).own.find(s => s.id === ship.id).receivedIntel;
     assert.equal(observed.friendly[ship.id].epoch, w.time);
     delete observed.friendly[ship.id];
     const Fleet = require("../fleet-intelligence.js");
-    assert.deepEqual(observed, { ...evidence,
+    assert.deepEqual(observed, { ...evidence, contactAliases: {},
       contacts: { track: Fleet.playerContact(evidence.contacts.track, w.time) },
       retiredContacts: { old: Fleet.playerContact(evidence.retiredContacts.old, w.time) } });
     assert.equal(intel.evidenceRevision, 7, "the memo revision remains internal, not player evidence");
@@ -573,7 +688,7 @@ test("private observations retain receiver evidence without traversing internal 
     observed.bearings.push({ bearing: 2 });
     assert.deepEqual(intel.contacts, evidence.contacts);
     assert.deepEqual(intel.bearings, evidence.bearings);
-    assert.equal(ship.receivedIntel, intel);
+    assert.equal(FleetIntel.receiverPicture(ship), intel);
     assert.ok(Object.hasOwn(intel, "seen"), "the authoritative dedup index remains installed");
   }
 });
@@ -602,6 +717,32 @@ test("capture hardware is purchased, validation rejects enemy commands and bad m
   assert.throws(() => S.validateCommands(w, "a", { groups: [{ shipIds: ["a-1"], systems: { sensor: { groups: [{ id: "fake", moduleIds: ["b-1:sensor-1"] }] } } }] }));
   w.ships[0].inventory.find(m => m.type === "capture").hp = 0;
   assert.throws(() => S.validateCommands(w, "a", { groups: [{ shipIds: ["a-1"], flight: { mode: "capture" } }] }), /capture module/);
+});
+test("one validation reports captain, module and system errors across multiple hulls", () => {
+  const w = world({}, 2), [lead, wing] = w.ships.filter(s => s.side === "a");
+  const moduleId = lead.inventory.find(m => m.type === "capture").id;
+  const sensorId = wing.inventory.find(m => m.type === "sensor").id;
+  const command = { groups: [
+    { shipIds: [lead.id], captain: {}, flight: { mode: "coast" }, systems: { laser: { maxEvidenceAge: -1 } },
+      moduleMissions: { [moduleId]: { mode: "capture", moduleId, emergencyPower: true } } },
+    { shipIds: [wing.id], systems: { navigation: {}, launch: {}, sensor: { groups: [null] } },
+      moduleMissions: { [sensorId]: { heading: 0 } } },
+  ] };
+  assert.throws(() => S.validateCommands(w, "a", command, { assess: false }), error => {
+    assert.equal(error.code, "INVALID_COMMAND");
+    const issues = error.issues;
+    assert.ok(issues.some(i => i.shipId === lead.id && i.path.startsWith("groups[0].captain")));
+    assert.ok(issues.some(i => i.shipId === lead.id && i.path === "groups[0].systems" && /maxEvidenceAge/.test(i.message)));
+    for (const field of ["moduleId", "emergencyPower"])
+      assert.ok(issues.some(i => i.shipId === lead.id && i.code === "MODULE_TASK_FIELD" &&
+        i.path === `groups[0].moduleMissions.${moduleId}.${field}` && i.recovery));
+    for (const field of ["navigation", "launch"])
+      assert.ok(issues.some(i => i.shipId === wing.id && i.code === "SYSTEM_CONTROL_UNAVAILABLE" &&
+        i.path === `groups[1].systems.${field}` && i.recovery));
+    assert.ok(issues.some(i => i.shipId === wing.id && i.code === "SYSTEMS_SCHEMA" &&
+      i.path === "groups[1].systems.sensor.groups[0]"));
+    return true;
+  });
 });
 test("buried survey requires sustained resolved evidence, not distant bearings or elapsed time", async () => {
   const w = world();
@@ -642,13 +783,15 @@ test("sensor off prevents relic acquisition and historical transmission gates ac
 });
 test("capture needs survey, persistent excavation and sustained final coupling", () => {
   const w = world(), a = w.ships[0], id = w.relic.bodyId;
-  place(w, a, id, 80, 9); S.capture(w, 30); assert.equal(a.captureProgress, 0);
-  place(w, a, id); w.intel.a.fix = null; S.capture(w, 30); assert.equal(w.relic.kind, "body");
-  w.intel.a.fix = { kind: "body", bodyId: id }; S.capture(w, 0);
+  place(w, a, id, 80, 9); captureSite(w, a, id, false);
+  FleetIntel.ensureSurvey(a).fix = { kind: "body", bodyId: id, epoch: w.time };
+  S.capture(w, 30); assert.equal(a.captureProgress, 0);
+  place(w, a, id); FleetIntel.ensureSurvey(a).fix = null;
+  S.capture(w, 30); assert.equal(w.relic.kind, "body");
+  FleetIntel.ensureSurvey(a).fix = { kind: "body", bodyId: id, epoch: w.time };
+  S.capture(w, 0);
   w.time = S.RULES.excavationDwell + S.RULES.captureDwell - 1;
   place(w, a, id); S.capture(w, w.time); assert.equal(w.relic.kind, "body");
-  // This fixture prescribes the vessel's poses instead of executing the projected post-pickup coast.
-  S.applyCommands(w, "a", { groups: [{ shipIds: [a.id], flight: { mode: "capture", bodyId: id } }] }, { assess: false });
   w.time++; place(w, a, id); S.capture(w, 1);
   assert.equal(w.relic.carrierId, a.id);
   a.inventory.find(m => m.type === "capture").hp = 0;
@@ -699,18 +842,8 @@ test("a sub-step fast pass is sampled at ordinary step boundaries without overco
   assert.ok(Math.abs(a.x - 2) < 1e-9 && a.y === y, "the pass coasts straight through the eligible chord");
   const dwell = 2 * Math.sqrt(1160 ** 2 - y ** 2) / 8;
   assert.ok(dwell > .25 && dwell < .5);
-  assert.ok((w.sites.p?.excavation || 0) >= 0 && (w.sites.p?.excavation || 0) <= dwell);
+  assert.equal(w.sites.p?.excavation ?? 0, 0, "One eligible sample does not complete an eligible interval.");
   assert.equal(a.extraction.active, false);
-});
-test.todo("a sub-step fast pass accrues its exact eligible dwell", () => {
-  // Ordinary accrual credits only intervals whose two samples are both eligible; this pass is eligible at one sample.
-  const w = captureFixture({ "a-1": { capture: 1 }, "b-1": { drive: 2, capture: 1 } }), y = 1159.9995;
-  captureTask(w, "a-1");
-  Object.assign(w.ships.find(s => s.id === "a-1"), { x: -2, y, vx: 8, vy: 0 });
-  w.ships.find(s => s.id === "b-1").flight = { mode: "coast" };
-  S.capture(w, 0);
-  while (w.time < .5 - 1e-9) { const dt = S.stepSize(w, .5 - w.time); S.moveShips(w, dt); S.afterStep(w, dt); }
-  assert.ok(Math.abs((w.sites.p?.excavation || 0) - 2 * Math.sqrt(1160 ** 2 - y ** 2) / 8) < 1e-6);
 });
 test("constant eligibility is partition invariant and a threshold crossing errs by at most its sample interval", () => {
   const run = (epochs, path, capture = 1) => {
@@ -765,18 +898,22 @@ test("capture altitude and speed limits are inclusive without tolerance inflatio
 });
 test("simultaneous opposing pickup stays contested and a loose relic can be recaptured at zero separation", () => {
   const w = world(), id = w.relic.bodyId;
-  for (const s of w.ships) place(w, s, id);
+  for (const s of w.ships) { place(w, s, id); captureSite(w, s, id); }
+  w.sites[id] = { excavation: S.RULES.excavationDwell, lastWorkedAt: w.time };
   S.capture(w, 0); w.time = S.RULES.excavationDwell + S.RULES.captureDwell;
   for (const s of w.ships) place(w, s, id);
   S.capture(w, w.time); assert.equal(w.relic.kind, "body");
-  const a = w.ships[0]; w.ships[1].flight = { mode: "coast" };
+  const [a, b] = w.ships;
+  S.applyCommands(w, "b", { groups: [{ shipIds: [b.id], flight: { mode: "coast" } }] }, { assess: false });
   w.relic = { kind: "drifting", pose: { x: a.x, y: a.y, vx: a.vx, vy: a.vy } };
-  a.flight = { mode: "capture" }; a.captureSince = null; w.intel.a.fix = { kind: "mobile" };
+  FleetIntel.ensureSurvey(a).fix = { kind: "mobile", layer: 0, epoch: w.time, ...w.relic.pose };
+  S.applyCommands(w, "a", { groups: [{ shipIds: [a.id], flight: { mode: "capture" } }] }, { assess: false });
   S.capture(w, 0); w.time += 20; S.capture(w, 20); assert.equal(w.relic.carrierId, a.id);
 });
 test("a live relic carrier extracts at the boundary and a dropped relic settles on a body", () => {
   const w = world(), a = w.ships[0], slot = a.inventory.find(m => m.type === "capture");
-  w.relic = { kind: "carried", carrierId: a.id, moduleId: slot.id }; a.x = S.RULES.outerRadius + 1; a.y = 0;
+  w.relic = { kind: "carried", carrierId: a.id, moduleId: slot.id };
+  Object.assign(a, { layer: 0, x: S.RULES.outerRadius + 1, y: 0 });
   S.capture(w, 0); assert.equal(w.winner, "a"); assert.equal(w.phase, "complete");
   const v = world(), body = v.bodies.find(b => b.id === v.relic.bodyId), p = S.bodyPose(v.bodies, body.id, 0);
   v.relic = { kind: "drifting", pose: { x: p.x + body.radius + 5, y: p.y, vx: p.vx - 10, vy: p.vy } };
@@ -790,9 +927,10 @@ test("reachability rejects fast receding ships but includes a reachable laser pa
   b.vx = -40; assert.equal(S.reachable(a, b), true);
 });
 test("rendezvous brakes to a capturable low orbit without surface collision", () => {
-  const w = world(), a = w.ships[0], body = w.bodies.find(b => b.id === w.relic.bodyId), p = S.bodyPose(w.bodies, body.id, 0);
-  Object.assign(a, { x: p.x + 20000, y: p.y, vx: p.vx - 30, vy: p.vy });
-  a.flight = { mode: "capture", bodyId: body.id }; w.intel.a.fix = { kind: "body", bodyId: body.id };
+  const w = world({ objectiveVisibility: "public-v1" }), a = w.ships[0];
+  const body = w.bodies.find(b => b.id === w.relic.bodyId), p = S.bodyPose(w.bodies, body.id, 0);
+  Object.assign(a, { layer: 0, x: p.x + 20000, y: p.y, vx: p.vx - 30, vy: p.vy });
+  captureSite(w, a, body.id, false);
   const horizon = 2200 + S.RULES.excavationDwell + S.RULES.captureDwell;
   for (let i = 0; i < horizon && w.relic.kind === "body" && a.alive; i++) { S.moveShips(w, 1); S.afterStep(w, 1); }
   assert.equal(a.alive, true); assert.equal(w.relic.carrierId, a.id);
@@ -813,7 +951,7 @@ test("persistent tactical turns retain force, damage, energy and replayed state,
   assert.ok(a.shieldBank > 5); assert.ok(b.x > 4010000);
 });
 test("both tactical teams measure opponents, not their own sensor-source IDs", async () => {
-  const w = S.create(1573, 12, { rulesVersion: 19, relicCount: 1, victoryTarget: 1 });
+  const w = S.create(1573, 12, { rulesVersion: 21, relicCount: 1, victoryTarget: 1 });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.ships = plan.ships.slice(0, 2);
@@ -849,7 +987,7 @@ test("both tactical teams measure opponents, not their own sensor-source IDs", a
       assert.equal(quality.last.predictedHitProbability, ownShots.at(-1).hitProbability);
       assert.equal(quality.last.trackAgeSeconds, ownShots.at(-1).trackAge);
     }
-    assert.ok(shots.every(e => tracks.some(q => q.id === e.contactId && q.ownerId === e.shipId)));
+    assert.ok(shots.every(e => o.own.find(s => s.id === e.shipId)?.receivedIntel.contacts[e.contactId]));
     for (const q of tracks) {
       assert.ok(q.sourceId.startsWith(side + "-"));
       assert.equal(q.sensorSourceId, q.sourceId);
@@ -934,7 +1072,9 @@ test("a valid empty combat order after a late half-second decision keeps the liv
   }
 });
 test("heuristic controller chooses only from the supplied private observation", () => {
-  const w = world(); assert.equal(P.decide(S.observe(w, "a")).command.groups[0].flight.mode, "rendezvous");
+  const w = world();
+  w.ships[0].layer = 0;
+  assert.equal(P.decide(S.observe(w, "a")).command.groups[0].flight.mode, "rendezvous");
   w.intel.a.fix = { kind: "body", bodyId: w.relic.bodyId };
   const action = P.decide(S.observe(w, "a"));
   assert.equal(action.command.groups[0].flight.mode, "capture");
@@ -942,7 +1082,7 @@ test("heuristic controller chooses only from the supplied private observation", 
 test("escape clears a closing parent before entering its stopping-distance envelope", () => {
   const w = world(), ship = w.ships[0], body = w.bodies.find(b => b.id === "planet-2");
   const pose = S.bodyPose(w.bodies, body.id, 0);
-  Object.assign(ship, { x: pose.x - 20000, y: pose.y, vx: pose.vx + 130, vy: pose.vy });
+  Object.assign(ship, { layer: 0, x: pose.x - 20000, y: pose.y, vx: pose.vx + 130, vy: pose.vy });
   const force = S.navigation(ship, { mode: "escape", heading: 0 }, w.bodies, 0);
   assert.ok(force.x < 0, "brake the inbound velocity while still outside the old 10,000 km buffer");
   assert.ok(Math.hypot(force.x, force.y) <= S.driveForce(ship));
@@ -956,7 +1096,7 @@ test("planet and moon fixtures admit observation-driven survey, sustained pickup
       S.deploy(w, side, plan);
     }
     const host = S.bodyPose(w.bodies, w.relic.bodyId, 0), courier = w.ships[0];
-    Object.assign(courier, { x: host.x + 25000, y: host.y, vx: host.vx, vy: host.vy });
+    Object.assign(courier, { layer: 0, x: host.x + 25000, y: host.y, vx: host.vx, vy: host.vy });
     Object.assign(courier.systems.sensor, { mode: "fixed", heading: Math.PI, width: .7 });
     S.remember(w);
     S.applyCommands(w, "b", { groups: [{ shipIds: ["b-1"], flight: { mode: "escape", heading: w.entryBearings.b },
@@ -987,7 +1127,7 @@ test("mobile beacon fixes infer position and velocity from retarded bearings wit
 test("a moving moon occludes tactical sensor returns as well as strategic ones", async () => {
   const w = world(), moon = w.bodies.find(b => b.id === "planet-2-moon-2"), p = S.bodyPose(w.bodies, moon.id, 0);
   for (const [i, ship] of w.ships.entries()) Object.assign(ship, {
-    x: p.x + (i ? 1 : -1) * (moon.radius + 80), y: p.y, vx: p.vx, vy: p.vy,
+    layer: 0, x: p.x + (i ? 1 : -1) * (moon.radius + 80), y: p.y, vx: p.vx, vy: p.vy,
   });
   S.remember(w); await B.enter(w, S, [[w.ships[0].id, w.ships[1].id]]); await S.advance(w, 60);
   assert.equal(S.observe(w, "a").contacts.length, 0);

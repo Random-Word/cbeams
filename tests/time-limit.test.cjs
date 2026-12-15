@@ -4,6 +4,7 @@ const fs = require("node:fs/promises"), path = require("node:path");
 const S = require("../system-model.js"), B = require("../system-battle.js"), Combat = require("../combat-model.js");
 const Play = require("../play-state.js"), Closeout = require("../system-player-run.cjs");
 const { createGameServer } = require("../game-server.cjs");
+const nativeStrike = require("./helpers/native-strike.cjs");
 const LIMIT = 21600;
 function world(options = { timeLimit: LIMIT }) {
   const w = S.create(1573, 12, options);
@@ -73,16 +74,7 @@ test("earlier extraction victory retains its normal terminal reason", async () =
   assert.equal(w.winner, "a"); assert.ok(w.time < LIMIT);
   assert.equal(S.observe(w, "a").outcome.reason, "relic-extracted");
 });
-test("no limit and v12/missing-version worlds retain the previous rollout", async () => {
-  for (const version of [12, undefined]) {
-    // Older rule versions predate v20 fleet radio state, so mutate a v19 world.
-    const w = world({ timeLimit: LIMIT, rulesVersion: 19 }); w.rules.version = version;
-    if (version === undefined) delete w.rules.version;
-    const start = w.time; await S.advance(w, 60);
-    assert.equal(w.time, start + 60); assert.equal(w.phase, "planning");
-    assert.equal(S.observe(w, "a").timeLimit, undefined);
-    assert.equal(Play.situation(Play.commander(S.observe(w, "a"))).timeLimit, undefined);
-  }
+test("omitting the time limit is equivalent to explicitly disabling it", async () => {
   const omitted = world({}), explicit = world({ timeLimit: null });
   await S.advance(omitted, 60); await S.advance(explicit, 60);
   assert.deepEqual(explicit, omitted); assert.equal(omitted.phase, "planning");
@@ -161,7 +153,7 @@ function body(id, side, x, vx, types) {
       maxHp: type === "warhead" ? 8 : 20, mass: 2, alive: true })) };
 }
 test("actual warhead detonation credits killed enemy modules but not the detonating warhead", () => {
-  const result = Combat.runScenario(Combat.createScenario("missile-defense", {
+  const result = nativeStrike(Combat.createScenario("missile-defense", {
     duration: .5, dt: .25, sampleInterval: .25, c: 200, maxSpeed: 150, mu: 0, centralRadius: 0, blastRadius: 5,
     bodies: [body("target", "friendly", 100, 0, ["sensor"]), body("armed", "enemy", 90, 80, ["warhead"])] }));
   assert.equal(result.summary.detonations, 1);
@@ -178,10 +170,10 @@ test("laser-intercepted physical warheads contribute zero", () => {
   assert.equal(tally.a, expected);
 });
 test("missile-intercepted physical warheads contribute zero on both sides", () => {
-  const result = Combat.runScenario(Combat.createScenario("missile-defense", {
+  const result = nativeStrike(Combat.createScenario("missile-defense", {
     duration: .5, dt: .25, sampleInterval: .25, c: 200, maxSpeed: 150, mu: 0, centralRadius: 0, blastRadius: 5,
     bodies: [body("interceptor", "friendly", 100, 0, ["warhead"]), body("incoming", "enemy", 90, 80, ["warhead"])] }));
-  assert.equal(result.summary.detonations, 1);
+  assert.equal(result.summary.detonations, 2, "simultaneously fused warheads retain their arming at contact");
   assert.ok(result.frames.at(-1).bodies.every(b => b.modules[0].hp <= 0));
   assert.deepEqual(combatTally(result), { a: 0, b: 0 });
 });
@@ -208,7 +200,7 @@ test("setup API accepts only finite choices or null and archives them on current
         headers: { Authorization: `Bearer ${made.players[side].token}` } })).json();
       assert.equal(o.timeLimit ?? null, value);
       assert.equal(o.timeRemaining ?? null, value);
-      assert.equal(o.rules.version, 20);
+      assert.equal(o.rules.version, 21);
     }
   }
 });

@@ -12,15 +12,23 @@ function world() {
 }
 test("heuristic retargeting is explicit, replans invalid commitments and ignores locally refuted candidates", () => {
   const w = world(), ship = w.ships[0], id = w.relic.bodyId;
+  ship.layer = 0;
+  w.time = 20;
   ship.flight = { mode: "capture", bodyId: id };
   ship.captureTarget = { bodyId: id, status: "committed", evidenceEpoch: 0 };
-  w.intel.a.fix = { kind: "body", bodyId: "planet-4", epoch: 10 };
-  assert.equal(decide(S.observe(w, "a")).command.groups[0].flight.bodyId, "planet-4", "controller retargeting is an explicit flight replacement, not engine retargeting");
-  ship.captureTarget.status = "invalidated"; w.intel.a.fix = { kind: "body", bodyId: id, epoch: 20 };
-  assert.equal(decide(S.observe(w, "a")).command.groups[0].flight.bodyId, id, "a renewed fix requires an explicit replacement");
-  ship.flight = { mode: "coast" }; delete ship.captureTarget; w.intel.a.fix = null;
-  w.intel.a.candidates = [{ bodyId: "planet-4", status: "no-relic-found" }, { bodyId: "planet-3", status: "ambiguous" }];
-  assert.equal(decide(S.observe(w, "a")).command.groups[0].flight.bodyId, "planet-3");
+  const observe = overrides => {
+    const observation = S.observe(w, "a");
+    Object.assign(observation.relic, overrides);
+    return observation;
+  };
+  assert.equal(decide(observe({ fix: { kind: "body", bodyId: "planet-4", epoch: 10 } })).command.groups[0].flight.bodyId,
+    "planet-4", "controller retargeting is an explicit flight replacement, not engine retargeting");
+  ship.captureTarget.status = "invalidated";
+  assert.equal(decide(observe({ fix: { kind: "body", bodyId: id, epoch: 20 } })).command.groups[0].flight.bodyId,
+    id, "a renewed fix requires an explicit replacement");
+  ship.flight = { mode: "coast" }; delete ship.captureTarget;
+  const candidates = [{ bodyId: "planet-4", status: "no-relic-found" }, { bodyId: "planet-3", status: "ambiguous" }];
+  assert.equal(decide(observe({ fix: null, candidates })).command.groups[0].flight.bodyId, "planet-3");
 });
 test("module-group patches retain identical stale references but validate new assignments and tracking", () => {
   const w = world(), ship = w.ships[0], ids = ship.inventory.filter(m => m.type === "sensor").map(m => m.id);

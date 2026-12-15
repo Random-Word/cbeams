@@ -41,8 +41,8 @@ A flight leg may use emergency power: 1.5× rated drive force, heating each
 drive toward a per-drive burnout risk (short sprints fairly safe, ten minutes
 sustained very likely to lose drives).
 
-- Played in a desktop browser against a local server (`node game-server.cjs`).
-- Opponents: built-in autopilot, a second human in another tab or machine, or an AI commander launched from setup.
+- Played in a desktop browser against a local server (`node game-server.cjs`) or a hosted server.
+- Setup offers Human or AI commander when the server supports AI. Hosted human games start with a one-time invite link; local human games can use a second tab.
 - Matches save complete accepted SYSTEM/native boundaries; chronological replay displays retained accepted render frames and labels gaps.
 - AI experiments opt into persistent-controller same-context debriefs; those do not gate ordinary play or resume.
 

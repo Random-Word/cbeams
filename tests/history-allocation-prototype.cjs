@@ -7,6 +7,7 @@ const originalResult = "return { ...s, epoch: time, delay: receivedAt - time, re
 const singleCopyResult = "const out = s ?? {};\n    out.epoch = time; out.delay = receivedAt - time; out.residual = residual(time);\n    return out;";
 const production = fs.readFileSync(filename, "utf8");
 const arrayReference = production
+  .replace("    retardedSample: sampleRetardedHistory,\n", "    retardedSample,\n")
   .replace("    if (!receiver && history.sampleAt) return history.sampleAt(time);\n", "")
   .replace("    if (history.retardedSample) {\n      const sample = history.retardedSample(receiver, receivedAt, c);\n      if (sample !== undefined) return sample;\n    }\n", "");
 const baseline = arrayReference.includes(singleCopyResult) ? arrayReference.replace(singleCopyResult, originalResult) : arrayReference;

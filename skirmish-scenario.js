@@ -13,7 +13,7 @@ const DEFAULTS = Object.freeze({ excavationDone: 2950, attackerDistance: 6000, a
 const V3_DEFAULTS = Object.freeze({ ...DEFAULTS, excavationDone: 0, attackerDistance: 24000, timeLimit: 4500 });
 const PLACEMENT_RADIUS = 15000, PLACEMENT_CLEARANCE = 1.2;
 const defaultsFor = id => id === V3_ID ? V3_DEFAULTS : DEFAULTS;
-const defenderPlacement = (world, side) => world.skirmish?.id === V3_ID && world.rules?.version === 21 &&
+const defenderPlacement = (world, side) => (world.skirmish?.id === V3_ID) &&
   world.skirmish.defenderSide === side;
 const PARAMETERS = Object.freeze(["excavationDone", "attackerDistance", "attackerSpeed", "engagementMargin"]);
 const PATTERN_TEST = Object.freeze({ excavationDone: 0, attackerDistance: 90000, attackerSpeed: 60,
@@ -53,7 +53,7 @@ function patternTestDeployment(test, side, plan) {
       { code: "PATTERN_TEST_FLEET", status: 400 });
 }
 function selected(options) {
-  const law = Rules.forVersion(options.rules?.version ?? options.rulesVersion ?? Rules.DEFAULT_VERSION) ?? Rules.legacy;
+  const { law } = Rules;
   return law.skirmishScenarios.includes(options.scenario ?? options.skirmish?.id);
 }
 const Primitives = require("./system-primitives.js");
@@ -102,11 +102,9 @@ function parameters(options = {}) {
   return p;
 }
 function validate(options) {
-  const version = options.rulesVersion ?? Rules.DEFAULT_VERSION;
   const scenario = options.scenario ?? options.skirmish?.id;
   if (scenario !== undefined) {
-    if (!Rules.forVersion(version)?.skirmishScenarios.includes(scenario))
-      throw new Error(`Unknown scenario or unavailable under rules v${version}.`);
+    if (!selected(options)) throw new Error("Unknown skirmish scenario.");
   } else {
     if (options.defenderSide !== undefined || PARAMETERS.some(key => options[key] !== undefined))
       throw new Error("Skirmish role and timing parameters require a skirmish scenario.");

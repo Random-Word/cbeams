@@ -16,8 +16,8 @@ function spectralReadoutContract() {
     initialConditions: "forced-tactical-static-300km-duel-v1",
     sensorSources: { modulesPerHull: 1, mode: "fixed", active: true, widthRadians: Math.PI * 2 } };
   return {
-    id: workload.id, version: 1, rulesVersion: 18,
-    rulesOrigin: "explicit S.create rulesVersion:18 on the ordinary SYSTEM/combat lanes",
+    id: workload.id, version: 1, rulesVersion: 21,
+    rulesOrigin: "explicit S.create rulesVersion:21 on the ordinary SYSTEM/combat lanes",
     calibration: "structural law limits; absolute readout volume and CPU/latency remain paired-benchmark evidence, not a limit",
     rationale: "Bound the cost structure of v18 spectral evidence: scalar admission first, then one 8-band readout per " +
       "admitted unresolved pool. An eager per-ray or per-candidate readout exceeds readoutsPerSpectralPool; extra draws " +

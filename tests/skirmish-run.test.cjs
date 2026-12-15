@@ -37,7 +37,8 @@ test("pattern skirmish authors before match creation and provisions only own rea
   const models = { a: "fixture-a", b: "fixture-b" }, matchId = crypto.randomUUID(), sent = [];
   const { author, hostProfiles } = require("../skirmish-patterns.cjs");
   const F = require("./fixtures/pattern-sortie.cjs");
-  const result = await Runner.run({ dir, models, patternWorkshop: true,
+  const reasoningEfforts = { a: "high", b: "xhigh" };
+  const result = await Runner.run({ dir, models, reasoningEfforts, patternWorkshop: true,
     briefings: { a: "A mission ".repeat(49).trim(), b: "B mission ".repeat(49).trim() } }, fakeRuntime({
     authorPatterns: options => author({ ...options, createProvider({ model, sessionDirectory }) {
       sent.push(model);
@@ -68,6 +69,7 @@ test("pattern skirmish authors before match creation and provisions only own rea
         assert.notEqual(credential.patternReadCapability, profiles[1 - i].readCapability);
         assert.equal(credential.workshopCapability, undefined);
         const state = await readJSON(path.join(controllerDir, side, "state.json"));
+        assert.equal(state.reasoningEffort, reasoningEfforts[side]);
         assert.match(state.briefing, new RegExp(`${models[side]} plan`));
         assert.doesNotMatch(state.briefing, new RegExp(`${models[i ? "a" : "b"]} plan`));
         assert.ok(state.briefing.includes(`${side.toUpperCase()} mission`));
@@ -77,6 +79,7 @@ test("pattern skirmish authors before match creation and provisions only own rea
     } },
   }));
   assert.equal(result.patternWorkshop, true);
+  assert.deepEqual(result.reasoningEfforts, reasoningEfforts);
 });
 for (const scenario of ["skirmish", "relic-run"]) for (const requireCaptainOrders of [false, true])
   test(`runner creates ${scenario} with private per-side campaign context (captain gate: ${requireCaptainOrders})`, async t => {

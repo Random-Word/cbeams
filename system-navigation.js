@@ -3,9 +3,9 @@
 function create(ctx, shared) {
   const {
     Combat, Commands, ContactTargeting, Fleet, Formation, Intercept, LocalFleet, MissionLedger,
-    PatternFlight, PatternInstances, Physical, RULES, Space, TAU, Topology, acceleration,
-    accelerationBound, bodyPose, clone, driveForce, legacyPlanningSides, mass, moduleCount,
-    planningReceiverProjections,
+    PatternFlight, PatternInstances, Physical, RULES, SENSOR, Space, TAU, Topology, acceleration,
+    accelerationBound, bodyById, bodyPose, clone, driveForce, mass, moduleCount,
+    planningReceiverProjections, planningSideByWorld,
   } = shared;
 function stationTarget(ship, flight, bodies, time, contacts) {
   const slot = PatternFlight.installedStation(ship, flight);
@@ -26,8 +26,41 @@ function stationTarget(ship, flight, bodies, time, contacts) {
   return { x: reference.x + reference.vx * age + flight.offset.x,
     y: reference.y + reference.vy * age + flight.offset.y, vx: reference.vx, vy: reference.vy };
 }
-function timedFlight(flight) {
-  return ["coast", "burn", "escape", "evasive"].includes(flight.mode) && !flight.until;
+const { timedFlight } = Commands;
+function resolveFlightManeuver(w, ship, flight, at, reject) {
+  if (flight.mode === "escape" && flight.heading === undefined) {
+    const heading = moduleCount(ship, "drive") ? Commands.bodyClearEscapeHeading(ship, w.bodies, at) : null;
+    if (heading === null) reject("ESCAPE_CLEAR", "heading", "No body-clear outward heading for an own layer-0 hull with live drives.",
+      "Choose a powered layer-0 hull, or plot and preview an explicit departure.");
+    return { ...flight, heading };
+  }
+  if (flight.mode === "orbit" && flight.hold === "station" && flight.altitude === undefined && Space.layer(ship) === 0) {
+    const body = w.bodies.find(body => body.id === flight.bodyId);
+    if (body) {
+      const { x, y } = bodyPose(w.bodies, body.id, at);
+      return { mode: "sequence", legs: [{ ...flight, altitude: Math.max(10, Math.hypot(ship.x - x, ship.y - y) - body.radius),
+        arrivalAngle: flight.arrivalAngle ?? Math.atan2(ship.y - y, ship.x - x), timeout: 1200 }] };
+    }
+  }
+  if (flight.mode === "strike" && flight.coastSeconds !== undefined) {
+    const { coastSeconds, captainFlightLock, ...strike } = flight, horizon = strike.horizon ?? 240;
+    return { mode: "sequence", ...(captainFlightLock && { captainFlightLock }),
+      legs: [{ mode: "coast", duration: coastSeconds }, { ...strike, horizon, timeout: horizon }] };
+  }
+  if (flight.mode === "station" && flight.brakeFirst === true) {
+    const { brakeFirst, ...station } = flight;
+    const body = w.bodies.find(body => body.id === flight.bodyId);
+    const reference = body && Space.layer(ship) === 0 && ctx.publicBodyTarget(w.bodies, body.id, at);
+    const estimate = reference && Commands.brakingEstimate(ship, reference);
+    if (!estimate) reject("BRAKING_STATE_UNAVAILABLE", "brakeFirst", "Braking requires a layer-0 hull with live drives and a public body reference.",
+      "Use a public bodyId and a powered layer-0 hull, or remove brakeFirst.");
+    const duration = Math.round(estimate.minimumBrakingSeconds * 20) / 20;
+    return { mode: "sequence", legs: [
+      ...(duration > 0 ? [{ mode: "burn", heading: estimate.brakingHeadingRad, power: 1, duration }] : []),
+      { offset: { x: 0, y: 0 }, positionTolerance: 20, velocityTolerance: .5, ...station, timeout: 600 },
+    ] };
+  }
+  return flight;
 }
 function flightTarget(flight, bodies, time, contacts, fix, ship) {
   if (flight.mode === "formation" && flight._formation)
@@ -36,15 +69,27 @@ function flightTarget(flight, bodies, time, contacts, fix, ship) {
     const node = Space.nodes(bodies).find(g => g.id === flight.nodeId);
     return node ? Space.endpoint(node, flight.fromLayer ?? (flight.toLayer === node.lower ? node.upper : node.lower)) : null;
   }
+  if (flight._breachCoordinate) {
+    if (flight.point) {
+      const { x, y, vx = 0, vy = 0 } = flight.point, elapsed = time - flight.pointEpoch;
+      return { x: x + elapsed * vx, y: y + elapsed * vy, vx, vy };
+    }
+    const body = bodyById(bodies, flight.bodyId);
+    if (!body) return null;
+    const p = bodyPose(bodies, body.id, time);
+    return { x: p.x + flight.offsetX, y: p.y + flight.offsetY, vx: p.vx, vy: p.vy };
+  }
   const bodyId = flight.bodyId || (flight.mode === "capture" && !flight.cargoId && fix?.kind === "body" ? fix.bodyId : null);
-  if (bodyId) return { ...bodyPose(bodies, bodyId, time), body: bodies.find(b => b.id === bodyId) };
+  if (bodyId) return { ...bodyPose(bodies, bodyId, time), body: bodyById(bodies, bodyId) };
   if (flight.mode === "waypoint") {
     const age = time - (flight.startedAt ?? time);
     return { ...flight.point, x: flight.point.x + flight.point.vx * age, y: flight.point.y + flight.point.vy * age };
   }
-  const q = flight.mode === "capture" ? flight.cargoId ?
-    ctx.receiverCargoFix(ship, flight.cargoId, time) : fix?.kind === "mobile" && fix :
-    contacts.find(c => ctx.contactMatches(c, flight.cargoId || flight.contactId) && ["track", "cargo"].includes(c.kind));
+  const q = flight.cargoId ? ctx.receiverCargoFix(ship, flight.cargoId, time) :
+    flight.mode === "capture" ? fix?.kind === "mobile" && fix :
+    ship ? ContactTargeting.resolve(ship, flight.contactId, contacts, time, ["track", "cargo"]) :
+      ContactTargeting.resolveReference(flight.contactId, { at: time, receivers: [],
+        unowned: contacts.filter(c => c.kind === "track" || c.kind === "cargo") }).contact;
   if (!q) return null;
   const target = { ...q, x: q.x + q.vx * (time - q.epoch), y: q.y + q.vy * (time - q.epoch) };
   if (flight.mode === "intercept" && (!flight.profile || flight.profile === "rendezvous") && flight.approachBearing !== undefined) {
@@ -99,7 +144,7 @@ function bindStrikeTarget(ship, flight, time, contacts) {
 function flightGoal(ship, flight, bodies, time, contacts, fix) {
   if (flight.mode === "coast" && flight.until) {
     if (flight.until.bodyId) {
-      const body = bodies.find(b => b.id === flight.until.bodyId), pose = body && bodyPose(bodies, body.id, time);
+      const body = bodyById(bodies, flight.until.bodyId), pose = body && bodyPose(bodies, body.id, time);
       const reference = flight.until.reference ?? "surface";
       const distance = pose && Space.layer(ship) === 0 ? Math.hypot(ship.x - pose.x, ship.y - pose.y) -
         (reference === "surface" ? body.radius : 0) : null;
@@ -146,11 +191,13 @@ function flightGoal(ship, flight, bodies, time, contacts, fix) {
   if (flight.mode === "rendezvous" && flight.shipId)
     return { reached: ship.friendlyArrival?.shipId === flight.shipId &&
       ship.friendlyArrival.startedAt === flight.startedAt, condition: "friendly velocity match and continuous 10 s coupling dwell" };
+  if (flight.mode === "breach-intercept")
+    return { reached: false, condition: "a breach and terminal intercept" };
   if (["translate", "crash-translate"].includes(flight.mode))
     return { reached: Space.layer(ship) === flight.toLayer, condition: `actual translation to layer ${flight.toLayer}` };
   if (flight.mode === "capture") {
     const receipt = ctx.capturePickupReceipt(ship, flight);
-    const body = bodies.find(b => b.id === flight.bodyId);
+    const body = bodyById(bodies, flight.bodyId);
     const geometry = body && Commands.captureConditions(ship, { ...body, ...bodyPose(bodies, body.id, time) }, RULES);
     return { reached: !!receipt, condition: "specified relic acquired by a capture module",
       ...(geometry ? { altitude: geometry.altitude, velocityError: geometry.captureSpeedResidual,
@@ -213,7 +260,7 @@ function propulsionLost(ship, progress, legIndex, mode, time) {
 function sequenceGoal(ship, leg, next, bodies, time, contacts, fix) {
   if (leg.mode === "orbit" && next?.mode === "capture" && leg.bodyId === next.bodyId &&
       leg.arrivalAngle === undefined && (leg.altitude ?? RULES.orbitAltitude) <= RULES.captureAltitude) {
-    const body = bodies.find(b => b.id === leg.bodyId);
+    const body = bodyById(bodies, leg.bodyId);
     const ready = Commands.captureConditions(ship, { ...body, ...bodyPose(bodies, body.id, time) }, RULES);
     return { reached: ready?.geometryMet === true, condition: "capture-ready geometry",
       altitude: ready?.altitude ?? null, velocityError: ready?.captureSpeedResidual ?? null,
@@ -221,7 +268,62 @@ function sequenceGoal(ship, leg, next, bodies, time, contacts, fix) {
   }
   return flightGoal(ship, leg, bodies, time, contacts, fix);
 }
-function activeFlight(ship, flight, bodies, time, contacts = [], fix = null, deferCaptureTimeout = false) {
+function activateFormation(w, ship, route, index, at) {
+  const leg = route.legs[index], ids = leg._formationMembers ?? [ship.id];
+  const leadId = leg.leadId ?? ids[0], order = [leadId, ...ids.filter(id => id !== leadId)];
+  const peers = order.map(id => w.ships.find(h => h.id === id && h.side === ship.side && h.alive &&
+    Space.sameLayer(h, ship) && h.flight.startedAt === route.startedAt &&
+    h.flight.legs?.[index]?.id === leg.id && ctx.sameMission(h.flight.legs[index]._formationMembers, ids)));
+  const active = peers.filter(h => h?.flightProgress?.index === index && h.flightProgress.status === "running");
+  const cohort = active.filter(h => h.flightProgress.startedAt === ship.flightProgress.startedAt && !h.flight.legs[index]._formation);
+  const existing = peers.map(h => h?.flight.legs[index]._formation).find(p => p?.arrivalAt > at);
+  const slots = Formation.offsets(order.length, leg.pattern ?? "line", leg.spacing ?? 500, leg.offsets);
+  let contactView;
+  const api = { acceleration, maxSpeed: ctx.rulesFor(w).maxSpeed, bodies: w.bodies,
+    resolveContact: id => ctx.PlayState.resolveReceiverContact(contactView ??= ctx.contactDecisionView(w, ship.side),
+      id, null, { kind: "track" }),
+    slotIndex: id => order.indexOf(id),
+    bodyPose: (id, time) => bodyPose(w.bodies, id, time), heat: ctx.formationHeat };
+  const { spacing, ...spec } = leg;
+  const members = cohort.includes(ship) ? cohort : [ship];
+  const selectedLead = members[0].id;
+  const request = { ...spec, pattern: "custom", leadId: selectedLead, offsets: members.map(h => slots[order.indexOf(h.id)]) };
+  let plan, clockAt;
+  if (existing) {
+    const commonArrivalAt = existing.clockAt ?? existing.arrivalAt - order.indexOf(existing.shipId) * (leg.echelonSeconds ?? 0);
+    const after = commonArrivalAt - at;
+    if (after + order.indexOf(selectedLead) * (leg.echelonSeconds ?? 0) >= 5) {
+      plan = Formation.plan(members, { ...request, arrivalAfter: after,
+        ...(leg.objective.point ? { objective: { ...leg.objective, point: { ...existing.reference,
+          x: existing.reference.x + existing.reference.vx * (at - existing.reference.epoch),
+          y: existing.reference.y + existing.reference.vy * (at - existing.reference.epoch) } } } : {}) }, at, api);
+      if (!plan.issues.length) clockAt = commonArrivalAt;
+    }
+  }
+  if (!plan || plan.issues.length) plan = Formation.plan(members, request, at, api);
+  if (plan.issues.length && members.length > 1)
+    plan = Formation.plan([ship], { ...request, leadId: ship.id, offsets: [slots[order.indexOf(ship.id)]] }, at, api);
+  if (plan.issues.length) return plan.issues.find(issue => issue.shipId === ship.id) ?? plan.issues[0];
+  for (const hull of plan.hulls) {
+    const installed = Formation.executionPlan(hull);
+    installed.clockAt = clockAt ?? at + plan.arrivalAfter;
+    installed.clockMembers = order;
+    members.find(h => h.id === hull.shipId).flight.legs[index]._formation = installed;
+  }
+  return null;
+}
+function terminateSequenceLeg(progress, leg, goal, time) {
+  const label = leg.mode === "formation" ? "Formation" : leg.mode === "strike" ? "Strike" : "Intercept";
+  progress.status = "failed";
+  progress.failure = {
+    code: leg.mode === "formation" && goal.terminalReason === "lead-navigation-unavailable" ?
+      "FORMATION_LEAD_UNAVAILABLE" : `${label.toUpperCase()}_TERMINATED`,
+    legIndex: progress.index, time, ...goal,
+    message: `${label} ended: ${goal.terminalReason}. Subsequent legs were not executed.`,
+    recovery: "Inspect own propulsion and delivered target evidence, then issue a new route or coast.",
+  };
+}
+function activeFlight(ship, flight, bodies, time, contacts = [], fix = null, deferCaptureTimeout = false, formationWorld = null) {
   if (ship.alive === false) return PatternFlight.coast;
   const hold = PatternFlight.waiting(ship);
   if (hold) {
@@ -230,6 +332,20 @@ function activeFlight(ship, flight, bodies, time, contacts = [], fix = null, def
     return hold;
   }
   if (PatternFlight.installedStation(ship, flight)) return flight;
+  if (flight.mode === "breach-intercept") {
+    if (ship.flightProgress?.status === "failed") return PatternFlight.coast;
+    flight = ship.flightProgress?.breachTerminal ?? flight;
+    if (flight.mode === "intercept") {
+      const progress = ship.flightProgress;
+      if (progress.status === "complete") return PatternFlight.coast;
+      const goal = flightGoal(ship, flight, bodies, time, contacts, fix);
+      if (goal.reached) {
+        progress.status = "complete";
+        progress.transitions.push({ index: progress.index, time, mode: "intercept" });
+        return PatternFlight.coast;
+      }
+    }
+  }
   if (flight.mode === "strike") bindStrikeTarget(ship, flight, time, contacts);
   if (HOLD_MODES.includes(flight.mode) && !moduleCount(ship, "drive")) {
     propulsionLost(ship, ship.flightProgress ||= { index: 0, startedAt: flight.startedAt ?? time, transitions: [] }, 0, flight.mode, time);
@@ -277,10 +393,10 @@ function activeFlight(ship, flight, bodies, time, contacts = [], fix = null, def
     return flight;
   }
   if (flight.mode === "strike" && ship.interceptPlan?.execution?.terminalReason) {
-    if (!ship.flightProgress) {
+    if (!ship.flightProgress || ship.flightProgress.breachTerminal && ship.flightProgress.status === "running") {
       const goal = flightGoal(ship, flight, bodies, time, contacts, fix);
-      ship.flightProgress = { index: 0, startedAt: flight.startedAt ?? ship.interceptPlan.startedAt,
-        status: goal.failed ? "failed" : "complete", goal, transitions: [] };
+      const progress = ship.flightProgress ||= { index: 0, startedAt: flight.startedAt ?? ship.interceptPlan.startedAt, transitions: [] };
+      progress.status = goal.failed ? "failed" : "complete"; progress.goal = goal;
       if (goal.failed) ship.flightProgress.failure = { code: "STRIKE_TERMINATED", legIndex: null,
         time: ship.interceptPlan.execution.endedAt, terminalReason: goal.terminalReason,
         ...(goal.bodyId ? { bodyId: goal.bodyId } : {}),
@@ -298,12 +414,14 @@ function activeFlight(ship, flight, bodies, time, contacts = [], fix = null, def
   }
   const progress = ship.flightProgress ||= { index: 0, startedAt: flight.startedAt ?? time, status: "running", transitions: [] };
   const failedFlight = () => {
+    delete progress.breachSpool;
+    delete progress.breachTerminal;
     const next = flight.legs[progress.index]?.onFailure;
     if (!Number.isInteger(next) || next <= progress.index || next >= flight.legs.length) return { mode: "coast" };
     (progress.fallbacks ||= []).push({ fromLeg: progress.index, toLeg: next, at: time, failure: clone(progress.failure) });
     progress.index = next; progress.startedAt = time; progress.status = "running";
     delete progress.failure; delete progress.reported; delete progress.bestGoal; delete progress.goal; delete ship.interceptPlan;
-    return activeFlight(ship, flight, bodies, time, contacts, fix, deferCaptureTimeout);
+    return activeFlight(ship, flight, bodies, time, contacts, fix, deferCaptureTimeout, formationWorld);
   };
   if (progress.status === "failed") return failedFlight();
   if (progress.status === "complete") {
@@ -318,10 +436,31 @@ function activeFlight(ship, flight, bodies, time, contacts = [], fix = null, def
       progress.stationStatus = progress.goal.reached ? "station-keeping" :
         stationTarget(ship, current, bodies, time, contacts) ? "approaching" : "waiting-for-navigation";
     }
-    return ["orbit", "rendezvous", "waypoint", "station"].includes(last.mode) ? { ...last, startedAt: progress.startedAt } : { mode: "coast" };
+    if (last.mode === "formation" && last.maintainStation) {
+      const current = { ...last, startedAt: progress.startedAt };
+      progress.goal = flightGoal(ship, current, bodies, time, contacts, fix);
+      if (progress.goal.failed) {
+        terminateSequenceLeg(progress, current, progress.goal, time);
+        return failedFlight();
+      }
+      return current;
+    }
+    return ["orbit", "rendezvous", "waypoint", "station"].includes(last.mode) ?
+      { ...last, startedAt: progress.startedAt } : { mode: "coast" };
   }
   for (let tries = 0; tries <= flight.legs.length; tries++) {
-    const leg = { ...flight.legs[progress.index], startedAt: progress.startedAt };
+    const current = flight.legs[progress.index];
+    if (current.mode === "formation" && !current._formation) {
+      // Only plan at the shared epoch, after all hulls have completed the previous motion step.
+      if (!formationWorld) return { mode: "coast" };
+      const issue = activateFormation(formationWorld, ship, flight, progress.index, time);
+      if (issue) {
+        progress.status = "failed";
+        progress.failure = { ...issue, legIndex: progress.index, time, goal: { mode: "formation" } };
+        return failedFlight();
+      }
+    }
+    const leg = progress.breachTerminal ?? { ...current, startedAt: progress.startedAt };
     if (leg.mode === "strike") bindStrikeTarget(ship, leg, time, contacts);
     const timed = timedFlight(leg);
     if (leg.mode === "capture" && leg.bodyId && fix?.kind === "mobile" && !ship.carryingRelic) {
@@ -347,17 +486,14 @@ function activeFlight(ship, flight, bodies, time, contacts = [], fix = null, def
         progress.bestGoal = { legIndex: progress.index, at: time, score, ...goal };
     }
     if (goal?.failed) {
-      progress.status = "failed";
-      progress.failure = { code: leg.mode === "strike" ? "STRIKE_TERMINATED" : "INTERCEPT_TERMINATED",
-        legIndex: progress.index, time, ...goal,
-        message: `${leg.mode === "strike" ? "Strike" : "Intercept"} ended: ${goal.terminalReason}. Subsequent legs were not executed.`,
-        recovery: "Inspect own propulsion and delivered target evidence, then issue a new route or coast." };
+      terminateSequenceLeg(progress, leg, goal, time);
       return failedFlight();
     }
     const tolerance = 1e-8;
     if (goal?.reached || timed && leg.duration !== undefined && time >= progress.startedAt + leg.duration - tolerance) {
       const completedAt = timed ? progress.startedAt + leg.duration : time;
       progress.transitions.push({ index: progress.index, time: completedAt, mode: leg.mode,
+        ...(leg.mode === "formation" ? { formationArrival: { ...goal } } : {}),
         ...(goal?.contactId ? { contactId: goal.contactId, observedAt: goal.observedAt } : {}) });
       if (leg.mode === "coast" && leg.until) progress.gateTarget = {
         legIndex: progress.index, at: completedAt, contactId: goal.contactId ?? null,
@@ -365,11 +501,16 @@ function activeFlight(ship, flight, bodies, time, contacts = [], fix = null, def
       if (progress.index === flight.legs.length - 1) {
         progress.status = "complete";
         if (leg.mode === "station") progress.stationStatus = "station-keeping";
-        return ["orbit", "rendezvous", "waypoint", "station"].includes(leg.mode) ? leg : { mode: "coast" };
+        if (leg.mode === "formation" && leg.maintainStation) progress.arrivedAt = time;
+        return ["orbit", "rendezvous", "waypoint", "station"].includes(leg.mode) || leg.mode === "formation" && leg.maintainStation ?
+          leg : { mode: "coast" };
       }
+      delete progress.breachTerminal;
       progress.index++; progress.startedAt = completedAt; continue;
     }
-    if (!timed && !(leg.mode === "capture" && deferCaptureTimeout) && time >= progress.startedAt + leg.timeout - tolerance) {
+    if (!timed && !(leg.mode === "capture" && deferCaptureTimeout) &&
+      !(progress.breachSpool && progress.breachSpool.startedAt + Physical.BREACH_SPOOL_SECONDS <= progress.startedAt + leg.timeout) &&
+      time >= progress.startedAt + leg.timeout - tolerance) {
       progress.status = "failed";
       progress.failure = { code: "GOAL_TIMEOUT", legIndex: progress.index, time, ...goal,
         shipId: ship.id, goal: { mode: leg.mode, bodyId: leg.bodyId ?? leg.until?.bodyId ?? null, condition: goal.condition },
@@ -470,13 +611,17 @@ function explicitLegEstimate(w, ship, flight, forecastEnd, closest) {
     (available !== null && estimatedSeconds > available ? ` That estimate exceeds the ${round(available, 0)} s forecast before the match limit; choose a nearer goal or another hull.` : "");
   return { estimate, text };
 }
-function centralGoalDetour(ship, target, body, pose, a, direction, out) {
+function centralGoalDetour(ship, target, body, pose, a, direction, out, docking = false) {
   const targetRadius = Math.hypot(target.x - pose.x, target.y - pose.y);
   // The old fixed buffer enclosed compact-system destinations, so its moving
   // lookahead could circle forever without ever releasing the actual goal.
   const margin = Math.min(150000, Math.max(1000, (targetRadius - body.radius) / 4));
-  const clearance = Math.max(body.radius + (ship.radius || 0) + margin,
+  let clearance = Math.max(body.radius + (ship.radius || 0) + margin,
     Math.min(Math.sqrt(body.mu / (a * .5)), body.radius + Math.max(1000, (targetRadius - body.radius) / 2)));
+  // A falling rendezvous target can enter the nominal buffer before coupling.
+  // Leave a direct approach to it without shrinking the physical exclusion radius.
+  if (docking) clearance = Math.min(clearance,
+    Math.max(body.radius + (ship.radius || 0), (targetRadius + body.radius) / 2));
   if (Combat.sweptCircle(ship, target, pose, pose, clearance) === null) return null;
   const radius = Math.hypot(ship.x - pose.x, ship.y - pose.y);
   const ux = (ship.x - pose.x) / Math.max(1, radius), uy = (ship.y - pose.y) / Math.max(1, radius);
@@ -496,6 +641,7 @@ function centralGoalDetour(ship, target, body, pose, a, direction, out) {
 }
 const stationScratch = new WeakMap(), patternReferences = new WeakMap();
 const patternSampleTarget = {}, patternSamplePose = {};
+const dockingTarget = {}, dockingBodyPose = {};
 function friendlyStationForce(ship, inventory, reference, flight, bodies, time, age, poseAt, target, out, pose, slot) {
   out.x = out.y = 0;
   if (!reference || !Space.sameLayer(ship, reference) || !ship.alive) return out;
@@ -557,12 +703,12 @@ function driveSlots(inventory) {
   }
   return n;
 }
-function celestialAcceleration(bodies, body, time) {
+function celestialAcceleration(bodies, body, time, poseAt = bodyPose) {
   let x = 0, y = 0;
   // Differentiate the prescribed ephemerides, which need not equal gravity evaluated at the body's center.
   while (body.parentId) {
     const parent = bodies.find(b => b.id === body.parentId);
-    const p = bodyPose(bodies, body.id, time), q = bodyPose(bodies, parent.id, time), n = TAU / body.period;
+    const p = poseAt(bodies, body.id, time), q = poseAt(bodies, parent.id, time), n = TAU / body.period;
     x -= n * n * (p.x - q.x); y -= n * n * (p.y - q.y);
     body = parent;
   }
@@ -588,32 +734,191 @@ function navigationUsesContacts(flight) {
   return !["coast", "burn", "escape", "evasive", "orbit"].includes(flight.mode) &&
     !(flight.mode === "capture" && !flight.cargoId);
 }
+const breachNoThrust = Object.freeze({ x: 0, y: 0 });
+function breachIntercept(ship, flight, bodies, time, contacts, force) {
+  const toLayer = flight.toLayer ?? 0, fromLayer = Space.layer(ship);
+  if (Math.abs(toLayer - fromLayer) !== 1) return force ? breachNoThrust : false;
+  const horizon = Physical.BREACH_SPOOL_SECONDS + (flight.leadSeconds ?? 0);
+  const ratio = Space.scale(fromLayer) / Space.scale(toLayer);
+  let x, y, vx, vy;
+  if (flight.contactId) {
+    const target = ContactTargeting.resolve(ship, flight.contactId, contacts, time, ["track"], toLayer);
+    if (!target || !(time - Fleet.observationEpoch(target) <= 180)) return force ? breachNoThrust : false;
+    const age = time + horizon - target.epoch;
+    vx = target.vx; vy = target.vy; x = target.x + vx * age; y = target.y + vy * age;
+  } else if (flight.bodyId) {
+    const body = bodyById(bodies, flight.bodyId), target = body && bodyPose(bodies, body.id, time + horizon);
+    if (!target) return force ? breachNoThrust : false;
+    const dx = ship.x / ratio - target.x, dy = ship.y / ratio - target.y;
+    const distance = Math.hypot(dx, dy), standoff = body.radius + (ship.radius ?? 0) + 100;
+    x = target.x + (distance ? dx / distance : 1) * standoff;
+    y = target.y + (distance ? dy / distance : 0) * standoff;
+    vx = target.vx; vy = target.vy;
+  } else {
+    const point = flight.point, age = time + horizon - (flight.startedAt ?? time);
+    vx = point.vx ?? 0; vy = point.vy ?? 0;
+    x = point.x + vx * age; y = point.y + vy * age;
+  }
+  const coast = fromLayer === 0 && ctx.integrate(bodies, ship, time, Physical.BREACH_SPOOL_SECONDS, breachNoThrust);
+  const dx = x * ratio - (coast ? coast.x : ship.x + ship.vx * Physical.BREACH_SPOOL_SECONDS);
+  const dy = y * ratio - (coast ? coast.y : ship.y + ship.vy * Physical.BREACH_SPOOL_SECONDS);
+  if (!force) return Math.hypot(dx, dy) <= ratio *
+    (moduleCount(ship, "warhead") && moduleCount(ship, "drive") === 1 ? (flight.fuseRadius ?? SENSOR.blastRadius) / 2 : 100);
+  const a = acceleration(ship, flight.emergencyPower === true);
+  const response = Math.max(Physical.BREACH_SPOOL_SECONDS, Math.sqrt(Math.hypot(dx, dy) / Math.max(a, 1e-9)));
+  const ax = 2 * dx / response ** 2 + (vx * ratio - ship.vx) / response;
+  const ay = 2 * dy / response ** 2 + (vy * ratio - ship.vy) / response;
+  const scale = mass(ship) * Math.min(1, a / Math.max(1e-12, Math.hypot(ax, ay)));
+  force.x = ax * scale; force.y = ay * scale;
+  return force;
+}
+const breachForce = {};
+function damageTranslationDrives(ship) {
+  const drives = ship.inventory.filter(m => m.type === "drive" && m.hp > 0).sort((a, b) => a.id.localeCompare(b.id));
+  const lost = drives.slice(0, Math.ceil(drives.length / 2));
+  for (const m of lost) { m.hp = 0; m.alive = false; }
+  Topology.geometry(ship);
+  if (!ship.inventory.some(m => m.hp > 0)) ship.alive = false;
+  return lost.map(m => m.id);
+}
+function normalizeFlight(flight, sourceLayer) {
+  const copy = clone(flight);
+  if (copy.mode === "sequence") {
+    copy.legs = copy.legs.map(leg => {
+      const normalized = normalizeFlight(leg, sourceLayer);
+      if (["translate", "crash-translate", "breach-intercept"].includes(leg.mode)) sourceLayer = normalized.toLayer;
+      return normalized;
+    });
+  } else if (["translate", "crash-translate", "breach-intercept"].includes(copy.mode)) {
+    const node = Space.GATEWAYS.find(g => g.id === copy.nodeId);
+    copy.fromLayer = sourceLayer; copy.toLayer ??= copy.mode === "breach-intercept" ? 0 : Space.destination(node, sourceLayer);
+  }
+  return copy;
+}
+function transitionShip(ship, from, time, bodies, contacts = [], fix = null, crashOnly = false,
+  emissions, fromTime, origin = 0) {
+  const progress = ship.flightProgress, spool = progress?.breachSpool;
+  const installed = ship.flight.mode === "sequence" ? ship.flight.legs[progress?.index ?? 0] : ship.flight;
+  if (crashOnly && !spool && !["crash-translate", "breach-intercept"].includes(installed?.mode)) return null;
+  const hasCargo = Array.isArray(ship.cargoModuleIds) ? ship.cargoModuleIds.length > 0 : ship.carryingRelic;
+  if (spool && Space.layer(ship) === spool.fromLayer) {
+    if (emissions && !crashOnly) Physical.recordBreachEmission(emissions, ship, from, fromTime, time, spool, Space.SCALES, origin);
+    if (!ship.alive || hasCargo || !moduleCount(ship, "drive")) {
+      delete progress.breachSpool;
+      progress.status = "failed";
+      ship.translationFailure = progress.failure = { code: "PROPULSION_LOST", time, legIndex: progress.index,
+        message: "Emergency breach aborted: the hull no longer has propulsion or is carrying a relic.",
+        recovery: "Remain in the current layer and issue a new route to an eligible powered hull." };
+      return null;
+    }
+  }
+  const flight = activeFlight(ship, ship.flight, bodies, time, contacts, fix, false);
+  const emergency = flight.mode === "crash-translate" || flight.mode === "breach-intercept";
+  if (spool && (!emergency || progress.index !== spool.index)) delete progress.breachSpool;
+  if (crashOnly && !emergency) return null;
+  if (ship.flight.mode !== "sequence" && (emergency || flight.mode === "translate") &&
+    Space.layer(ship) !== flight.toLayer && !moduleCount(ship, "drive"))
+    ship.translationFailure ||= { code: "PROPULSION_LOST", time, message: "Armed translation cannot execute: no operational drives remain.",
+      recovery: "Coast in the current layer, or route another vessel. There is no automatic crash fallback." };
+  if (!ship.alive || hasCargo || (!emergency && flight.mode !== "translate") ||
+    Math.abs(Space.layer(ship) - flight.toLayer) !== 1 || !moduleCount(ship, "drive")) return null;
+  if (emergency) {
+    if (ship.translationFailure) return null;
+    const active = ship.flightProgress?.breachSpool;
+    if (!active) {
+      if (crashOnly && (flight.mode === "crash-translate" || breachIntercept(ship, flight, bodies, time, contacts))) {
+        const progress = ship.flightProgress ||= { index: 0, startedAt: flight.startedAt ?? time, status: "running", transitions: [] };
+        progress.breachSpool = { startedAt: time, index: progress.index, fromLayer: Space.layer(ship), toLayer: flight.toLayer };
+      }
+      return null;
+    }
+    if (crashOnly || time < active.startedAt + Physical.BREACH_SPOOL_SECONDS) return null;
+    delete ship.flightProgress.breachSpool;
+  } else {
+    const node = Space.nodes(bodies).find(g => g.id === flight.nodeId);
+    if (!node || Space.destination(node, Space.layer(ship)) !== flight.toLayer) return null;
+    const target = Space.endpoint(node, Space.layer(ship));
+    if (Combat.sweptCircle(from, ship, target, target, Space.APERTURE) === null) return null;
+  }
+  const before = { x: ship.x, y: ship.y, vx: ship.vx, vy: ship.vy, layer: Space.layer(ship), segment: ship.layerSegment ?? 0 };
+  const lostDrives = emergency ? damageTranslationDrives(ship) : [];
+  Object.assign(ship, Space.mapPosition(before, flight.toLayer), { layerSegment: before.segment + 1 });
+  const result = { time, fromLayer: before.layer, toLayer: ship.layer, nodeId: flight.nodeId ?? null,
+    emergency, lostDrives, before };
+  ship.lastTranslation = result;
+  if (flight.mode === "breach-intercept") {
+    const terminal = { startedAt: time };
+    if (flight.emergencyPower !== undefined) terminal.emergencyPower = flight.emergencyPower;
+    if (moduleCount(ship, "warhead")) {
+      Object.assign(terminal, { mode: "strike", contactId: flight.contactId ?? "nearest-contact", _breachBallistic: !moduleCount(ship, "drive") });
+      for (const key of ["arm", "armRange", "fuseRadius", "fuseMaxSigma", "fuseMaxAge", "terminalThrust", "closestApproachFuse"])
+        if (flight[key] !== undefined) terminal[key] = flight[key];
+    } else if (flight.contactId) Object.assign(terminal, { mode: "intercept", profile: "least-time", contactId: flight.contactId, range: 100 });
+    else {
+      Object.assign(terminal, { mode: "intercept", pointEpoch: flight.startedAt ?? time, _breachCoordinate: true });
+      if (flight.point) terminal.point = flight.point;
+      if (flight.bodyId) {
+        terminal.bodyId = flight.bodyId;
+        const body = bodyById(bodies, flight.bodyId), p = bodyPose(bodies, body.id, time);
+        const dx = ship.x - p.x, dy = ship.y - p.y, distance = Math.hypot(dx, dy);
+        const standoff = body.radius + (ship.radius ?? 0) + 100;
+        terminal.offsetX = (distance ? dx / distance : 1) * standoff;
+        terminal.offsetY = (distance ? dy / distance : 0) * standoff;
+      }
+    }
+    if (flight.timeout !== undefined) terminal.timeout = Math.max(0, flight.startedAt + flight.timeout - time);
+    ship.flightProgress.breachTerminal = terminal;
+    delete ship.interceptPlan;
+  } else if (emergency && ship.flight.mode !== "sequence") ship.flightProgress.status = "complete";
+  activeFlight(ship, ship.flight, bodies, time, contacts, fix, false);
+  return result;
+}
 function navigation(ship, flight, bodies, time, contacts = [], fix = null, interceptContext = ctx.systemApi) {
   if (!ship.inventory.length || !ship.alive) return { x: 0, y: 0 };
+  if (ship.flightProgress?.breachSpool) return breachNoThrust;
   if (ship.docking?.targetPose) {
     const dock = ship.docking, leg = flight.mode === "sequence" ? flight.legs[ship.flightProgress?.index ?? 0] : flight;
     const emergency = dock.rescue ? dock.rescue.config.emergencyPower : dock.kind === "rendezvous" && leg?.emergencyPower === true;
-    const power = dock.rescue?.config.maxPower ?? 1;
-    const signature = dock.kind === "rendezvous" ?
-      `${dock.targetId}\0${mass(ship)}\0${moduleCount(ship, "drive")}\0${emergency}\0${power}` : null;
-    if (dock.kind === "rendezvous" && dock.guidance?.signature === signature &&
-      time < dock.guidance.until - 1e-8) return dock.guidance.force;
-    const p = ship.docking.targetPose, age = time - (p.epoch ?? time);
-    const dx = p.x + p.vx * age - ship.x, dy = p.y + p.vy * age - ship.y, d = Math.hypot(dx, dy);
-    const a = acceleration(ship, emergency) * power;
+    const power = dock.rescue?.config.maxPower ?? 1, m = mass(ship);
+    const limit = driveForce(ship, emergency) * power, layer = Space.layer(ship);
+    const previous = dock.guidance;
+    if (dock.kind === "rendezvous" && previous?.targetId === dock.targetId && previous.layer === layer &&
+      previous.mass === m && previous.limit === limit && previous.emergency === emergency &&
+      time < previous.until - 1e-8) return previous.force;
+    const p = dock.targetPose, age = time - (p.epoch ?? time), a = m ? limit / m : 0;
+    let dx = p.x + p.vx * age - ship.x, dy = p.y + p.vy * age - ship.y, d = Math.hypot(dx, dy);
+    let vx = p.vx, vy = p.vy, detouring = false;
+    if (layer === 0 && d >= 20 && a > 0) {
+      dockingTarget.x = p.x + p.vx * age; dockingTarget.y = p.y + p.vy * age;
+      const poseAt = interceptContext.flightPoseAt ?? bodyPose;
+      for (const body of bodies) {
+        const pose = poseAt(bodies, body.id, time, dockingBodyPose);
+        if (!centralGoalDetour(ship, dockingTarget, body, pose, a, 1, dockingTarget, true)) continue;
+        dx = dockingTarget.x - ship.x; dy = dockingTarget.y - ship.y; d = Math.hypot(dx, dy);
+        vx = dockingTarget.vx; vy = dockingTarget.vy;
+        detouring = true;
+        break;
+      }
+    }
     // Rescue needs braking margin before a falling hull's deadline, not the old
     // full-speed pursuit followed by a long velocity-error settling tail.
     const approach = Math.min(RULES.maxSpeed, Math.sqrt((dock.rescue ? 1 : 2) * a * Math.max(0, d - .35)));
-    const dvx = p.vx + (d ? dx / d * approach : 0) - ship.vx;
-    const dvy = p.vy + (d ? dy / d * approach : 0) - ship.vy;
     const response = Math.max(.25, Math.min(dock.rescue ? 2 : 10, d / Math.max(1, approach)));
-    const force = { x: mass(ship) * dvx / response, y: mass(ship) * dvy / response };
-    const size = Math.hypot(force.x, force.y), limit = driveForce(ship, emergency) * power;
-    const bounded = size > limit ? { x: force.x * limit / size, y: force.y * limit / size } : force;
+    let fx = m * (vx + (d ? dx / d * approach : 0) - ship.vx) / response;
+    let fy = m * (vy + (d ? dy / d * approach : 0) - ship.vy) / response;
+    if (detouring) {
+      const g = ctx.gravity(bodies, ship, time, interceptContext.flightPoseAt ?? bodyPose, dockingBodyPose);
+      fx -= m * g.x; fy -= m * g.y;
+    }
+    const size = Math.hypot(fx, fy);
+    const bounded = size > limit ? { x: fx * limit / size, y: fy * limit / size } : { x: fx, y: fy };
     if (emergency && (bounded.x || bounded.y)) bounded.emergencyPower = true;
     if (dock.kind === "rendezvous") {
       const period = dockingCadence(ship);
-      dock.guidance = { signature, period, until: (Math.floor(time / period + 1e-8) + 1) * period, force: bounded };
+      // Re-test the moving line of sight at each physical sample, including
+      // the first clear sample past the limb; a player pause doesn't replan it.
+      dock.guidance = { targetId: dock.targetId, layer, mass: m, limit, emergency, period,
+        until: (Math.floor(time / period + 1e-8) + 1) * period, force: bounded };
     }
     return bounded;
   }
@@ -653,33 +958,57 @@ function evasionJink(ship, flight, time) {
   const burn = E.minBurn + E.burnStep * ((u >>> 8) % (steps + 1));
   return { side: u & 1 ? 1 : -1, angle: (u >>> 16) / 65536 * TAU, start, end: start + burn, next: start + E.interval };
 }
+function gatewayGuidancePeriod(distance, speed) {
+  return distance <= Math.max(Space.APERTURE * 4, speed * 30) ? 1 : 30;
+}
 function flightForce(ship, flight, bodies, time, contacts, fix, interceptContext, gateways) {
+  const poseAt = interceptContext.flightPoseAt ?? bodyPose;
   if (flight.mode === "formation") return Formation.force(ship, flight, time, {
-    bodyPose: (id, at) => bodyPose(bodies, id, at), gravity: (s, at) => ctx.gravity(bodies, s, at),
+    bodyPose: (id, at) => poseAt(bodies, id, at), gravity: (s, at) => ctx.gravity(bodies, s, at, poseAt),
     mass, acceleration, guidanceCadence: interceptContext.guidanceCadence, friendlyOf: Fleet.friendlyOf,
   });
   if (flight.mode === "rendezvous" && flight.shipId) return { x: 0, y: 0 };
-  const projection = planningReceiverProjections.get(ship), layer = Space.layer(ship);
-  let layers = projection?.layers.get(contacts);
-  if (projection && !layers) projection.layers.set(contacts, layers = new Map());
-  if (layers && !layers.has(layer)) layers.set(layer, ContactTargeting.preserveBubbleScope(contacts, contacts.filter(c => Space.sameLayer(ship, c))));
-  contacts = layers ? layers.get(layer) : ContactTargeting.preserveBubbleScope(contacts, contacts.filter(c => Space.sameLayer(ship, c)));
-  if (Space.layer(ship) !== 0) { bodies = []; fix = null; }
+  const layer = Space.layer(ship);
+  if (flight.mode === "breach-intercept")
+    return ship.flightProgress?.breachSpool ? breachNoThrust : breachIntercept(ship, flight, bodies, time, contacts, breachForce);
   if (["translate", "crash-translate"].includes(flight.mode)) {
-    if (Space.layer(ship) === flight.toLayer || flight.mode === "crash-translate") return { x: 0, y: 0 };
-    const node = gateways.find(g => g.id === flight.nodeId), target = node && Space.endpoint(node, Space.layer(ship));
+    if (layer === flight.toLayer || flight.mode === "crash-translate") return { x: 0, y: 0 };
+    const node = gateways.find(g => g.id === flight.nodeId), target = node && Space.endpoint(node, layer);
     if (!target) return { x: 0, y: 0 };
     const dx = target.x - ship.x, dy = target.y - ship.y, distance = Math.hypot(dx, dy);
     const speed = Math.hypot(ship.vx, ship.vy), eta = distance / Math.max(1, speed);
     const miss = Math.hypot(dx - ship.vx * eta, dy - ship.vy * eta);
-    const a = acceleration(ship, flight.emergencyPower === true), desired = Math.min(RULES.maxSpeed, Math.sqrt(2 * a * distance));
-    // Preserve useful ballistic crossings; a tiny aligned velocity must not strand an approach.
-    if (miss <= Space.APERTURE * 0.8 && speed >= Math.min(RULES.maxSpeed, Math.sqrt(a * distance)))
+    const a = acceleration(ship, flight.emergencyPower === true);
+    if (!a || !distance || miss <= Space.APERTURE * 0.8 && speed >= Math.min(RULES.maxSpeed, Math.sqrt(a * distance)))
       return { x: 0, y: 0 };
-    const ax = dx / Math.max(1, distance) * desired - ship.vx, ay = dy / Math.max(1, distance) * desired - ship.vy;
-    const magnitude = Math.hypot(ax, ay), force = a * mass(ship);
-    return { x: ax / Math.max(1, magnitude) * force, y: ay / Math.max(1, magnitude) * force };
+    const ux = dx / distance, uy = dy / distance;
+    const vr = ship.vx * ux + ship.vy * uy, vtx = ship.vx - vr * ux, vty = ship.vy - vr * uy;
+    const vt = Math.hypot(vtx, vty), closing = Math.max(0, vr);
+    const period = gatewayGuidancePeriod(distance, speed);
+    const tgo = 2 * distance / (Math.sqrt(closing ** 2 + 2 * a * distance) + closing);
+    const response = Math.max(period, tgo / 2);
+    let lateral = Math.min(a, vt / response), radial;
+    if (vr * vt > a * distance) {
+      // The hull can pass the gate before it sheds its sideways motion. Share thrust
+      // between delaying that pass and turning, rather than braking aligned arrivals.
+      radial = -Math.min(a, vr ** 2 / (2 * distance));
+      const scale = a / Math.max(a, Math.hypot(radial, lateral));
+      radial *= scale; lateral *= scale;
+    } else {
+      if (vr <= 0) lateral = Math.min(lateral, a * Math.SQRT1_2);
+      const remainingVt = vt - lateral * period;
+      const radialCap = Math.sqrt(Math.max(0, RULES.maxSpeed ** 2 - remainingVt ** 2));
+      radial = Math.min(Math.sqrt(Math.max(0, a ** 2 - lateral ** 2)), Math.max(0, (radialCap - vr) / period));
+    }
+    const m = mass(ship), cancel = vt ? lateral / vt : 0;
+    return { x: m * (ux * radial - vtx * cancel), y: m * (uy * radial - vty * cancel) };
   }
+  const projection = planningReceiverProjections.get(ship);
+  let layers = projection?.layers.get(contacts);
+  if (projection && !layers) projection.layers.set(contacts, layers = new Map());
+  if (layers && !layers.has(layer)) layers.set(layer, ContactTargeting.preserveBubbleScope(contacts, contacts.filter(c => Space.sameLayer(ship, c))));
+  contacts = layers ? layers.get(layer) : ContactTargeting.preserveBubbleScope(contacts, contacts.filter(c => Space.sameLayer(ship, c)));
+  if (layer !== 0) { bodies = []; fix = null; }
   const a = acceleration(ship, flight.emergencyPower === true), force = a * mass(ship);
   if (ship.alive && (flight.mode === "strike" || flight.mode === "intercept" && flight.profile && flight.profile !== "rendezvous"))
     return Intercept.guide(ship, flight, bodies, time, contacts, interceptContext);
@@ -699,7 +1028,7 @@ function flightForce(ship, flight, bodies, time, contacts, fix, interceptContext
   if (flight.mode === "escape") {
     const ex = Math.cos(flight.heading), ey = Math.sin(flight.heading);
     for (const body of bodies) {
-      const p = bodyPose(bodies, body.id, time), dx = ship.x - p.x, dy = ship.y - p.y, r = Math.hypot(dx, dy);
+      const p = poseAt(bodies, body.id, time), dx = ship.x - p.x, dy = ship.y - p.y, r = Math.hypot(dx, dy);
       const ux = dx / Math.max(1, r), uy = dy / Math.max(1, r), radial = (ship.vx - p.vx) * ux + (ship.vy - p.vy) * uy;
       // Start clearing before the braking envelope, not only inside a fixed surface buffer.
       const stoppingDistance = radial < 0 ? radial ** 2 / (2 * a) : 0;
@@ -715,13 +1044,13 @@ function flightForce(ship, flight, bodies, time, contacts, fix, interceptContext
   }
   let target, celestial;
   if (["orbit", "rendezvous"].includes(flight.mode) || flight.mode === "capture" && flight.bodyId) {
-    celestial = bodies.find(b => b.id === flight.bodyId); target = bodyPose(bodies, flight.bodyId, time);
+    celestial = bodyById(bodies, flight.bodyId); target = poseAt(bodies, flight.bodyId, time);
   } else if (flight.mode === "capture") {
     if (flight.cargoId) target = flightTarget(flight, bodies, time, contacts, fix, ship);
-    else if (fix?.kind === "body") { celestial = bodies.find(b => b.id === fix.bodyId); target = bodyPose(bodies, fix.bodyId, time); }
+    else if (fix?.kind === "body") { celestial = bodyById(bodies, fix.bodyId); target = poseAt(bodies, fix.bodyId, time); }
     else if (fix?.kind === "mobile") target = { ...fix, x: fix.x + fix.vx * (time - fix.epoch), y: fix.y + fix.vy * (time - fix.epoch) };
   } else if (flight.mode === "intercept") {
-    target = flightTarget(flight, bodies, time, contacts, fix);
+    target = flightTarget(flight, bodies, time, contacts, fix, ship);
   } else if (flight.mode === "station") {
     target = stationTarget(ship, flight, bodies, time, contacts);
   } else if (flight.mode === "waypoint") {
@@ -731,7 +1060,7 @@ function flightForce(ship, flight, bodies, time, contacts, fix, interceptContext
   if (!target) return { x: 0, y: 0 };
   if (celestial && Math.hypot(target.x - ship.x, target.y - ship.y) < celestial.radius + 250000)
     for (const body of bodies) if (body.kind === "star" && body !== celestial) {
-      const detour = centralGoalDetour(ship, target, body, bodyPose(bodies, body.id, time), a, flight.direction ?? 1);
+      const detour = centralGoalDetour(ship, target, body, poseAt(bodies, body.id, time), a, flight.direction ?? 1);
       if (detour) { target = detour; break; }
     }
   let dx = target.x - ship.x, dy = target.y - ship.y, distance = Math.hypot(dx, dy);
@@ -770,7 +1099,7 @@ function flightForce(ship, flight, bodies, time, contacts, fix, interceptContext
     }
     // Phase relocation follows the shell, never a chord through the body.
     const measuredTangent = -(ship.vx - target.vx) * uy + (ship.vy - target.vy) * ux;
-    const center = celestialAcceleration(bodies, celestial, time);
+    const center = celestialAcceleration(bodies, celestial, time, poseAt);
     const centripetal = (station || steerPhase ? measuredTangent ** 2 : tangent ** 2) / Math.max(1, distance);
     ax = center.x - centripetal * ux + (target.vx + radial * ux - tangent * uy - ship.vx) / tracking;
     ay = center.y - centripetal * uy + (target.vy + radial * uy + tangent * ux - ship.vy) / tracking;
@@ -783,7 +1112,7 @@ function flightForce(ship, flight, bodies, time, contacts, fix, interceptContext
     }
     for (const body of target.centralDetour ? [] : bodies) {
       if (body === celestial) continue;
-      const p = bodyPose(bodies, body.id, time), clearance = body.radius + 1000;
+      const p = poseAt(bodies, body.id, time), clearance = body.radius + 1000;
       if (body.kind === "star") {
         const detour = centralGoalDetour(ship, target, body, p, a, flight.direction ?? 1);
         if (!detour) continue;
@@ -809,7 +1138,7 @@ function flightForce(ship, flight, bodies, time, contacts, fix, interceptContext
       ay = 6 * (dy - ship.vy * tgo) / tgo ** 2 - 2 * (target.vy - ship.vy) / tgo;
     }
   }
-  const g = ctx.gravity(bodies, ship, time);
+  const g = ctx.gravity(bodies, ship, time, poseAt);
   ax -= g.x; ay -= g.y;
   const n = Math.hypot(ax, ay), scale = n > a ? a / n : 1;
   return { x: ax * scale * mass(ship), y: ay * scale * mass(ship) };
@@ -827,7 +1156,7 @@ function gatewayForce(ship, bodies, time, contacts = [], fix = null, interceptCo
   const node = Space.nodes(bodies).find(g => g.id === flight.nodeId);
   const target = node && Space.endpoint(node, Space.layer(ship));
   const distance = target ? Math.hypot(target.x - ship.x, target.y - ship.y) : 0;
-  const period = distance <= Math.max(Space.APERTURE * 4, Math.hypot(ship.vx, ship.vy) * 30) ? 1 : 30;
+  const period = gatewayGuidancePeriod(distance, Math.hypot(ship.vx, ship.vy));
   const until = (Math.floor(time / period + 1e-8) + 1) * period;
   // Guidance samples are physical clock events, not player-pause events. Retain
   // the held force through partial steps; hardware/leg changes invalidate it.
@@ -855,7 +1184,7 @@ function stagePatternDepartures(w, side, command, captain) {
     if (captain) reject("PATTERN_RECALL_AUTHORITY", "Recall belongs to the commander.", "Request a commander order.");
   }
   if (command.reconfigure !== undefined && !Array.isArray(command.reconfigure))
-    reject("RECONFIGURATION_SCHEMA", "Reconfiguration must be an ordered array.", "Use separate, transfer, dock or cancel-dock operations.");
+    reject("RECONFIGURATION_SCHEMA", "Reconfiguration must be an ordered array.", "Use separate, dock or cancel-dock operations.");
   if (command.groups !== undefined && !Array.isArray(command.groups))
     reject("PATTERN_RECALL_SCHEMA", "Orders must be an array of groups.", "Name own hulls in each order group.");
   const instances = w.patterns?.instances || [], explicit = new Map(), stages = [];
@@ -986,7 +1315,7 @@ function acceptPatternRecall(w, { instance, slot, ship, intent, at }) {
     if (!member && instance.slots.some(row => row.parentId === ship.id)) return false;
     if (!existing) {
       if (ship.docking && ship.docking.kind !== "rendezvous") return false;
-      try { reconfigure(w, ship.side, [{ kind: "dock", shipId: ship.id, targetId: parentId }], { at }); }
+      try { reconfigure(w, ship.side, [{ kind: "dock", shipId: ship.id, targetId: parentId }], { at, inFlight: true }); }
       catch (error) {
         if (!error.issues) throw error;
         return false;
@@ -1121,7 +1450,7 @@ function settlePatternDepartures(w) {
         if (member.waitingForChildren === undefined || hasReturningChildren(gate, member.shipId)) continue;
         const ship = w.ships.find(s => s.id === member.shipId);
         try {
-          reconfigure(w, lead.side, [{ kind: "dock", shipId: ship.id, targetId: member.parentId }]);
+          reconfigure(w, lead.side, [{ kind: "dock", shipId: ship.id, targetId: member.parentId }], { inFlight: true });
           ship.docking.patternRecall = gate.instanceId;
           delete member.waitingForChildren;
         } catch (error) {
@@ -1144,21 +1473,40 @@ function settlePatternDepartures(w) {
     progress.status = "failed"; progress.failure = diagnostic; progress.reported = true;
   }
 }
-function reconfigure(w, side, operations, { at = w.time, spawnPositions } = {}) {
+function completeDock(w, source, receiver, { at = w.time, moduleIds, rescue } = {}) {
+  const options = { at, onCueClear: row => ctx.topologyCueNotice(w, row, at), hooks: ctx.topologyHooks };
+  const result = moduleIds ? Topology.transfer(w, source, receiver, moduleIds, options) :
+    Topology.merge(w, source, receiver, options);
+  if (moduleIds) delete source.docking;
+  else {
+    PatternFlight.merged(w, source, receiver);
+    PatternInstances.removeSlot(w, source);
+  }
+  if (rescue) delete receiver.docking;
+  for (const member of [source, receiver]) {
+    const diagnostic = ctx.Captains?.topologyAuthority(member, at, ctx.rulesFor(w), { world: w });
+    if (diagnostic) ctx.record(w, "captain-authority-adjusted", { side: receiver.side, time: at, ...diagnostic });
+  }
+  ctx.record(w, moduleIds ? "modules-transferred" : "groups-merged", {
+    side: receiver.side, time: at, shipId: source.id, targetId: receiver.id, ...result,
+    ...(moduleIds ? { moduleIds } : {}), ...(rescue ? { rescuerId: receiver.id } : {}),
+  });
+  if (rescue) ctx.MutualAid?.complete(w, ctx.systemApi, receiver, rescue);
+}
+function reconfigure(w, side, operations, { at = w.time, spawnPositions, inFlight = false } = {}) {
   if (operations === undefined) return;
   if (!Array.isArray(operations)) throw commandError([{ code: "RECONFIGURATION_SCHEMA", path: "reconfigure",
-    message: "reconfigure must be an ordered array.", recovery: "Use separate, transfer, dock or cancel-dock operations." }]);
+    message: "reconfigure must be an ordered array.", recovery: "Use separate, dock or cancel-dock operations." }]);
   const selected = new Set(), physical = new Set();
   const shipFor = id => w.ships.find(ship => ship.id === id);
   for (const [i, op] of operations.entries()) {
     const path = `reconfigure[${i}]`;
     const reject = (code, field, message, recovery) => { throw commandError([{ code, path: `${path}${field ? "." + field : ""}`,
       shipId: op?.shipId, targetId: op?.targetId, moduleIds: op?.moduleIds, message, recovery }]); };
-    if (!ctx.isObject(op) || !["separate", "dock", "cancel-dock", "transfer"].includes(op.kind))
-      reject("RECONFIGURATION_SCHEMA", "", "Use separate, transfer, dock or cancel-dock.", "Correct the operation kind.");
+    if (!ctx.isObject(op) || !["separate", "dock", "cancel-dock"].includes(op.kind))
+      reject("RECONFIGURATION_SCHEMA", "", "Use separate, dock or cancel-dock.", "Correct the operation kind.");
     const fields = op.kind === "separate" ? ["kind", "shipId", "moduleIds", "childId", "name"] :
-      op.kind === "transfer" ? ["kind", "shipId", "targetId", "moduleIds"] :
-      op.kind === "dock" ? ["kind", "shipId", "targetId"] : ["kind", "shipId"];
+      op.kind === "dock" ? ["kind", "shipId", "targetId", "moduleIds"] : ["kind", "shipId"];
     if (Object.keys(op).some(k => !fields.includes(k))) reject("RECONFIGURATION_SCHEMA", "", "Unknown operation field.", `Allowed: ${fields.join(", ")}.`);
     const ship = shipFor(op.shipId);
     if (!ship || ship.side !== side || !ship.inventory.length)
@@ -1216,24 +1564,16 @@ function reconfigure(w, side, operations, { at = w.time, spawnPositions } = {}) 
       if (!target || target.side !== side || !target.alive || !target.inventory.length || target === ship)
         reject("DOCK_TARGET", "targetId", "Docking requires another physical friendly grouping.", "Choose an own ship, never an enemy or historical contact.");
       if (!Space.sameLayer(ship, target)) reject("DOCK_LAYER", "targetId", "Docking requires the same spatial layer.", "Route both groups into the same layer first.");
-      if (op.kind === "transfer") {
-        if (!ship.alive) reject("INVALID_OWN_SHIP", "shipId", "An inactive shell cannot transfer.", "Use a surviving physical ship.");
+      if (!ship.alive) reject("INVALID_OWN_SHIP", "shipId", "An inactive shell cannot dock.", "Use a surviving physical ship.");
+      if (op.moduleIds !== undefined) {
         if (!Array.isArray(op.moduleIds) || !op.moduleIds.length || new Set(op.moduleIds).size !== op.moduleIds.length)
-          reject("TRANSFER_MODULES", "moduleIds", "Select nonempty unique exact module IDs.", "Select installed modules.");
+          reject("DOCK_MODULES", "moduleIds", "Select nonempty unique exact module IDs.", "Select installed modules or omit moduleIds to merge.");
         if (op.moduleIds.some(id => typeof id !== "string" || !ship.inventory.some(m => m.id === id)))
           reject("MODULE_NOT_OWNED", "moduleIds", "Every module must belong to the source.", "Use exact owned IDs.");
-        const readiness = LocalFleet.status(w, ship, target, RULES, { at });
-        if (!readiness.ready) reject("TRANSFER_NOT_READY", "targetId",
-          `Transfer requires the same local fleet and continuous physical coupling: ${readiness.status}, ${readiness.dwell} / 10 s.`,
-          "Rendezvous and match velocity; wait for readiness. Sealing rechecks physical geometry.");
-        const result = Topology.transfer(w, ship, target, op.moduleIds,
-          { at, onCueClear: row => ctx.topologyCueNotice(w, row, at), hooks: ctx.topologyHooks });
-        for (const member of [ship, target]) {
-          const diagnostic = ctx.Captains?.topologyAuthority(member, at, ctx.rulesFor(w), { world: w });
-          if (diagnostic) ctx.record(w, "captain-authority-adjusted", { side, time: at, ...diagnostic });
-        }
+      }
+      if (!inFlight && LocalFleet.status(w, ship, target, RULES, { at }).ready) {
+        completeDock(w, ship, target, { at, moduleIds: op.moduleIds?.length < ship.inventory.length ? op.moduleIds : undefined });
         physical.add(ship.id); physical.add(target.id);
-        ctx.record(w, "modules-transferred", { time: at, side, shipId: ship.id, targetId: target.id, moduleIds: op.moduleIds, ...result });
         continue;
       }
       if (PatternFlight.waiting(ship)) reject("PATTERN_RECALL_LEAD_DOCKING", "shipId",
@@ -1244,7 +1584,8 @@ function reconfigure(w, side, operations, { at = w.time, spawnPositions } = {}) 
         reject("DOCK_NO_PROPULSION", "shipId", "This source cannot autonomously close the docking geometry without live drives.",
           "Command the powered grouping to dock with this picket, or first establish the docking geometry.");
       ship.docking = { targetId: target.id, startedAt: at, since: null,
-        distance, relativeSpeed: speed, dwell: 0, status: "rendezvous" };
+        distance, relativeSpeed: speed, dwell: 0, status: "rendezvous",
+        ...(op.moduleIds ? { moduleIds: [...op.moduleIds] } : {}) };
     }
   }
   for (const ship of w.ships) ship.carryingRelic = !!ctx.carriedRelic(w, ship);
@@ -1253,9 +1594,10 @@ function reconfigure(w, side, operations, { at = w.time, spawnPositions } = {}) 
 function dockTargets(w) {
   if (w.patterns) updatePatternStations(w);
   LocalFleet.before(w, RULES);
-  const gravityBound = couplingGravityBound(w), planningSide = legacyPlanningSides.get(w);
+  const gravityBound = couplingGravityBound(w), planningSide = planningSideByWorld.get(w);
   for (const ship of w.ships.filter(s => s.alive && s.inventory.length && (planningSide === undefined || s.side === planningSide))) {
     if (ship.docking?.rescue) continue;
+    if (ship.docking && ship.docking.kind !== "rendezvous") continue;
     const flight = activeFlight(ship, ship.flight, w.bodies, w.time,
       w.intel[ship.side].contacts, ctx.captureIntel(w, ship).fix, false);
     if (ship.flightLayers) MissionLedger.syncFlightProgress(ship);
@@ -1275,7 +1617,8 @@ function dockTargets(w) {
       delete ship.docking.targetPose; continue;
     }
     ship.docking.targetPose = { x: target.x, y: target.y, vx: target.vx, vy: target.vy, epoch: w.time,
-      accelerationBound: accelerationBound(target) + (Space.layer(target) === 0 ? gravityBound : 0),
+      accelerationBound: (target.docking?.rescue?.config.emergencyPower ?
+        acceleration(target, true) : accelerationBound(target)) + (Space.layer(target) === 0 ? gravityBound : 0),
       sourceGravityBound: Space.layer(ship) === 0 ? gravityBound : 0 };
     ship.docking.before = { distance: Math.hypot(ship.x - target.x, ship.y - target.y),
       speed: Math.hypot(ship.vx - target.vx, ship.vy - target.vy) };
@@ -1291,12 +1634,16 @@ function couplingReachable(a, b, seconds, accelerationBound) {
     Math.hypot(a.vx - b.vx, a.vy - b.vy) * seconds + .5 * accelerationBound * seconds ** 2;
 }
 function dockingCadence(ship) {
-  const p = ship.docking.targetPose, distance = Math.hypot(ship.x - p.x, ship.y - p.y);
-  const adaptive = distance < 20 ? .25 : Math.min(30, Math.sqrt(distance / Math.max(.001, accelerationBound(ship))) / 8);
+  const dock = ship.docking, p = dock.targetPose, distance = Math.hypot(ship.x - p.x, ship.y - p.y);
+  if (distance < 20) return .25;
+  const thrust = dock.rescue?.config.emergencyPower ? acceleration(ship, true) : accelerationBound(ship);
+  const adaptive = Math.min(30, Math.sqrt(distance / Math.max(.001, thrust)) / 8);
   // Quantize adaptive docking samples to physical epochs, never pause boundaries.
-  const period = [30, 16, 8, 4, 2, 1, .5, .25].find(t => t <= adaptive) ?? .25;
-  const bound = accelerationBound(ship) + (p.sourceGravityBound || 0) + (p.accelerationBound || 0);
-  return couplingReachable(ship, { ...p, layer: Space.layer(ship) }, period, bound) ? .25 : period;
+  const period = adaptive >= 30 ? 30 : adaptive >= 16 ? 16 : adaptive >= 8 ? 8 :
+    adaptive >= 4 ? 4 : adaptive >= 2 ? 2 : adaptive >= 1 ? 1 : adaptive >= .5 ? .5 : .25;
+  const bound = thrust + (p.sourceGravityBound || 0) + (p.accelerationBound || 0);
+  const speed = Math.hypot(ship.vx - p.vx, ship.vy - p.vy);
+  return distance <= 20 + speed * period + .5 * bound * period ** 2 ? .25 : period;
 }
 function dockingStep(w, dt) {
   LocalFleet.step(w, dt, RULES);
@@ -1330,27 +1677,35 @@ function dockingStep(w, dt) {
         continue;
       }
       const rescue = dock.rescue, source = rescue ? target : ship, receiver = rescue ? ship : target;
-      const result = Topology.merge(w, source, receiver, { onCueClear: row => ctx.topologyCueNotice(w, row), hooks: ctx.topologyHooks });
-      PatternFlight.merged(w, source, receiver);
-      PatternInstances.removeSlot(w, source);
-      if (rescue) delete ship.docking;
-      for (const member of [ship, target]) {
-        const diagnostic = ctx.Captains?.topologyAuthority(member, w.time, ctx.rulesFor(w), { world: w });
-        if (diagnostic) ctx.record(w, "captain-authority-adjusted", { side: target.side, time: w.time, ...diagnostic });
+      let moduleIds;
+      if (dock.moduleIds) {
+        const live = source.inventory.filter(m => m.hp > 0);
+        const selected = live.filter(m => dock.moduleIds.includes(m.id));
+        if (!selected.length) {
+          delete ship.docking;
+          ctx.record(w, "dock-failed", { side: ship.side, shipId: ship.id, targetId: target.id,
+            reason: "No selected modules survived to coupling." });
+          continue;
+        }
+        if (selected.length < live.length) {
+          moduleIds = selected.map(m => m.id);
+          LocalFleet.join(w, source, receiver);
+          LocalFleet.before(w, RULES);
+          w.localCouplings[[source.id, receiver.id].sort().join("|")].since = dock.since;
+        }
       }
-      ctx.record(w, "groups-merged", { side: receiver.side, shipId: source.id, targetId: receiver.id, ...result,
-        ...(rescue ? { rescuerId: receiver.id } : {}) });
-      if (rescue) ctx.MutualAid?.complete(w, ctx.systemApi, receiver, rescue);
+      completeDock(w, source, receiver, { moduleIds, rescue });
     }
   }
 }
 const FLIGHT_FIELDS = {
-  coast: ["impactBodyId"], burn: ["heading", "power", "duration", "emergencyPower", "impactBodyId"], escape: ["heading", "emergencyPower"],
+  coast: ["impactBodyId"], burn: ["heading", "power", "duration", "emergencyPower", "impactBodyId", "captainFlightLock"], escape: ["heading", "emergencyPower"],
   evasive: ["duration", "emergencyPower"],
-  strike: ["contactId", "cargoId", "horizon", "terminalThrust", "fuseRadius", "fuseMaxSigma", "fuseMaxAge", "arm", "armRange", "emergencyPower", "impactBodyId"],
+  strike: ["contactId", "cargoId", "horizon", "terminalThrust", "fuseRadius", "fuseMaxSigma", "fuseMaxAge", "arm", "armRange", "emergencyPower", "impactBodyId", "captainFlightLock"],
+  "breach-intercept": ["contactId", "point", "bodyId", "toLayer", "leadSeconds", "terminalThrust", "fuseRadius", "fuseMaxSigma", "fuseMaxAge", "arm", "armRange", "closestApproachFuse", "emergencyPower"],
   orbit: ["bodyId", "altitude", "direction", "arrivalAngle", "hold", "emergencyPower"], rendezvous: ["bodyId", "shipId", "altitude", "direction", "arrivalAngle", "emergencyPower"],
   capture: ["bodyId", "cargoId", "moduleId", "emergencyPower"], intercept: ["contactId", "cargoId", "profile", "horizon", "opportunities", "approachBearing", "relativeSpeed", "range", "positionTolerance", "velocityTolerance", "emergencyPower"],
-  waypoint: ["point", "layer", "positionTolerance", "velocityTolerance", "emergencyPower"], sequence: ["legs"],
+  waypoint: ["point", "layer", "positionTolerance", "velocityTolerance", "emergencyPower"], sequence: ["legs", "captainFlightLock"],
   station: ["shipId", "bodyId", "contactId", "offset", "maxAgeSeconds", "positionTolerance", "velocityTolerance", "emergencyPower"],
   formation: ["id", "objective", "leadId", "pattern", "spacing", "offsets", "approachBearing", "arrivalAfter",
     "echelonSeconds", "timeout", "maintainStation", "leadMaxAge", "positionTolerance", "velocityTolerance", "emergencyPower"],
@@ -1359,11 +1714,13 @@ const FLIGHT_FIELDS = {
 // Concrete route-first recovery for a body leg plotted outside layer 0. The
 // suggested chain is a public straight-line estimate, not a forecast.
 function bodyLayerRecovery(w, side, ship, flight) {
-  const layer = Space.layer(ship), descents = layer === 2 ? "2→1→0" : "1→0";
+  const layer = Space.layer(ship);
   const gateways = Space.SCALES.flatMap((_, n) => Space.gateways(n, w));
   const body = w.bodies.find(b => b.id === flight.bodyId), target = body && bodyPose(w.bodies, body.id, w.time);
   const projected = ship.layer !== w.ships.find(s => s.id === ship.id)?.layer;
-  const chain = projected ? null : Commands.gatewayRoutes(gateways, ship, layer, target)[0]?.steps.map(s => s.nodeId) ?? null;
+  const route = projected ? null : Commands.gatewayRoutes(gateways, ship, layer, target)[0];
+  const chain = route?.steps.map(s => s.nodeId);
+  const layers = route ? [layer, ...route.steps.map(s => s.toLayer)] : Array.from({ length: layer + 1 }, (_, i) => layer - i);
   const canTravel = moduleCount(ship, "drive") > 0 && !ctx.carriedRelic(w, ship);
   const slot = flight.mode === "capture" && ctx.captureSlot(w, ship, flight.moduleId);
   const surveyed = body && ctx.bodyEvidence(w.intel[side], body.id, w)?.status === "surveyed";
@@ -1375,22 +1732,22 @@ function bodyLayerRecovery(w, side, ship, flight) {
   const unmet = [!canTravel && "this hull needs propulsion and must not carry cargo",
     !slot && (replacement ? `${replacement.id} has an empty capture slot` : "choose a hull with an empty operational capture slot"),
     !surveyed && "use delivered surveyed site evidence"].filter(Boolean);
-  return [`${preset ? "Apply the capture-approach patch for" : "Plot"} public gateway legs ${descents}${preset ? " and validate" : " with an eligible hull"}.` +
+  return [`${preset ? "Apply the capture-approach patch for" : "Plot"} public gateway legs ${layers.join("→")}${preset ? " and validate" : " with an eligible hull"}.` +
     (flight.mode === "capture" && (!capture || !preset) ? ` Capture is not staged: ${unmet.join("; ")}.` : ""),
     { category: "route-required", layer, ...(chain ? { suggestedGateways: chain } : {}),
       ...(preset ? { suggestedPreset: preset,
         correctiveCall: { tool: "draft_edit", shipId: ship.id, patch: { flightPreset: preset } } } : {}) }];
 }
   return {
-    FLIGHT_FIELDS, HOLD_MODES, acceptPatternRecall, activeFlight, activePatternGate,
-    bindStrikeTarget, bodyLayerRecovery, celestialAcceleration, centralGoalDetour, commandError,
+    FLIGHT_FIELDS, HOLD_MODES, acceptPatternRecall, activeFlight, activePatternGate, breachIntercept,
+    bindStrikeTarget, bodyLayerRecovery, celestialAcceleration, centralGoalDetour, commandError, damageTranslationDrives,
     couplingGravityBound, couplingReachable, departureDeadline, dockTargets, dockingCadence,
     dockingStep, driveSlots, evasionJink, explicitLegEstimate, flightForce, flightGoal,
     flightTarget, friendlyStationForce, gatewayForce, goalGuidanceDiagnostic, hasReturningChildren,
-    installPatternDepartures, navigation, navigationUsesContacts, nearestDeliveredContact,
+    installPatternDepartures, navigation, navigationUsesContacts, nearestDeliveredContact, normalizeFlight,
     patternReferences, patternSamplePose, patternSampleTarget, propulsionLost, reconfigure,
-    sequenceGoal, settlePatternDepartures, stagePatternDepartures, stationAssessment,
-    stationScratch, stationTarget, strikeContactId, timedFlight, updatePatternStations,
+    resolveFlightManeuver, sequenceGoal, settlePatternDepartures, stagePatternDepartures, stationAssessment,
+    stationScratch, stationTarget, strikeContactId, timedFlight, transitionShip, updatePatternStations,
   };
 }
 module.exports = { create };

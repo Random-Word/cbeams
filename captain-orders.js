@@ -1,6 +1,7 @@
 (function (root, factory) {
   const isNode = typeof module === "object" && module.exports;
   const api = factory(
+    isNode ? require("./captain-schema.js") : root.CbeamsCaptainSchema,
     isNode ? require("./captain-reflexes.js") : root.CbeamsCaptainReflexes,
     isNode ? require("./spectral-law.js") : root.SpectralLaw,
     isNode ? require("./play-commands-core.js") : (root.CbeamsPlayCommandsCore || root.CbeamsPlayCommands),
@@ -11,8 +12,11 @@
   );
   if (isNode) module.exports = api;
   else root.CbeamsCaptainOrders = api;
-})(typeof globalThis === "object" ? globalThis : this, function (CaptainReflexesMod, SpectralLawMod, PlayCommandsCoreMod, CaptainDoctrineMod, CaptainSafetyMod, MissionLedgerMod, SystemPrimitivesMod) {
+})(typeof globalThis === "object" ? globalThis : this, function (CaptainSchema, CaptainReflexesMod, SpectralLawMod, PlayCommandsCoreMod, CaptainDoctrineMod, CaptainSafetyMod, MissionLedgerMod, SystemPrimitivesMod) {
   "use strict";
+  const { presets, deterministicPresets, quickPresets, addOnPresets, presetOrders, presetParams, reflexOrders,
+    defaultOrders, holdOrders, defaultCaptainOrders, tacticalBriefing, standingOrders, components,
+    deterministicOrders, deterministicProgram, watchDecisionSeconds, defaultProgram, programRouting, needsCompile, programClass, doctrineSummaries } = CaptainSchema;
   const copy = v => {
     if (v === null || typeof v !== "object") return v;
     if (Array.isArray(v)) return v.map(copy);
@@ -26,129 +30,125 @@
     return program.doctrines.some(d => d.id === posture) &&
       at >= state.switchedAt + (program.doctrineDwellSeconds ?? 30) ? posture : state.active;
   }
-  const presets = ["excavate-under-fire", "escort", "strike", "picket", "hold-and-defend", "withdraw", "sustained-cover", "evade-and-shield", "evade-on-fire", "evade-and-return", "depletion-under-fire", "shield-on-fire", "hold-site", "hold-station", "clear-fire-lane", "launch-on-threat", "range-the-shooter", "payload-defense", "protected-terminal", "steady-shield", "heat-guard", "fire-quality", "cold-hunter", "mutual-aid"];
-  // Deterministic presets need no Decision1 watch or model compilation when orders text is omitted.
-  const deterministicPresets = ["evade-and-shield", "evade-on-fire", "evade-and-return", "depletion-under-fire", "shield-on-fire", "hold-site", "hold-station", "clear-fire-lane", "launch-on-threat", "range-the-shooter", "payload-defense", "protected-terminal", "steady-shield", "heat-guard", "fire-quality", "cold-hunter", "mutual-aid"];
-  const quickPresets = deterministicPresets.filter(name =>
-    !["evade-and-return", "hold-station", "fire-quality", "cold-hunter"].includes(name));
-  // Composable safety add-ons: never suggested as a substitute defence for missing hardware.
-  const addOnPresets = ["heat-guard", "depletion-under-fire", "mutual-aid"];
-  const presetOrders = { "evade-and-shield": "Deterministic evade-and-shield reflexes only: face shields toward received fire and choose the body-clear escape with the best delivered-threat separation before shield reserve exhaustion; no model officers.",
-    "mutual-aid": "Offer receiver-local forecast-checked rescue to an authenticated drive-loss distress; rendezvous, couple and merge into this powered hull only after the stranded captain assigns it. Preserve prior flight/clocks or take public-surface recovery; no model officers.",
-    "evade-on-fire": "Deterministic evade-on-fire: bounded lateral burn on received beams or own damage using fresh receiver-local direction only, then resume prior flight with its clocks; no shield writes or model officers.",
-    "evade-and-return": "Opt-in bounded evade-and-return on the commander-selected delivered-evidence trigger. Admit only a useful escape and feasible saved-task return within displacement, duration, heat, public-clearance and objective-cost limits; no survival promise, shield writes or model officers.",
-    "depletion-under-fire": "Opt-in lateral evasion when own observed module losses or a low shield bank coincide with sustained received fire; body-clear forecast, delegated departure and objective limits apply; no model or new authority.",
-    "shield-on-fire": "Deterministic shield-on-fire: face all determinable shield arcs toward fresh own received fire, laser-synchronized by default; restore exact prior settings after quiet; flight/capture unchanged; no model.",
-    "hold-site": "Deterministic hold-site: face all determinable shield arcs toward fresh own received fire on beams, damage or low bank, laser-synchronized on armed hulls; restore exact prior settings after quiet; flight/capture unchanged; no model.",
-    "hold-station": "Hold the commander-selected station; lasers auto with the selected priority; shields sync-open with lasers even under fire (steady without lasers); no model officers.",
-    "clear-fire-lane": "Clear a friendly-blocked firing lane with a bounded rated lateral burn; preserve capture and resume prior flight/clocks; no model officers.",
-    "launch-on-threat": "Launch a payload strike on delivered protected-hull fire/damage or a nearby delivered enemy ranged track; ordinary guidance and fuse rules; no model officers.",
-    "range-the-shooter": "Temporarily cue fresh received-fire bearings or widen/search a lost delivered sensor cue; preserve independent search, restore prior settings; no model officers.",
-    "payload-defense": "Deterministic payload-defense: on a fresh delivered closing track with band evidence, track it with lasers (explicit commander lists protected), face shields toward it and optionally burn clear; hold while it persists, then restore prior settings; capture clocks unchanged; no model.",
-    "protected-terminal": "Protect the assigned strike: passive sensors, no laser/shield emission or jamming, narrow target-facing concealment. Jink only on fresh own received fire or damage, then resume the saved terminal leg/clocks; ordinary fuse/arming rules. Nearby tracks or active emitters do not prove tracking. No model.",
-    "steady-shield": "Deterministic steady-shield for laserless hulls: face shields toward fresh received fire, else the most urgent fresh delivered track; restore prior settings when quiet; flight, sensors and capture unchanged; no attack actions; no model." ,
-    "heat-guard": "Deterministic heat-guard: when own drive heat reaches heatAbove on an emergency-power flight, re-issue the same flight at rated power keeping its clocks (optionally coast if that cannot validate); recorded and reported; no model officers.",
-    "fire-quality": "Opt-in fire-quality: after consecutive poor/occluded own firing forecasts for the authored dwell, try only authored actions in order on named modules; bounded temporary writes restore unless superseded. No laser energy reserve or survival guarantee; no model.",
-    "cold-hunter": "Opt-in cold-hunter: keep named lasers withheld until fresh delivered hypotheses meet authored isolation, sigma, closing/range and ordinary fire gates. Named sensors stay passive until actual own first fire; never activate automatically. No model." };
   const reflexEngine = () => CaptainReflexesMod || globalThis.CbeamsCaptainReflexes;
   const policyCard = (program, packet, review) => reflexEngine().card(program, packet, review, apiOrders());
   const rehearse = (program, packet, review) => reflexEngine().rehearsal(program, packet, review, apiOrders());
   const apiOrders = () => ({ shieldReserve, contactBandMatches, protectiveCoverage, coverOrders, responseOrders, refreshResponseReadiness,
     strikePolicy, strikeTarget, depletionGate, objectiveWork, returnLabel, clocks });
-  // responses with orders, preset, options and wakeWhen omitted form a deterministic reflex-only program (no model officers).
-  const reflexOrders = "Deterministic prepared responses only: each acts on its own trigger and changes only its named fields; no model officers.";
-  const defaultOrders = "Execute assigned flight and system orders; retain them unless an authorized contingency applies.";
-  const holdOrders = "Retain assigned orders; model captains disabled by commander.";
-  function tacticalBriefing(program) {
-    if (program?.briefing) return program.briefing;
-    const orders = program?.orders;
-    return orders && ![defaultOrders, defaultCaptainOrders, holdOrders, reflexOrders, deterministicOrders(program)].includes(orders) ? orders : null;
+  function compactPolicyCard(program, context) {
+    const cls = programClass(program, context), authority = program?.authority;
+    const watch = cls.tier !== "hold" && !context?.deterministicOnly && program?.watch;
+    const rules = program?.responses || [], names = [];
+    for (const r of rules) {
+      const label = r.when === "shield-low" ? `shield < ${Math.round(r.shieldBelow * 100)}%` :
+        r.when === "damage" && r.minHpLoss ? `damage ≥ ${r.minHpLoss} HP` : r.when;
+      if (!names.includes(label)) names.push(label);
+    }
+    const writes = new Set();
+    for (const r of rules) {
+      if (r.escape || r.evasion || r.orders?.flight || r.cover?.withdrawal || r.launch || r.pickupEscape?.allowFlightChange) writes.add("flight");
+      for (const type of Object.keys(r.orders?.systems || {})) writes.add(type);
+      if (r.cover || r.steadyShield || r.payloadDefense?.shield) writes.add("shield");
+      if (r.ranging) writes.add("sensor cue");
+      if (r.payloadDefense?.laser) writes.add("laser cue");
+      if (Object.keys(r.orders?.moduleMissions || {}).length) writes.add("modules");
+    }
+    if (program?.doctrines?.length) writes.add("JS doctrine");
+    if (watch) writes.add("MD-1 option");
+    const compact = items => {
+      const all = [...items];
+      return all.slice(0, 4).join(", ") + (all.length > 4 ? ` +${all.length - 4}` : "");
+    };
+    const noReturn = rules.some(r => r.escape && !r.escape.return || r.evasion?.return === false ||
+      r.pickupEscape?.allowFlightChange || r.cover?.withdrawal && !r.cover.resume);
+    const doctrines = doctrineSummaries(program, context?.doctrineState);
+    return { summary: cls.posture,
+      ...(doctrines.length ? { doctrines } : {}),
+      triggers: compact(names) || (watch || program?.doctrines?.length ? "installed conditions" :
+        cls.exceptionFallback ? "material own-receiver exception" : "core safety"),
+      actions: compact(writes) || (cls.exceptionFallback ? "defend or report" : "retain orders; core safety"),
+      authority: cls.tier === "captain-default" && defaultProgram(program) ? "defensive systems; no flight" :
+        [authority?.flightModes?.length ? `flight: ${compact(authority.flightModes)}` : "no flight",
+          authority?.systems?.length ? compact(authority.systems) : null,
+          authority?.moduleMissions ? "modules" : null].filter(Boolean).join("; "),
+      reset: noReturn ? "departures require retask; temporary cues restore" :
+        rules.some(r => r.evasion || r.escape?.return || r.cover?.resume) ? "resume saved flight if valid; newer orders win" :
+          rules.some(r => r.revert || reflexEngine().kind(r)) ? "quiet/expiry restores prior fields; newer orders win" : "retain until retasked",
+      lunaExceptions: cls.exceptionFallback };
   }
-  function standingOrders() {
-    return { orders: defaultOrders, reviewSeconds: 30, responses: [],
-      authority: { flightModes: [], systems: [] }, fallback: "continue" };
+  function lastIntervention(ship, report) {
+    const row = report?.captainActivity?.[ship.id]?.intervention;
+    if (!row) return null;
+    const owner = ship.flightOwner, recovery = owner?.id === "flight-recovery" || ship.flightRecovery || ship.captain?.flightRecovery;
+    const flightOwner = recovery ? "recovery-hold" : !owner || owner.kind === "commander" ? "commander" :
+      `captain:${owner.id || ship.id}`;
+    const { flightChanged, ...summary } = row;
+    return { ...summary, flightOwner,
+      resumeStatus: recovery ? "manual-review-required" : flightOwner !== "commander" ?
+        row.resumeStatus === "manual-review-required" ? row.resumeStatus : "held-by-captain" :
+        flightChanged && row.resumeStatus === "held-by-captain" ? "commander-retasked" : row.resumeStatus };
   }
-  const components = program => Array.isArray(program?.preset) ? program.preset : program?.preset ? [program.preset] : [];
-  const deterministicOrders = program => components(program).map(name => presetOrders[name]).join("\n");
-  // A prose program needs a planning compile unless held, already compiled, default text or a canonical deterministic preset.
-  // Delivered to a captain-default wake (no commander text orders); never stored as a hull's program.
-  const defaultCaptainOrders = "No commander text orders for this hull. Keep the assigned flight and systems unless this receiver's " +
-    "delivered evidence shows a threat to the hull or its task; then adjust installed defensive systems or report to the commander (for example shields facing received " +
-    "fire). Laser fire intent is commander-owned: do not retarget or rewrite laser orders without explicit delegation. Navigation is not delegated: never replace flight, evade, separate, or invent a route. Request commander orders for an idle or drifting hull. Received beams and damage mean directed energy reached this hull from " +
-    "about the received bearing even without range or identity. When you retain, say which evidence you weighed.";
-  function defaultProgram(program) {
-    return (!program || program.orders === defaultOrders) && !program?.watch &&
-      !program?.responses?.length && program?.mode !== "hold";
-  }
-  function programRouting(program, capabilities) {
-    const watch = !!program?.watch, held = program?.mode === "hold";
-    const defaultCaptain = defaultProgram(program) && !!capabilities?.conversation;
-    return { mode: held ? "hold/no-captain" : defaultCaptain ? "captain-default" : watch ? "watch-enabled" : "deterministic",
-      modelEnabled: !held && (watch || defaultCaptain) };
-  }
-  function needsCompile(program) {
-    return !!program?.orders && program.mode !== "hold" && !program.compiled && program.orders !== defaultOrders &&
-      program.orders !== defaultCaptainOrders &&
-      !(components(program).length && components(program).every(name => deterministicPresets.includes(name)) &&
-        program.orders === deterministicOrders(program)) &&
-      !(!program.preset && program.orders === reflexOrders);
-  }
-  // Canonical per-hull captain classification shared by set_captain_orders, validate_draft, seal, status and the
-  // captain-orders gate. compilation is an installed program's compilation record; conversation is configured
-  // captain availability (true: captain-default wakes on material events; otherwise core reactions only).
-  // compiler:false (no configured prose compiler) marks uncompiled prose unavailable rather than pending.
-  // installed:true classifies an installed program, whose missing compilation record never means a pending planning compile.
-  function programClass(program, { compilation, conversation, compiler, installed = false } = {}) {
-    const reflexes = program?.responses?.length || 0, held = program?.mode === "hold";
-    const options = held ? 0 : program?.watch?.options?.length || 0, wakes = held ? 0 : program?.watch?.wakeWhen?.length || 0;
-    const status = compilation?.status;
-    const compile = held || ["held", "deterministic"].includes(status) ? "not-required" :
-      ["pending", "compiling", "compiled", "failed", "unavailable"].includes(status) ? status :
-      program?.compiled ? "compiled" : installed ? "installed" :
-      needsCompile(program) ? compiler === false ? "unavailable" : "pending-validate" : "not-required";
-    const tier = held ? "hold" :
-      ["pending-validate", "pending", "compiling"].includes(compile) || compile === "unavailable" && !status ? "prose-pending-compile" :
-      program?.watch ? "md1-watch" :
-      reflexes || program?.doctrines?.length || components(program).some(name => deterministicPresets.includes(name)) ? "deterministic" :
-      conversation === true ? "captain-default" : "core";
-    const r = `${reflexes} reflex${reflexes === 1 ? "" : "es"}`;
-    const line = {
-      hold: `hold/no-captain: no model wakes; ${r}${reflexes ? " act only on their triggers" : ""}`,
-      "prose-pending-compile": compile === "unavailable" ?
-        "prose cannot compile: no captain compiler is configured; use responses, preset evade-and-shield without orders, or hold" :
-        compile === "pending-validate" ?
-        "prose pending compile: validate_draft compiles it; installed flight, systems and reflexes act until a compiled program is sealed" :
-        "prose compilation pending; installed flight, systems and reflexes act now",
-      "md1-watch": `MD-1 watch: ${options} option${options === 1 ? "" : "s"}, ${wakes} wake${wakes === 1 ? "" : "s"}; ${r}`,
-      deterministic: `deterministic: ${r}; no model consult`,
-      "captain-default": "captain-default: systems only; navigation not delegated; wakes on material own events",
-      core: "core only: no reflexes, watch or captain",
-    }[tier];
-    return { tier, compile, reflexes, options, wakes, modelWakes: ["md1-watch", "prose-pending-compile", "captain-default"].includes(tier),
-      line };
+  function effectivePreview(program, ship, patch) {
+    const conflicts = [], flightModes = program?.authority?.flightModes || [];
+    const capture = ship.inventory?.some(m => m.hp > 0 && m.type === "capture");
+    const standing = (system, field) => patch?.systems?.[system]?.[field] ??
+      ship.captain?.fleetDirective?.systems?.[system]?.[field] ?? ship.systems?.[system]?.[field];
+    const armedReflexes = (program?.responses || []).map(r => {
+      const mode = r.pickupEscape ? "escape" : r.launch ? "strike" :
+        r.escape || r.evasion || r.laneClearance || r.payloadDefense?.evade ||
+          r.protectedTerminal?.allowFlightChange || r.fireQuality?.lateral ? "burn" :
+        r.orders?.flight?.mode || r.cover?.withdrawal?.mode || (r.mutualAid ? "station" : null);
+      const flightChanging = !!mode && flightModes.includes(mode) && departurePermission(program, r, ship).allowed;
+      const shieldPosture = r.steadyShield?.posture;
+      if (shieldPosture === "laser-sync") {
+        if (standing("shield", "strategy") === "steady")
+          conflicts.push({ id: r.id, field: "systems.shield.strategy", standing: "steady", reflex: "sync-open",
+            effect: "A threat cue temporarily replaces steady shields with laser-synchronized shields.",
+            recovery: "Keep the override, or choose a steady-shield response if steady protection must remain." });
+        if (standing("laser", "enabled") === false)
+          conflicts.push({ id: r.id, field: "systems.laser.enabled", standing: false, reflex: "sync-open",
+            effect: "Shields will synchronize to lasers that are held. The reflex does not re-enable weapons.",
+            recovery: "Keep weapons held and choose a steady-shield response if synchronization is not desired." });
+      }
+      return { id: r.id, trigger: r.when, flightChanging,
+        return: !flightChanging ? null : r.evasion ? r.evasion.return !== false :
+          !!(r.escape?.return || r.cover?.resume || r.cover?.return || r.payloadDefense?.evade && r.payloadDefense?.return ||
+            r.laneClearance || r.protectedTerminal || r.fireQuality?.lateral || r.mutualAid) };
+    });
+    for (const name of ["withdraw-on-fire", "extractor-evac", "escape-on-pickup"]) {
+      if (components(program).includes(name) && program.presetParameters?.[name]?.values?.allowFlightChange === false)
+        conflicts.push({ id: name, field: "params.allowFlightChange", standing: false, reflex: "flight held",
+          effect: `${capture ? "Capture hull keeps" : "Hull keeps"} its standing flight; this preset cannot depart.`,
+          recovery: "Set allowFlightChange:true and validate only if you intend to delegate departure." });
+    }
+    return { effectivePreview: { armedReflexes }, conflicts };
   }
   const ESCAPE_BEARING_FRESH_SECONDS = 30, ESCAPE_CLOSING_TOLERANCE_KM = 50;
   const escapeEvents = ["shield-low", "shield-draining", "coverage-loss", "damage", "incoming-beams", "sustained-cover", "contact-band"];
-  const shieldBases = ["aggregate", "weakest", "lowest", "facing"];
+  const shieldBases = ["aggregate", "weakest", "lowest", "facing", "any-facing"];
   const conditionTypes = ["hp-loss", "shield-below", "capability-lost", "cargo-picked-up", "cargo-lost",
     "flight-failed", "contact-within", "contact-at-site", "incoming-beams", "contact-band", "text"];
   const spectralLaw = () => SpectralLawMod || globalThis.SpectralLaw || null;
+  const bandMatchEvidence = { confidence: 0, epoch: null };
   const contactBandFields = ["band", "minConfidence", "rangeKm", "maxAgeSeconds", "closing"];
   // Rules v18 receiver-local band evidence: delivered non-friendly contacts whose fused
   // band confidence (decayed by evidence age) reaches minConfidence. rangeKm and closing
   // need a ranged constant-velocity estimate; neither reveals hidden identity or truth.
   // `relaxed` holds ids already matched, which re-arm only outside a 20% hysteresis.
-  function contactBandMatches(c, contacts, own, time, relaxed = null) {
-    const Law = spectralLaw(), ids = [];
-    if (!Law || !own) return ids;
-    for (const contact of contacts || []) {
-      if (contact.kind === "friendly" || !contact.bands || contact.layer !== undefined && contact.layer !== own.layer) continue;
-      const loose = relaxed?.has(contact.id), evidence = Law.bandEvidence(contact.bands, c.band, time);
+  function contactBandMatches(c, contacts, own, time, relaxed = null, firstOnly = false, ownerId) {
+    const Law = spectralLaw(), ids = firstOnly ? null : [];
+    if (!Law || !own) return firstOnly ? false : ids;
+    for (const key in contacts) {
+      const contact = contacts[key];
+      if (contact.mergedInto || ownerId && contact.ownerId !== ownerId) continue;
+      if (contact.kind === "friendly" || !contact.bands?.[c.band] || contact.layer !== undefined && contact.layer !== own.layer) continue;
+      const loose = relaxed?.has(contact.id), evidence = Law.bandEvidence(contact.bands, c.band, time, undefined, bandMatchEvidence);
       const age = time - evidence.epoch;
       if (!(evidence.confidence >= c.minConfidence * (loose ? .8 : 1)) || !(age >= 0 && age <= c.maxAgeSeconds)) continue;
       if (c.rangeKm !== undefined || c.closing) {
         const poseAge = time - contact.epoch;
-        if (contact.kind === "bearing" || ![contact.x, contact.y, contact.vx, contact.vy, poseAge].every(Number.isFinite) ||
+        if (contact.kind === "bearing" || !Number.isFinite(contact.x) || !Number.isFinite(contact.y) ||
+            !Number.isFinite(contact.vx) || !Number.isFinite(contact.vy) || !Number.isFinite(poseAge) ||
             poseAge < 0 || poseAge > c.maxAgeSeconds) continue;
         const dx = contact.x + contact.vx * poseAge - own.x, dy = contact.y + contact.vy * poseAge - own.y;
         if (c.rangeKm !== undefined) {
@@ -157,9 +157,10 @@
         }
         if (c.closing && !(dx * (contact.vx - (own.vx || 0)) + dy * (contact.vy - (own.vy || 0)) < 0)) continue;
       }
+      if (firstOnly) return true;
       ids.push(contact.id);
     }
-    return ids.sort();
+    return firstOnly ? false : ids.sort();
   }
   const systems = ["sensor", "laser", "shield", "deceiver"];
   let commandApi, actionFieldIndex;
@@ -168,7 +169,7 @@
     .map(verb => [verb, [...new Set(commands().capability.templates.filter(row => row.verb === verb)
       .flatMap(row => Object.keys(row.schema.properties).filter(key => key !== "verb")))]]));
   const modes = ["coast", "burn", "escape", "evasive", "orbit", "waypoint", "station", "intercept", "strike",
-    "rendezvous", "translate", "crash-translate", "capture", "sequence"];
+    "rendezvous", "translate", "crash-translate", "breach-intercept", "capture", "sequence"];
   function invalid(path, message, shipId) {
     const recovery = "Edit this field with set_captain_orders (inspect officers for the program and ship resources for live hardware), then validate_draft and seal_draft.";
     throw Object.assign(new Error(message), { code: "CAPTAIN_PROGRAM", field: path, recovery,
@@ -216,7 +217,22 @@
     if (c.type === "text") text(c.text, path + ".text", 1000);
   }
   const optionKinds = Object.freeze(["action", "change", "doctrine"]);
+  const axisPattern = new RegExp(CaptainSchema.watchAxisPattern);
   function validateWatch(watch) {
+    if (watch.decisionSeconds !== undefined &&
+        !(Number.isFinite(watch.decisionSeconds) && watch.decisionSeconds >= 15 && watch.decisionSeconds <= 600))
+      invalid("watch.decisionSeconds", "Use 15–600 seconds.");
+    const { reserveDecisions = CaptainSchema.DEFAULT_MD1_RESERVE, reserveSignals } = watch;
+    if (!Number.isInteger(reserveDecisions) || reserveDecisions < 0 || reserveDecisions > 10)
+      invalid("watch.reserveDecisions", "Use an integer from 0 to 10.");
+    if (reserveSignals !== undefined) {
+      if (!Array.isArray(reserveSignals) || reserveSignals.length > 16 ||
+          new Set(reserveSignals).size !== reserveSignals.length ||
+          [...reserveSignals].some(signal => !CaptainSchema.MD1_RESERVE_SIGNALS.includes(signal)))
+        invalid("watch.reserveSignals", `Use up to 16 distinct signals from: ${CaptainSchema.MD1_RESERVE_SIGNALS.join(", ")}.`);
+      if (reserveDecisions > 0 && !reserveSignals.length)
+        invalid("watch.reserveSignals", "Choose at least one reserve signal or set watch.reserveDecisions to 0.");
+    }
     if (watch.points !== undefined) {
       if (!Array.isArray(watch.points) || watch.points.length > 16) invalid("watch.points", "Use at most 16 named points.");
       const ids = new Set();
@@ -236,13 +252,17 @@
         if (!object(entry) || typeof entry.id !== "string" || !/^[a-z][a-z0-9:_-]{0,63}$/.test(entry.id) || ids.has(entry.id))
           invalid(path + ".id", "Use a distinct short ID; continue, captain, wake-captain and escalate are reserved.");
         ids.add(entry.id);
-        const allowed = field === "options" ? ["id", "label", "chooseWhen", "change", "action", "doctrine", "precondition"] : ["id", "condition", "authority"];
+        const allowed = field === "options" ? ["id", "axis", "label", "chooseWhen", "change", "action", "doctrine", "precondition"] : ["id", "condition", "authority"];
         if (Object.keys(entry).some(k => !allowed.includes(k))) invalid(path, "Unexpected standing-order field.");
         if (field === "options") {
+          if (entry.axis !== undefined && (typeof entry.axis !== "string" ||
+              !axisPattern.test(entry.axis) ||
+              ["escalate", "constructor", "prototype"].includes(entry.axis) || /^wake-\d+$/.test(entry.axis)))
+            invalid(path + ".axis", "Use a lowercase question identifier of 1–24 characters; escalation and wake question IDs are reserved.");
           text(entry.label, path + ".label", 100); text(entry.chooseWhen, path + ".chooseWhen", 1000);
           if (entry.precondition !== undefined) {
             if (!["contact-within", "incoming-beams", "contact-band"].includes(entry.precondition?.type))
-              invalid(path + ".precondition", "Use contact-within with rangeKm, incoming-beams, or contact-band (rules v18).");
+              invalid(path + ".precondition", "Use contact-within with rangeKm, incoming-beams, or contact-band.");
             validateCondition(entry.precondition, path + ".precondition");
           }
           if (optionKinds.filter(k => entry[k] !== undefined).length !== 1)
@@ -254,6 +274,40 @@
         } else validateCondition(entry.condition, path + ".condition");
       }
     }
+    if (CaptainSchema.watchAxes(watch).length > 6) invalid("watch.options", "Use at most six decision axes per watch, including generated verbs.");
+  }
+  function tacticalOptions(ship, { prefix, systems: permitted = [], evade = false, target = false } = {}) {
+    const options = [], has = type => (ship.inventory || []).some(m => m.type === type && m.hp > 0);
+    const add = (axis, name, label, chooseWhen, patch) =>
+      options.push({ id: `${prefix}-${name}`, axis, label, chooseWhen, ...patch });
+    if (has("shield") && permitted.includes("shield")) {
+      add("shield", "face-fire", "Face received fire", "fresh own receipts identify the bearing and facing helps the mission",
+        { action: { verb: "point", system: "shield", target: "bearing:incoming" } });
+      add("shield", "steady", has("laser") ? "Laser-synced shields" : "Steady shields",
+        "sustained exposure warrants keeping shields enabled",
+        { change: { systems: { shield: defensiveShield({}, ship) } } });
+    }
+    if (has("sensor") && permitted.includes("sensor")) {
+      add("sensor", "passive", "Listen passively", "extra emissions would expose this hull without useful new evidence",
+        { change: { systems: { sensor: { mode: "fixed", width: Math.PI * 2, active: false, targetId: null } } } });
+      add("sensor", "cue-fire", "Cue active ranging", "the value of ranging along the received bearing justifies emissions",
+        { action: { verb: "sensor", mode: "track", target: "bearing:incoming", active: true } });
+    }
+    if (has("deceiver") && permitted.includes("deceiver"))
+      add("ew", "conceal", "Conceal this hull", "limiting signature is more useful than current electronic activity",
+        { change: { systems: { deceiver: { mode: "fixed", effect: "conceal", enabled: true, signalTargetId: ship.id } } } });
+    if (has("laser") && permitted.includes("laser")) {
+      add("posture", "hold-fire", "Hold lasers", "the commander delegates fire posture and firing would expose or compromise the mission",
+        { action: { verb: "hold-fire" } });
+      add("posture", "weapons-free", "Weapons free", "the need to hold fire has passed and lasers can resume at the standing priority",
+        { action: { verb: "weapons-free" } });
+      if (target) add("target", "nearest", "Prioritize nearest contact", "weapons are free and the nearest eligible delivered contact merits priority",
+        { action: { verb: "point", system: "laser", target: "nearestContact" } });
+    }
+    if (evade && has("drive")) add("flight", "evade", "Evade received fire",
+      "a forecast-clear retreat is worth interrupting the assigned flight and objective work",
+      { action: { verb: "evade", from: "bearing:incoming", seconds: 10 } });
+    return options;
   }
   function validateAction(a, path = "action") {
     const actionFields = templateFields();
@@ -286,7 +340,8 @@
       if (a.profile === "combat-flyby" && (a.rangeKm ?? 100) > 2000)
         invalid(path + ".rangeKm", "combat-flyby range must be at most2000 km.");
     }
-    if (a.verb === "point" || a.verb === "sensor" && a.mode === "track") ref("target", ["contact", "body"], ["bearing:incoming"], true);
+    if (a.verb === "point" || a.verb === "sensor" && a.mode === "track")
+      ref("target", ["contact", "body"], a.verb === "point" ? ["bearing:incoming", "nearestContact"] : ["bearing:incoming"], true);
     if (a.verb === "point" && !systems.includes(a.system)) invalid(path + ".system", `Choose ${systems.join(", ")}.`);
     if (a.verb === "orbit") text(a.bodyId, path + ".bodyId", 100);
     if (["rejoin", "screen"].includes(a.verb)) text(a.ship, path + ".ship", 100);
@@ -429,7 +484,8 @@
       const required = { flightModes: [], systems: [] };
       if (entry.action) mergeAuthority(required, actionAuthority(entry.action));
       else union(required, entry.orders || entry.change || {});
-      const mode = entry.mutualAid ? "station" : entry.evasion || entry.escape ? "burn" : entry.cover?.withdrawal?.mode;
+      const mode = entry.mutualAid ? "station" : entry.pickupEscape?.allowFlightChange ? "escape" :
+        entry.evasion || entry.escape ? "burn" : entry.cover?.withdrawal?.mode;
       if (mode) required.flightModes.push(mode);
       if (required.moduleMissions) required.moduleSystems = entry.action ? required.systems.slice() :
         [...new Set([...(entry.orders || entry.change)?.resetModuleMissions || [],
@@ -475,7 +531,7 @@
     } else if (dynamic === "payloadDefense" || dynamic === "steadyShield") {
       const c = response[dynamic], uses = dynamic === "steadyShield" ? ["shield"] :
         commands().capability.responses.payloadDefense.operationalOperands.filter(type => c[type] && has(type));
-      if (dynamic === "steadyShield" && has("laser"))
+      if (dynamic === "steadyShield" && !c.posture && !c.facingOnly && has("laser"))
         invalid(`${path}.${dynamic}`, `${ship.id} has a live laser; use hold-site or payload-defense for armed hulls.`, ship.id);
       if (dynamic === "steadyShield" && !has("shield")) missingHardware(ship, `${path}.${dynamic}`, "shield");
       if (dynamic === "payloadDefense" && c.evade && !has("drive")) missingHardware(ship, `${path}.${dynamic}.evade`, "drive");
@@ -483,6 +539,7 @@
         missingHardware(ship, `${path}.${dynamic}.return.shieldAtLeast`, "shield");
       if (dynamic === "payloadDefense" && !uses.length && !c.evade) missingHardware(ship, `${path}.${dynamic}`, c.laser ? "laser" : "shield");
       if (!commands().permittedResponse(authority, dynamic) ||
+          dynamic === "steadyShield" && c.facingOnly && !commands().permittedResponse(authority, dynamic, "facingOnly") ||
           dynamic === "payloadDefense" && [...uses, ...(c.evade ? ["evade"] : [])]
             .some(operand => !commands().permittedResponse(authority, dynamic, operand)))
         invalid(`${path}.${dynamic}`, `${dynamic} exceeds the delegated authority (needs ${[...uses, ...(c.evade ? ["burn"] : [])].join(", ")}).`, ship.id);
@@ -512,6 +569,12 @@
       const dynamic = reflexEngine().kind(response);
       if (dynamic) {
         reflexEngine().validate(response, `responses[${i}]`);
+        if (dynamic === "pickupEscape") {
+          for (const type of ["drive", "capture"]) if (!has(type)) reject(`responses[${i}].pickupEscape`, type);
+          if (response.pickupEscape.allowFlightChange && !commands().permittedResponse(program.authority, dynamic))
+            invalid("authority.flightModes", "escape-on-pickup requires escape authority when enabled.", ship.id);
+          continue;
+        }
         if (dynamic === "fireQuality" || dynamic === "coldHunter") {
           const c = response[dynamic];
           if (c.lateral && !has("drive")) reject(`responses[${i}].fireQuality.lateral`, "drive");
@@ -569,46 +632,25 @@
     }
     return program;
   }
-  function presetParams(name) {
-    if (name === "mutual-aid") return ["maxDetourKm", "maxAwaySeconds", "minClearanceKm", "maxPower", "emergencyPower", "abandonCapture"];
-    if (name === "fire-quality") return ["moduleIds", "contactIds", "probabilityFloor", "belowSeconds", "maxGapSeconds", "maxAgeSeconds",
-      "actions", "sensorModuleIds", "width", "allowCueOverride", "allowScheduleOverride", "lateral", "allyIds", "duration", "cooldown", "maxCount"];
-    if (name === "cold-hunter") return ["moduleIds", "sensorModuleIds", "contactIds", "isolationKm", "maxSigmaKm", "rangeKm",
-      "minClosingKmS", "maxAgeSeconds", "allowSingleContact", "cooldown", "maxCount"];
-    if (name === "evade-and-return") return ["trigger", "shieldFraction", "shieldBasis", "contactBand", "budget",
-      "power", "duration", "cooldown", "maxCount", "allowFlightChange", "whileExtracting", "preserveWorkerId"];
-    if (name === "clear-fire-lane") return ["power", "maxSeconds", "cooldown", "maxCount", "allowFlightChange"];
-    if (name === "launch-on-threat") return ["protectedIds", "point", "rangeKm", "maxAgeSeconds", "horizon", "fuseRadius", "fuseMaxSigma", "fuseMaxAge", "arm", "armRange", "cooldown", "maxCount", "allowFlightChange"];
-    if (name === "range-the-shooter") return ["duration", "duty", "width", "active", "allowScheduleOverride", "allowCueOverride", "cooldown", "maxCount", "reacquire", "maxWidth", "groupIds"];
-    if (name === "payload-defense") return ["band", "requireBands", "minConfidence", "rangeKm", "maxAgeSeconds", "minClosingKmS", "ttcaSeconds", "missKm",
-      "laser", "shield", "evade", "power", "evadeSeconds", "duration", "cooldown", "maxCount", "allowFlightChange", "urgentThreatFallback", "uncertaintySigma", "weakPayloadFallback", "return"];
-    if (name === "protected-terminal") return ["width", "concealBands", "maxAgeSeconds", "power", "evadeSeconds", "cooldown", "maxCount", "allowFlightChange"];
-    if (name === "steady-shield") return ["maxAgeSeconds", "rangeKm", "duration", "cooldown", "maxCount"];
-    if (name === "heat-guard") return ["heatAbove", "fallback"];
-    if (name === "evade-on-fire") return ["power", "duration", "cooldown", "maxCount", "allowFlightChange", "whileExtracting", "preserveWorkerId"];
-    if (name === "depletion-under-fire") return ["depletion", "power", "duration", "cooldown", "maxCount", "allowFlightChange", "whileExtracting", "preserveWorkerId"];
-    if (name === "hold-station") return ["bodyId", "friendlyId", "offset", "priority"];
-    if (name === "shield-on-fire") return ["clearSeconds", "shieldMode", "facing"];
-    if (name === "hold-site") return ["shieldFraction", "shieldBasis", "clearSeconds", "shieldMode", "facing", "escapeBelow", "evadeSeconds", "return", "allowFlightChange", "withdrawal"];
-    if (name === "evade-and-shield") return ["bodyId", "shieldFraction", "shieldBasis", "reserveSeconds", "clearSeconds", "resume", "return", "evadeSeconds", "shieldMode", "allowFlightChange", "whileExtracting", "preserveWorkerId"];
-    if (name === "sustained-cover") return ["point", "bodyId", "shieldFraction", "shieldBasis", "reserveSeconds", "clearSeconds", "resume", "return", "evadeSeconds", "shieldMode", "allowFlightChange", "whileExtracting", "preserveWorkerId"];
-    return [...(name === "excavate-under-fire" ? ["bodyId"] : name === "hold-and-defend" ? ["point", "bodyId"] : name === "escort" ? ["friendlyId", "evadeSeconds"] :
-      name === "strike" ? ["contactId", "rangeKm", "horizon", "evadeSeconds"] :
-        name === "withdraw" ? ["point", "bodyId"]         : ["point", "bodyId", "evadeSeconds"]), "hpLossFraction", "shieldFraction", "shieldBasis", "threatRangeKm", "shieldMode"];
-  }
   // Every parameter error lists the preset's accepted params with types, defaults and inference.
   function presetUsage(name) {
     if (!presets.includes(name)) return null;
+    if (name === "withdraw-on-fire") return `withdraw-on-fire params (optional): minHpLoss (default .01 HP), shieldFraction (0–1, exclusive of zero), shieldBasis (aggregate or any-facing), evadeSeconds (10–180, default 60), allowFlightChange, whileExtracting (only, never, any), return and shield. ${presetInference[name]}`;
+    if (name === "escape-on-pickup") return `escape-on-pickup params (optional): heading (finite radians; auto by default) and allowFlightChange (default true). ${presetInference[name]}`;
+    if (name === "extractor-evac") return "extractor-evac params: allowFlightChange:boolean (default false); delegate a body-clear emergency burn on active capture below 10% aggregate shield reserve or new internal damage.";
+    if (name === "armed-escort") return "armed-escort takes no params; active sensor posture and timing are preserved during a temporary re-cue.";
     if (name === "mutual-aid") return "mutual-aid params: maxDetourKm:1–100000km(default2000), maxAwaySeconds:10–600s(default180), minClearanceKm:0–10000km(default2), maxPower:.01–1(default1), emergencyPower:boolean(defaultfalse), abandonCapture:boolean(defaultfalse). Away ends at docking; includes ordinary 10s dwell. Requires live drives. Own-telemetry distress and a delivered assignment are required; exact allied navigation alone never proves drive loss.";
     if (name === "fire-quality" || name === "cold-hunter") return `${name} params: ${presetParams(name).join(", ")}. Requires ` +
       (name === "fire-quality" ? "actions,probabilityFloor,belowSeconds" : "isolationKm,maxSigmaKm,rangeKm,minClosingKmS") +
       ". moduleIds default to current live lasers, captured at install. maxAgeSeconds:8,cooldown:30,maxCount:3. " +
-      "fire-quality defaults duration:10,maxGapSeconds:2,width:.2,allowCueOverride:false,allowScheduleOverride:false; " +
+      "fire-quality defaults duration:10,maxGapSeconds:2,width:.2; " +
       "range needs explicit sensorModuleIds; lateral needs {side:-1|1,power:.01–1,seconds:1–10,maxDisplacementKm:(0,100]}; ally-fix needs allyIds. " +
       "cold-hunter defaults allowSingleContact:false; named sensorModuleIds stay passive until actual own first fire, never auto-active.";
     const docs = { ...presetParamDocs,
       withdrawal: "withdrawal:{shieldBelow:(0,1],shieldBasis:aggregate|weakest|lowest|facing,alternatives:[{from:bearing:incoming|nearestContact,offset?,seconds:1–30}|{to:'body:ID',altitude?}],return:{quietSeconds:5–600,maxAwaySeconds:30–1800,...objectiveLimits}} hold-site opt-in only; explicit threshold/basis, 1–4 authored alternatives and finite return required. First response; one burn, re-arms after reserve recovers. Unnamed tasks stay unchanged. Excavation kept, unfinished coupling restarts on departure. No survival guarantee.",
-      ...(name === "evade-and-return" ? {
+      ...(name === "evade-on-fire" ? {
+      direction: "direction:lateral (default) or away", return: "return:boolean (default true); false never resumes saved flight",
+    } : name === "evade-and-return" ? {
       trigger: "trigger:incoming-beams|damage|shield-low|contact-band (required); own received light/damage or delivered contact evidence only",
       contactBand: "contactBand:{band,minConfidence,maxAgeSeconds,rangeKm?,closing?} required only for trigger:contact-band",
       budget: "budget:{maxBurnSeconds:1–30,maxPower:.01–1,maxAwaySeconds:30–600,maxDisplacementKm:.01–100000,maxHeat:0–10,minClearanceKm:0–100000,maxCouplingLossSeconds:0–3600,maxObjectiveDelaySeconds:0–86400} all required; displacement from the unmodified route, heat in emergency-thrust minutes, clearance above public surfaces including hull radius; forecast admission, not survival",
@@ -630,7 +672,7 @@
       maxWidth: "maxWidth:width–2π radians (default 2π); bounds reacquisition width; widening lowers gain and active reach",
     } : name === "protected-terminal" ? {
       width: "width:.01–π/2 radians (default .2) target-facing concealment arc",
-      concealBands: "concealBands:1–3 distinct module bands in v18–20, up to 7 in v21 (default drive,warhead,deceiver); no projection",
+      concealBands: "concealBands:1–7 distinct module bands (default drive,warhead,deceiver); no projection",
       maxAgeSeconds: "maxAgeSeconds:1–60s original target measurement/own damage freshness (default 30)",
       evadeSeconds: "evadeSeconds:1–30s rated lateral jink (default 5); restore saved terminal leg/clocks",
       allowFlightChange: "allowFlightChange:boolean (default true without capture hardware, false with it)",
@@ -641,14 +683,14 @@
       rangeKm: "rangeKm:km current range limit (default 1000)", maxAgeSeconds: "maxAgeSeconds:1–60s track and band freshness (default 15)",
       minClosingKmS: "minClosingKmS:km/s closing speed (default .1)", ttcaSeconds: "ttcaSeconds:1–600s to closest approach (default 120)",
       missKm: "missKm:km constant-velocity miss distance (default 200)",
-      laser: "laser:boolean track the threat first (default true); explicit commander target lists are kept",
+      laser: "laser:boolean retask lasers for qualifying threats (default true); false leaves the laser settings unchanged",
       shield: "shield:boolean face known-width shields toward it (default true); shields stop laser pulses, not blast",
       evade: "evade:boolean bounded rated burn away from the predicted miss vector (default false); capture departs only with explicit return:{…} and allowFlightChange:true",
       power: "power:.01–1 rated evasion drive fraction (default 1)", evadeSeconds: "evadeSeconds:1–30s burn (default 8); then prior flight/clocks resume",
       duration: "duration:5–120s cue hold, re-checked at expiry (default 30)", cooldown: "cooldown:1–600s between engagements (default 5)",
       maxCount: "maxCount:integer 1–16 engagements (default 16)",
       allowFlightChange: "allowFlightChange:boolean (default true without capture hardware, false with it); evade needs true",
-      urgentThreatFallback: "urgentThreatFallback:boolean (default false); true appends the threat after explicit laser targets, which keep precedence",
+      urgentThreatFallback: "urgentThreatFallback:boolean (default false); true appends threats after the existing laser priority list instead of leading with threats",
       return: "return:{quietSeconds?,shieldAtLeast?,shieldBasis?,maxAwaySeconds?} opt-in capture-aware escape/return; quiet includes qualifying delivered payload tracks and fire; away timeout still applies",
     } : name === "heat-guard" ? {
       heatAbove: "heatAbove:0.1–10 own peak live drive heat in minutes of full emergency power (default 1; about 0.8% next-minute burnout risk per drive)",
@@ -673,8 +715,7 @@
       const key = name === "fire-quality" ? "fireQuality" : "coldHunter";
       const config = { moduleIds: ship.inventory.filter(m => m.hp > 0 && m.type === "laser").map(m => m.id),
         maxAgeSeconds: 8, cooldown: 30, maxCount: 3,
-        ...(key === "fireQuality" ? { maxGapSeconds: 2, width: .2, duration: 10,
-          allowCueOverride: false, allowScheduleOverride: false } : { allowSingleContact: false }), ...copy(p) };
+        ...(key === "fireQuality" ? { maxGapSeconds: 2, width: .2, duration: 10 } : { allowSingleContact: false }), ...copy(p) };
       const response = { id: name, when: reflexEngine().kinds[key], description: presetOrders[name], orders: {}, [key]: config };
       try { reflexEngine().validate(response); }
       catch (error) { paramError(String(error.field).replace(/^response\.\w+/, "params"), error.message); }
@@ -692,11 +733,16 @@
         (!Number.isFinite(p[key]) || p[key] < 1 || p[key] > 600))
       paramError("params." + key, `params.${key} must be 1–600 seconds.`);
     if (p.resume !== undefined && typeof p.resume !== "boolean") paramError("params.resume", "params.resume must be boolean.");
-    if (p.return !== undefined && p.return !== false && returnProblem(p.return)) paramError("params.return", `params.return is false or ${returnProblem(p.return)}`);
+    const simpleReturn = ["withdraw-on-fire", "evade-on-fire"].includes(name);
+    if (p.return !== undefined && (simpleReturn ? typeof p.return !== "boolean" : p.return !== false && returnProblem(p.return)))
+      paramError("params.return", simpleReturn ? "return must be boolean." : `params.return is false or ${returnProblem(p.return)}`);
     if (p.allowFlightChange !== undefined && typeof p.allowFlightChange !== "boolean")
       paramError("params.allowFlightChange", "allowFlightChange must be boolean.");
-    if (p.whileExtracting !== undefined && !["hold", "depart"].includes(p.whileExtracting))
-      paramError("params.whileExtracting", "whileExtracting must be 'hold' (defend in place while own site work is unfinished) or 'depart'.");
+    const siteModes = name === "withdraw-on-fire" ? ["only", "never", "any"] : ["hold", "depart"];
+    if (p.whileExtracting !== undefined && !siteModes.includes(p.whileExtracting))
+      paramError("params.whileExtracting", `Choose ${siteModes.join(", ")}.`);
+    if (p.direction !== undefined && !["lateral", "away"].includes(p.direction))
+      paramError("params.direction", "Choose lateral or away.");
     if (p.preserveWorkerId !== undefined && (typeof p.preserveWorkerId !== "string" || !p.preserveWorkerId.trim() ||
         p.preserveWorkerId.length > 100 || p.whileExtracting !== undefined))
       paramError("params.preserveWorkerId", "preserveWorkerId names one selected capture keeper; do not combine it with whileExtracting. It compiles to hold on the keeper and depart on the other workers.");
@@ -773,6 +819,39 @@
       try { invalid("preset", `${ship.id} needs operational ${type} hardware for ${name}.`, ship.id); }
       catch (error) { error.missingHardware = type; error.issues[0].missingHardware = type; throw error; }
     };
+    if (name === "withdraw-on-fire") {
+      if (!has("drive")) hardwareError("drive");
+      if (p.minHpLoss !== undefined && !(Number.isFinite(p.minHpLoss) && p.minHpLoss > 0))
+        paramError("params.minHpLoss", "minHpLoss must be a positive finite HP loss.");
+      if (p.shieldBasis !== undefined && !["aggregate", "any-facing"].includes(p.shieldBasis))
+        paramError("params.shieldBasis", "Choose aggregate or any-facing.");
+      if (p.evadeSeconds !== undefined && !(p.evadeSeconds >= 10 && p.evadeSeconds <= 180))
+        paramError("params.evadeSeconds", "evadeSeconds must be 10–180 seconds.");
+      if (p.shield !== undefined && typeof p.shield !== "boolean") paramError("params.shield", "shield must be boolean.");
+      const responses = [];
+      if (p.allowFlightChange ?? !has("capture")) {
+        const seconds = p.evadeSeconds ?? 60, whileExtracting = p.whileExtracting ?? (has("capture") ? "never" : "any");
+        const escape = { sustainSeconds: 0, alternatives: openingAlternatives(seconds),
+          ...(p.return ? { return: { ...RETURN_DEFAULTS } } : {}) };
+        const rule = { description: presetOrders[name], orders: {}, whileExtracting, escape };
+        responses.push({ ...rule, id: name, when: "damage", minHpLoss: p.minHpLoss ?? .01 });
+        if (has("shield") && p.shieldFraction !== undefined) responses.push({ ...rule, id: `${name}-reserve`, when: "shield-low",
+          shieldBelow: p.shieldFraction, shieldBasis: p.shieldBasis ?? "aggregate" });
+      }
+      if (has("shield") && p.shield !== false) responses.push({
+        id: `${name}-shield`, when: "threat-bearing", description: "Face known shield arcs toward fresh received fire or a delivered threat.",
+        orders: {}, steadyShield: { maxAgeSeconds: 30, rangeKm: 2000, duration: 30, cooldown: 5, maxCount: 16,
+          ...(p.shield === true ? { posture: "laser-sync" } : { facingOnly: true }) }
+      });
+      return { options: [], wakeWhen: [], responses };
+    }
+    if (name === "escape-on-pickup") {
+      for (const type of ["capture", "drive"]) if (!has(type)) hardwareError(type);
+      if (p.heading !== undefined && !Number.isFinite(p.heading)) paramError("params.heading", "heading must be finite radians.");
+      return { options: [], wakeWhen: [], responses: [{ id: name, when: "cargo-acquired", description: presetOrders[name], orders: {},
+        pickupEscape: { allowFlightChange: p.allowFlightChange ?? true, maxCount: 1,
+          ...(p.heading !== undefined ? { heading: p.heading } : {}) } }] };
+    }
     if (name === "mutual-aid") {
       if (!has("drive")) hardwareError("drive");
       const config = { maxDetourKm: 2000, maxAwaySeconds: 180, minClearanceKm: 2,
@@ -790,6 +869,32 @@
       return { options: [], wakeWhen: [], responses: [{ id: "heat-guard", when: "drive-heat", heatAbove: p.heatAbove ?? 1,
         description: presetOrders[name], orders: {}, heatGuard: { fallback: p.fallback ?? "none" } }] };
     }
+    if (name === "extractor-evac" || name === "armed-escort") {
+      const evac = name === "extractor-evac";
+      for (const type of evac ? ["shield", "capture"] : ["shield", "laser", "sensor"]) if (!has(type)) hardwareError(type);
+      if (evac && p.allowFlightChange !== undefined && typeof p.allowFlightChange !== "boolean")
+        paramError("params.allowFlightChange", "Use a boolean.");
+      const shield = { id: `${name}-shield`, when: "threat-bearing", description: "Face known shield arcs toward fresh fire or a fresh delivered threat.",
+        orders: {}, steadyShield: { posture: evac ? "steady" : "laser-sync", maxAgeSeconds: 30, rangeKm: 2000, duration: 30, cooldown: 5, maxCount: 16 } };
+      if (!evac) return { responses: [shield, {
+        id: "armed-escort-cue", when: "bearing-threat", description: "Widen or re-cue a stale narrow sensor track; retain timing and active posture.",
+        orders: {}, ranging: { duration: 10, duty: .5, width: .2, active: true,
+          reacquireOnly: true, cooldown: 5, maxCount: null },
+      }] };
+      if (p.allowFlightChange !== true) return { responses: [shield] };
+      if (!has("drive")) hardwareError("drive");
+      const retreat = { whileExtracting: "only", orders: {}, escape: { sustainSeconds: 0, alternatives: [
+        { from: "bearing:incoming", seconds: 30 }, { from: "bearing:incoming", offset: Math.PI / 2, seconds: 30 },
+        { from: "bearing:incoming", offset: -Math.PI / 2, seconds: 30 }, { from: "nearestContact", seconds: 30 },
+      ] } };
+      return { responses: [
+        { ...copy(retreat), id: "extractor-evac-reserve", when: "shield-low", shieldBelow: .1, shieldBasis: "aggregate",
+          description: "Aggregate shield reserve below 10% during active capture: attempt one forecast-clear emergency departure." },
+        { ...retreat, id: "extractor-evac-damage", when: "damage", minHpLoss: .01,
+          description: "New internal damage during active capture: attempt one forecast-clear emergency departure." },
+        shield,
+      ] };
+    }
     if (["clear-fire-lane", "launch-on-threat", "range-the-shooter", "payload-defense", "protected-terminal", "steady-shield"].includes(name)) {
       const key = { "clear-fire-lane": "laneClearance", "launch-on-threat": "launch", "range-the-shooter": "ranging",
         "payload-defense": "payloadDefense", "protected-terminal": "protectedTerminal", "steady-shield": "steadyShield" }[name];
@@ -800,7 +905,7 @@
         const response = { id: name, when: reflexEngine().kinds[key], description: presetOrders[name], orders: {}, [key]: config };
         try { reflexEngine().validate(response); }
         catch (error) { paramError(error.field, error.message); }
-        return { options: [], wakeWhen: [], responses: [response] };
+        return { responses: [response] };
       }
       if (key === "payloadDefense" || key === "steadyShield") {
         const config = key === "steadyShield" ? { maxAgeSeconds: 30, rangeKm: 2000, duration: 30, cooldown: 5, maxCount: 16, ...copy(p) } :
@@ -821,7 +926,7 @@
       const config = key === "laneClearance" ? { power: .5, maxSeconds: 10, cooldown: 30, maxCount: 3, allowFlightChange: !has("capture"), ...copy(p) } :
         key === "launch" ? { protectedIds: [ship.id], rangeKm: 2000, maxAgeSeconds: 30, horizon: 120, cooldown: 60, maxCount: 1,
           allowFlightChange: !has("capture"), ...copy(p) } :
-          { duration: 10, duty: .5, width: .2, active: true, allowScheduleOverride: false, cooldown: 30, maxCount: null,
+          { duration: 10, duty: .5, width: .2, active: true, cooldown: 30, maxCount: null,
             reacquire: true, maxWidth: 2 * Math.PI, ...copy(p) };
       const response = { id: name, when: reflexEngine().kinds[key], description: presetOrders[name], orders: {}, [key]: config };
       reflexEngine().validate(response);
@@ -874,13 +979,16 @@
       const evasion = { power: p.power ?? p.budget?.maxPower ?? 1,
         duration: p.duration ?? (p.budget ? Math.min(8, p.budget.maxBurnSeconds) : 10), cooldown: p.cooldown ?? 30,
         maxCount: p.maxCount ?? 3, allowFlightChange: p.allowFlightChange === true,
+        ...(p.direction !== undefined ? { direction: p.direction } : {}),
+        ...(p.return !== undefined ? { return: p.return } : {}),
         ...(name === "evade-and-return" ? { budget: copy(p.budget) } : {}) };
       const depletion = { ...depletionDefaults, ...p.depletion };
       if (name === "depletion-under-fire") validateDepletion(depletion, "params.depletion");
       return { options: [], wakeWhen: [], responses: (name === "evade-and-return" ? [p.trigger] : name === "depletion-under-fire" ?
         ["depletion-under-fire"] : ["incoming-beams", "damage"]).map((when, i) => ({
         id: ["depletion-under-fire", "evade-and-return"].includes(name) ? name : i ? "evade-damage" : "evade-fire", when,
-        description: "Lateral evasion from fresh own received bearing or delivered enemy track; resume prior flight and clocks.",
+        description: `${p.direction === "away" ? "Open range" : "Lateral evasion"} from fresh own received bearing or delivered enemy track; ${
+          p.return === false ? "no automatic return" : "resume prior flight and clocks"}.`,
         orders: {}, evasion: copy(evasion), rearm: { cooldownSeconds: evasion.cooldown }, ...hold,
         ...(name === "depletion-under-fire" ? { depletion } : {}),
         ...(when === "shield-low" ? { shieldBelow: p.shieldFraction ?? .2, shieldBasis: p.shieldBasis ?? "lowest" } : {}),
@@ -1086,8 +1194,6 @@
     armRange: "armRange:12–2000km (terminal default 100)",
     duty: "duty:(0,1] cue duty (default .5)", width: "width:.01–π cue radians (default .2)",
     active: "active:boolean (default true); false uses passive aperture",
-    allowScheduleOverride: "allowScheduleOverride:boolean (default false); explicit sensor schedules otherwise protected",
-    allowCueOverride: "allowCueOverride:boolean (default false); separately delegate replacing an explicit commander cue; schedule override never grants it",
     uncertaintySigma: "uncertaintySigma:0–6 (default 0); add this many delivered position/velocity sigma to the authored CPA miss gate; unknown uncertainty cannot qualify",
     weakPayloadFallback: "weakPayloadFallback:boolean (default false); explicitly allow fresh warhead evidence≥.1 below minConfidence only when CPA≤90s, sigma(CPA)≤100km and miss≤min(authored missKm,13km+3sigma). Unknown uncertainty, stale bands and additional requireBands still refuse. Cooldown/count, physical admission and departure authority remain unchanged",
     power: "power:(0,1] rated drive fraction (default 1)",
@@ -1119,15 +1225,19 @@
     return: "return:false|{quietSeconds?,shieldAtLeast?,shieldBasis?,maxAwaySeconds?,maxPauseSeconds?,maxCouplingLossSeconds?,maxContestExposureSeconds?,maxObjectiveDelaySeconds?,returnBy?}; optional objective limits admit a forecast-budgeted departure and can force return before quiet/shield gates; returnBy is an absolute simulated body-objective regain deadline (otherwise saved-flight restoration), not burn end",
   };
   const presetInference = {
+    "withdraw-on-fire": "Live drive. Open range from receiver-local threats on damage or optional low reserve. Capture hulls default to no flight change; no automatic return by default.",
+    "escape-on-pickup": "Live capture and drive. Own physical pickup in layer zero authorizes one outward escape, never a return.",
+    "extractor-evac": "Live shield and capture. Face steady shields on fresh received fire or delivered threats. Capture and dwell stay intact unless explicit allowFlightChange:true, burn authority and live drives permit a forecast-clear departure on active capture below 10% aggregate shield reserve or with internal damage. No automatic return; commander retasks.",
+    "armed-escort": "Live shield, laser and sensor. Face laser-synchronized shields toward fresh received fire or a delivered threat. Temporarily widen or re-cue a stale or uncertain narrow tracked beam, preserving its active and schedule settings. Quiet/expiry restores previous values; no flight, capture or laser changes.",
     "mutual-aid": "Live drives. Core captains request rescue from their own zero-drive telemetry through ordinary friendly messages. Only delivered reports/assignments and authenticated navigation qualify. The target elects the earliest forecast completion then ID among offers received in its two-second collection window. No shared allied module health; excavation kept, unfinished coupling can restart on departure. Forecasts assume no new damage or burnout.",
     "clear-fire-lane": "Live drive+laser. Only an otherwise eligible delivered target blocked by authenticated friendly navigation qualifies. Opposite ID ranks use opposite lateral sides. Capture is never interrupted; insufficient burn budget is reported. Restore prior flight/clocks unless superseded.",
     "launch-on-threat": "Live drive+warhead. Own or delivered protected-hull fire/damage, or a fresh enemy ranged track near the protected hull/point, triggers a receiver-local strike. Bearing-only evidence waits for range; no hidden targeting or automatic arming.",
-    "payload-defense": "Live laser and/or shield (drive for evade). Fresh delivered enemy ranged tracks with chosen band evidence and closing/range/closest-approach gates trigger. Explicit laser lists retain precedence. Shields stop pulses, not blast. Capture holds unless evade:true, allowFlightChange:true and return:{…} explicitly permit departure: save prior flight/clocks, pause excavation only outside operating geometry, restart unfinished coupling on return. Quiet includes qualifying delivered payload threats/fire; maxAwaySeconds forces a validated return attempt. No threat means no departure. Other writers keep their fields.",
+    "payload-defense": "Live laser and/or shield (drive for evade). Fresh delivered enemy ranged tracks with chosen band evidence and closing/range/closest-approach gates trigger. Lasers prioritize qualifying threats unless urgentThreatFallback:true appends them after existing targets; laser:false leaves lasers alone. Shields stop pulses, not blast. Capture holds unless evade:true, allowFlightChange:true and return:{…} explicitly permit departure: save prior flight/clocks, pause excavation only outside operating geometry, restart unfinished coupling on return. Quiet includes qualifying delivered payload threats/fire; maxAwaySeconds forces a validated return attempt. No threat means no departure.",
     "protected-terminal": "Live drive+warhead+deceiver. Protects only the assigned active strike leg, not an invented target. Narrow concealment follows a fresh receiver-local target estimate; stale target keeps the last heading with a diagnostic. Sensors stay passive, lasers/shields disabled, deceivers conceal without jam/projection. Thrust and remaining bands still emit; cold is not invisible. Own received fire (≤30s) or fresh own damage permits a bounded rated lateral jink, then validated saved strike/clocks resume unless superseded. Nearby tracks/active emitters are not tracking evidence. Fuse and arming are unchanged; replacing a strike with a burn disarms normally and resuming must arm again. No survival/ranging guarantee.",
     "steady-shield": "Live shield, no live laser. Face all known-width banks (steady) toward fresh own received fire (≤30s), else the earliest-closest-approach fresh delivered track within rangeKm. Holds duration, re-checks, then restores exact prior shields. Flight, sensors and capture unchanged; no attack actions. Conflicts with hold-site/shield-on-fire (both write shields).",
-    "range-the-shooter": "Live sensor. Cues a fresh own incident-beam bearing without enemy range, or widens a delivered track cue whose 3sigma envelope exceeds its aperture. Stale/unknown cues search up to maxWidth (default 2π); reacquire:false disables this fallback. One group changes for duration (1–30s); independent search stays unchanged, then unchanged prior settings return. Explicit schedules need allowScheduleOverride:true. Re-arms after cooldown (default 30s); maxCount:null is unlimited, an explicit integer caps lifetime cues. Wider beams lose gain/reach. Coverage is not detection.",
+    "range-the-shooter": "Live sensor. Cues a fresh own incident-beam bearing without enemy range, or widens a delivered track cue whose 3sigma envelope exceeds its aperture. Stale/unknown cues search up to maxWidth (default 2π); reacquire:false disables this fallback. Temporarily replaces the selected group's cue and schedule, including manually set ones. Use groupIds to bound which groups it can select. Independent search stays unchanged. After duration (1–30s), prior settings return unless superseded. Re-arms after cooldown (default 30s); maxCount:null is unlimited, an explicit integer caps lifetime cues. Wider beams lose gain/reach. Coverage is not detection.",
     "depletion-under-fire": "Opt-in sustained own-fire escalation: own newly observed hardware losses OR a low relevant shield bank within a finite window trigger a bounded body-clear lateral burn, then saved flight/clocks return. Capture requires allowFlightChange:true; hold preserves coupling. Does not create propulsion, relax authority or guarantee survival; before complete drive loss is essential.",
-    "evade-on-fire": "Needs live drives, not shields. Received beams or new own damage trigger a body-cleared ±90° burn relative to fresh own received fire (≤30s), else a fresh delivered enemy ranged estimate. No direction means no burn and a diagnostic. Never writes shields. Burn duration, cooldown and count are bounded. Restore prior flight/clocks unless superseded by a newer order; installing a new program resets the count.",
+    "evade-on-fire": "Live drives, no shield writes. New own beams or damage trigger a body-cleared lateral jink by default, or an opening burn with direction:away. Uses fresh own fire or a delivered ranged estimate. Return:true restores prior flight/clocks unless superseded; return:false leaves the departure in force.",
     "evade-and-return": "Requires an explicit delivered-threat trigger and all eight finite budget fields. Forecasts departure, saved-route/site return and work cost together; missing return feasibility retains the objective. Rechecks at trigger and return. shield-low offers an optional propulsion-preserving retreat, never a default or a survival guarantee.",
     "excavate-under-fire": "Without bodyId it resumes the hull's current capture site.",
     escort: "Nothing is inferred.", strike: "Nothing is inferred.",
@@ -1163,7 +1273,8 @@
       }
       return [r];
     });
-    if (Array.isArray(out.options)) out.options = out.options.flatMap((o, i) => {
+    const optionOwner = out.watch || out;
+    if (Array.isArray(optionOwner.options)) optionOwner.options = optionOwner.options.flatMap((o, i) => {
       if (!object(o) || o.change === undefined) return [o];
       if (!(o.change = filter(o.change, `options[${i}].change`))) {
         delete o.change;
@@ -1176,7 +1287,8 @@
   function moduleMissionKeys(request) {
     const keys = new Set(), add = orders => { if (object(orders) && object(orders.moduleMissions)) Object.keys(orders.moduleMissions).forEach(k => keys.add(k)); };
     for (const r of Array.isArray(request?.responses) ? request.responses : []) if (object(r)) { add(r.orders); if (object(r.revert)) add(r.revert.orders); }
-    for (const o of Array.isArray(request?.options) ? request.options : []) if (object(o)) add(o.change);
+    const options = request?.watch?.options ?? request?.options;
+    for (const o of Array.isArray(options) ? options : []) if (object(o)) add(o.change);
     return [...keys];
   }
   function compile(request, ship) {
@@ -1188,7 +1300,10 @@
       catch (own) { if (own === error || !own.missingHardware) throw error; }
       const compatible = presets.filter(name => name !== request.preset && !addOnPresets.includes(name)).filter(name => {
         const params = Object.fromEntries(Object.entries(request.params || {}).filter(([k]) => presetParams(name).includes(k)));
-        try { compileProgram({ ...request, preset: name, params }, ship); return true; } catch { return false; }
+        try {
+          const program = compileProgram({ ...request, preset: name, params }, ship);
+          return !deterministicPresets.includes(name) || program.responses.length > 0;
+        } catch { return false; }
       });
       const conditional = ship.inventory.some(m => m.hp > 0 && m.type === "capture") ?
         reflexPresets(ship, { allowFlightChange: true }).filter(name => !compatible.includes(name) && name !== request.preset)
@@ -1199,14 +1314,34 @@
       error.message = `${request.preset} needs operational ${error.missingHardware} hardware; ${ship.id} has none.${hint}`;
       error.compatiblePresets = compatible;
       if (conditional.length) error.conditionalPresets = conditional.map(preset => ({ preset, params: { allowFlightChange: true } }));
-      error.recovery = compatible.length ? `Use preset:"${compatible[0]}" (or another listed preset) for ${ship.id}, or remove ${ship.id} from ships.` :
-        conditional.length ? `Only if site departure is intended, use preset:"${conditional[0]}",params:{allowFlightChange:true} for ${ship.id}; otherwise retain flight or remove it from ships.` :
-        `Remove ${ship.id} from ships or give it explicit options that use its live hardware.`;
+      const recovery = [];
+      if (compatible.length) recovery.push(`Use preset:"${compatible[0]}" (or another listed preset) for ${ship.id}.`);
+      if (conditional.length) recovery.push(`Only if site departure is intended, use preset:"${conditional[0]}",params:{allowFlightChange:true} for ${ship.id}.`);
+      recovery.push(`Alternatively remove ${ship.id} from ships or author options that use its live hardware.`);
+      error.recovery = recovery.join(" ");
       Object.assign(error.issues[0], { message: error.message, compatiblePresets: compatible,
         ...(error.conditionalPresets ? { conditionalPresets: error.conditionalPresets } : {}), recovery: error.recovery });
       throw error;
     }
   }
+  function compileContactWatch(ship) {
+    const has = type => ship.inventory.some(m => m.hp > 0 && m.type === type);
+    const defensive = has("shield") && has("laser");
+    // Keep briefing text independent of the installed trigger policy and its clocks.
+    return compile({
+      orders: defaultOrders,
+      authority: { flightModes: has("drive") ? ["coast", "burn"] : [],
+        systems: ["shield", "sensor"].filter(has), communicate: true,
+        ...(defensive && { moduleMissions: true, moduleSystems: ["shield"] }) },
+      responses: defensive ? compile({ preset: "shield-on-fire" }, ship).responses : [],
+      wakeWhen: [
+        { id: "contact-watch-fire", condition: { type: "incoming-beams" } },
+        { id: "contact-watch-damage", condition: { type: "hp-loss", amount: 1 } },
+        { id: "contact-watch-close", condition: { type: "contact-within", rangeKm: 160, maxAgeSeconds: 10 } },
+      ],
+    }, ship);
+  }
+  const isContactWatch = program => program?.watch?.wakeWhen?.some(wake => wake.id === "contact-watch-fire") === true;
   function reflexPresets(ship, { allowFlightChange = false } = {}) {
     return deterministicPresets.filter(preset => !addOnPresets.includes(preset)).filter(preset => {
       const params = allowFlightChange && presetParams(preset).includes("allowFlightChange") ? { allowFlightChange: true } : {};
@@ -1243,9 +1378,18 @@
       return { ...copy(ship.captain?.program || standingOrders()), briefing: request.briefing };
     if (request.mode === "hold" && request.orders === undefined)
       request = { ...request, orders: holdOrders };
-    const reflexOnly = request.mode !== "hold" && request.orders === undefined && !request.preset &&
+    const watchFields = ["options", "wakeWhen", "points", "decisionSeconds", "reserveDecisions", "reserveSignals"];
+    const inlineWatch = request.watch !== undefined, legacyWatch = watchFields.some(key => request[key] !== undefined);
+    if (inlineWatch) {
+      if (!object(request.watch) || Object.keys(request.watch).some(key => !watchFields.includes(key)))
+        invalid("watch", "Use an MD-1 watch with options, wakeWhen, points, decisionSeconds, reserveDecisions or reserveSignals.");
+      if (legacyWatch)
+        invalid("watch", "Use either watch or top-level watch fields, not both.");
+      request = { ...request, ...request.watch };
+    }
+    const reflexOnly = request.mode !== "hold" && request.orders === undefined && !request.preset && (inlineWatch || legacyWatch ||
       (request.doctrines?.length || Array.isArray(request.responses) && request.responses.length > 0) &&
-      (!request.options?.length && !request.wakeWhen?.length || request.doctrines?.length);
+      (!request.options?.length && !request.wakeWhen?.length || request.doctrines?.length));
     const names = components(request), multi = Array.isArray(request.preset);
     if (multi && (!names.length || names.length > 4 || new Set(names).size !== names.length ||
         names.some(name => !deterministicPresets.includes(name))))
@@ -1264,7 +1408,8 @@
     const writers = new Map();
     for (const { name, base } of bases) {
       const fields = new Set(base.responses.flatMap(r => [
-        ...(r.evasion || r.escape || r.cover || r.launch || r.laneClearance || r.protectedTerminal || r.mutualAid || r.orders.flight ? ["flight"] : []),
+        ...(r.evasion || r.escape || r.cover || r.launch || r.laneClearance || r.protectedTerminal || r.mutualAid ||
+          r.pickupEscape?.allowFlightChange || r.orders.flight ? ["flight"] : []),
         ...(r.ranging ? ["systems.sensor"] : []), ...(r.steadyShield ? ["systems.shield"] : []),
         ...(r.protectedTerminal ? systems.filter(type => ship.inventory.some(m => m.hp > 0 && m.type === type)).map(type => `systems.${type}`) : []),
         ...(r.fireQuality || r.coldHunter ? ["systems.laser",
@@ -1281,11 +1426,11 @@
         writers.set(field, name);
       }
     }
-    const base = Object.fromEntries(["options", "wakeWhen", "responses"].map(field => [field, bases.flatMap(b => b.base[field])]));
+    const base = Object.fromEntries(["options", "wakeWhen", "responses"].map(field => [field, bases.flatMap(b => b.base[field] || [])]));
     // Explicit entries add to a preset's entries; an explicit entry with the same id replaces the preset one.
     const merged = field => copy([...base[field].filter(e => !(request[field] || []).some(r => r?.id === e.id)), ...(request[field] || [])]);
     const watch = { options: merged("options"), wakeWhen: merged("wakeWhen"),
-      ...(request.points ? { points: copy(request.points) } : {}) };
+      ...Object.fromEntries(watchFields.slice(2).filter(key => request[key] !== undefined).map(key => [key, copy(request[key])])) };
     validateWatch(watch);
     const live = (ship.inventory || []).filter(m => m.hp > 0), has = type => live.some(m => m.type === type);
     const authority = copy(request.authority || {
@@ -1293,6 +1438,9 @@
         (m !== "capture" || has("capture")) && (m !== "strike" || has("warhead"))),
       systems: systems.filter(has), moduleMissions: true, communicate: true, separate: true, amendOrders: true });
     const scoped = names.length > 0 && !request.authority;
+    const savedModeAuthority = request.responses?.length || watch.options.length || bases.some(({ name, params }) =>
+      name !== "escape-on-pickup" && (name === "withdraw-on-fire" ? params.return === true :
+        name !== "evade-on-fire" || params.return !== false));
     const includeSavedModes = () => {
       for (const leg of [ship.flight, ...(ship.flight?.legs || [])].filter(Boolean))
         if ((leg.mode === "coast" || has("drive")) &&
@@ -1326,12 +1474,13 @@
         if (r.evasion || r.escape || r.laneClearance || r.protectedTerminal || r.payloadDefense?.evade)
           mergeAuthority(authority, { flightModes: ["burn"], systems: [] });
         if (r.launch) mergeAuthority(authority, { flightModes: ["strike"], systems: [] });
+        if (r.pickupEscape?.allowFlightChange) mergeAuthority(authority, { flightModes: ["escape"], systems: [] });
         if (r.cover?.withdrawal) union(authority, { flight: r.cover.withdrawal });
         if (r.heatGuard) union(authority, { flight: ship.flight || { mode: "coast" } });
         if (r.mutualAid) mergeAuthority(authority, { flightModes: ["coast", "orbit", "station"],
           systems: [], dock: true, communicate: true });
       }
-      if (authority.flightModes.length && has("drive")) {
+      if (savedModeAuthority && authority.flightModes.length && has("drive")) {
         // A withdrawal can restore the assigned route or a forecast-admitted objective repair.
         includeSavedModes();
         mergeAuthority(authority, { flightModes: ["coast", "orbit"], systems: [] });
@@ -1353,7 +1502,7 @@
       if (o.action) mergeAuthority(authority, actionAuthority(o.action));
       else if (o.change) union(authority, o.change);
     }
-    if (scoped && authority.flightModes.length && has("drive")) {
+    if (scoped && savedModeAuthority && authority.flightModes.length && has("drive")) {
       includeSavedModes();
       mergeAuthority(authority, { flightModes: ["coast", "orbit", "station", "sequence"], systems: [] });
     }
@@ -1370,22 +1519,25 @@
     for (const response of base.responses) {
       if (response.mutualAid && !commands().permittedResponse(authority, "mutualAid"))
         invalid("authority", "mutual-aid requires dock:true, communicate:true and coast/station recovery authority.", ship.id);
-      const required = response.evasion || response.escape || response.payloadDefense?.evade || response.protectedTerminal ? "burn" : response.cover?.withdrawal?.mode;
+      const required = response.pickupEscape?.allowFlightChange ? "escape" :
+        response.evasion || response.escape || response.payloadDefense?.evade || response.protectedTerminal ? "burn" : response.cover?.withdrawal?.mode;
       if (required && !authority.flightModes.includes(required))
         invalid("authority.flightModes", `${request.preset} requires ${required} authority. Add '${required}' to authority.flightModes or use hold-site to preserve flight.`, ship.id);
     }
     if (request.responses !== undefined && !Array.isArray(request.responses)) invalid("responses", "Supply an array of prepared responses.");
-    if (request.mode !== undefined && !["auto", "hold"].includes(request.mode)) invalid("mode", "Use auto or hold (no model captain; reflexes remain).");
+    if (request.mode !== undefined && !["auto", "hold"].includes(request.mode))
+      invalid("mode", "Omit mode for active officers, or use hold (commander only; reflexes remain).");
     const briefing = request.briefing ?? ship.captain?.fleetDirective?.program?.briefing ?? ship.captain?.program?.briefing;
-    const program = { orders: request.orders, ...(request.mode ? { mode: request.mode } : {}), reviewSeconds: deterministic && request.reviewSeconds === undefined ? 5 : reviewSeconds,
+    const program = { orders: request.orders, ...(request.mode === "hold" ? { mode: "hold" } : {}), reviewSeconds: deterministic && request.reviewSeconds === undefined ? 5 : reviewSeconds,
       ...(briefing ? { briefing } : {}),
       ...(request.doctrines ? { doctrines: copy(request.doctrines), doctrine: request.doctrine,
         ...(request.doctrineDwellSeconds !== undefined ? { doctrineDwellSeconds: request.doctrineDwellSeconds } : {}) } : {}),
       responses: merged("responses"), authority, authoritySource: request.authority ? "explicit" : scoped ? "preset-scoped" : "own-hardware-default", fallback: "continue",
-      ...(request.mode === "hold" || deterministic && !watch.options.length && !watch.wakeWhen.length ? {} : { watch }),
+      ...(request.mode === "hold" || deterministic && !watch.options.length && !watch.wakeWhen.length &&
+        watch.reserveDecisions === undefined && watch.reserveSignals === undefined ? {} : { watch }),
       entrySources: Object.fromEntries(["responses", "options", "wakeWhen"].map(field => [field,
         Object.fromEntries(merged(field).map(entry => [entry.id, (request[field] || []).some(e => e.id === entry.id) ?
-          "commander/explicit" : `preset:${bases.find(b => b.base[field].some(e => e.id === entry.id)).name}`]))])),
+          "commander/explicit" : `preset:${bases.find(b => b.base[field]?.some(e => e.id === entry.id)).name}`]))])),
       ...(request.preset ? { preset: copy(request.preset), presetParameters: Object.fromEntries(bases.map(b =>
         [b.name, normalizedParameters(b.name, b.params, ship, b.base)])) } : {}) };
     for (const [i, w] of watch.wakeWhen.entries()) if (w.authority && !subset(w.authority, authority))
@@ -1422,6 +1574,14 @@
     throw Object.assign(new Error(message), { code: "CAPTAIN_PROGRAM", field, issues: [issue], recovery: issue.recovery });
   }
   function normalizedParameters(name, params, ship, base) {
+    if (name === "withdraw-on-fire" || name === "escape-on-pickup") {
+      const capture = ship.inventory.some(m => m.type === "capture" && m.hp > 0);
+      const defaults = name === "withdraw-on-fire" ? { minHpLoss: .01, shieldBasis: "aggregate", evadeSeconds: 60,
+        allowFlightChange: !capture, whileExtracting: capture ? "never" : "any", return: false } : { allowFlightChange: true };
+      return { values: { ...defaults, ...params }, defaults: Object.keys(defaults).filter(key => !Object.hasOwn(params, key)) };
+    }
+    if (name === "extractor-evac" || name === "armed-escort") return name === "armed-escort" ? { values: {}, defaults: [] } :
+      { values: { allowFlightChange: false, ...params }, defaults: Object.hasOwn(params, "allowFlightChange") ? [] : ["allowFlightChange"] };
     const dynamic = base.responses.find(r => r.evasion || reflexEngine().kind(r));
     const values = dynamic ? copy(dynamic.evasion || dynamic[reflexEngine().kind(dynamic)]) :
       name === "hold-site" ? { shieldFraction: .3, shieldBasis: "lowest", clearSeconds: 30, shieldMode: "auto", facing: "incoming",
@@ -1499,6 +1659,10 @@
   function bindActions(program, packet, authorize, safety = CaptainSafetyMod ?
     CaptainSafetyMod.check : null) {
     const actions = [], omitted = [], own = packet.own, live = own.inventory.filter(m => m.hp > 0);
+    const { samePolicyFields, moduleSettings, mergeMission } = commands();
+    const fieldsMatch = (patch, current) => Object.entries(patch).every(([field, value]) =>
+      samePolicyFields(value, current?.[field]));
+    const customMission = m => m.mission != null && !samePolicyFields(m.mission, own.systems?.[m.type]);
     const hooks = { contacts: packet.contacts || [], friendly: packet.intelligence?.friendly || [],
       points: program.watch?.points || [], beams: own.incomingBeams?.groups || [] };
     const unavailable = reason => { throw Object.assign(new Error(reason), { bindingReason: reason }); };
@@ -1653,17 +1817,48 @@
           if (state.active === option.doctrine) unavailable("doctrine-already-active");
           if (packet.time < state.switchedAt + (program.doctrineDwellSeconds ?? 30)) unavailable("doctrine-minimum-dwell");
         }
-        if (!option.action) concreteHooks(orders);
         const current = own.flight?.mode === "sequence" ? own.flight.legs?.[own.flightProgress?.index ?? 0] : own.flight;
         if (orders.flight?.mode === "capture" && current?.mode === "capture" &&
             orders.flight.bodyId === current.bodyId && !["failed", "complete"].includes(own.flightProgress?.status))
           unavailable("capture-already-active");
+        const { startedAt, ...standingFlight } = own.flight || {};
+        if (!orders.doctrine && !orders.separations?.length &&
+            (!orders.flight || !["failed", "complete"].includes(own.flightProgress?.status) &&
+              !(Number.isFinite(startedAt) && packet.time >= startedAt + standingFlight.duration) &&
+              samePolicyFields(orders.flight, standingFlight)) &&
+            Object.keys(orders).every(key => ["flight", "systems", "moduleMissions", "resetModuleMissions", "separations", "doctrine"].includes(key)) &&
+            Object.entries(orders.systems || {}).every(([type, patch]) => {
+              const standing = own.systems?.[type];
+              if (typeof patch === "boolean") return patch === standing;
+              return fieldsMatch(patch, standing) && samePolicyFields(mergeMission(standing, patch), standing) &&
+                live.every(m => m.type !== type || !m.mission || fieldsMatch(patch, m.mission) &&
+                  samePolicyFields(mergeMission(m.mission, patch), m.mission));
+            }) &&
+            !(orders.resetModuleMissions || []).some(type => live.some(m => m.type === type && customMission(m))) &&
+            Object.entries(orders.moduleMissions || {}).every(([id, patch]) => {
+              const module = live.find(m => m.id === id);
+              if (!module) return false;
+              const { type, captureState } = module;
+              if (type === "capture") {
+                if (patch === null) return !captureState?.flight &&
+                  !(current?.mode === "capture" && (!current.moduleId || current.moduleId === id));
+                const { startedAt: start, moduleId, ...task } = captureState?.flight || {};
+                const { moduleId: scopedId, ...request } = patch;
+                return captureState?.binding?.startsWith("explicit:") && samePolicyFields(request, task);
+              }
+              const grouped = own.systems?.[type]?.groups?.some(group => group.moduleIds?.includes(id));
+              if (patch === null) return !grouped && !customMission(module);
+              const mission = module.mission ?? (grouped ? moduleSettings(own, module) : undefined);
+              return !!mission && fieldsMatch(patch, mission) && samePolicyFields(mergeMission(mission, patch), mission);
+            }))
+          unavailable("option-already-active");
+        if (!option.action) concreteHooks(orders);
         if (orders.systems?.laser) fire(orders.systems.laser, option.id);
         for (const [id, mission] of Object.entries(orders.moduleMissions || {}))
           if (live.find(m => m.id === id)?.type === "laser" && mission) fire(mission, option.id, id);
         const authority = { flightModes: [], systems: [] };
         if (option.action) mergeAuthority(authority, actionAuthority(option.action)); else union(authority, orders);
-        validateHardware({ ...program, authority, watch: { options: [option] } }, own);
+        validateHardware({ ...program, responses: [], authority, watch: { options: [option] } }, own);
         authorize(orders);
         const verdict = packet.optionSafety?.[option.id];
         if (verdict) { if (!verdict.clear) unavailable(verdict.reason); }
@@ -1671,7 +1866,8 @@
           if (!safety) unavailable("surface-forecast-unavailable");
           safety(packet, orders);
         }
-        actions.push({ verb: "option", target: option.id, description: `${option.label}: choose when ${option.chooseWhen}`,
+        actions.push({ verb: "option", target: option.id, axis: CaptainSchema.optionAxis(option),
+          description: `${option.label}: choose when ${option.chooseWhen}`,
           decision: { kind: "propose", orders } });
       } catch (error) {
         if (!error.bindingReason && !["CAPTAIN_AUTHORITY", "CAPTAIN_PROGRAM"].includes(error.code)) throw error;
@@ -1684,8 +1880,8 @@
   // Escape alternatives: ordered body-clear withdrawal flights resolved from own state and delivered evidence.
   function validateEscape(escape, path = "escape") {
     if (!object(escape) || Object.keys(escape).some(k => !["alternatives", "sustainSeconds", "return", "authoredOnly"].includes(k)) || !Array.isArray(escape.alternatives) ||
-        !escape.alternatives.length || escape.alternatives.length > 4)
-      invalid(path, "escape needs alternatives: 1–4 ordered entries {from,offset?,seconds?} | {heading,seconds?} | {brake,seconds?} | {to,altitude?}, optional sustainSeconds and optional return.");
+        !escape.alternatives.length || escape.alternatives.length > 6)
+      invalid(path, "escape needs alternatives: 1–6 ordered entries {from,offset?,seconds?} | {heading,seconds?} | {brake,seconds?} | {to,altitude?}, optional sustainSeconds and optional return.");
     if (escape.authoredOnly !== undefined && typeof escape.authoredOnly !== "boolean")
       invalid(`${path}.authoredOnly`, "authoredOnly is boolean; true forbids derived candidate headings.");
     const returnIssue = returnProblem(escape.return);
@@ -1745,7 +1941,9 @@
   }
   function validateEvasion(r, path = "evasion") {
     const e = r.evasion, { evasionNumbers, fitsNumber, burnExcess, evasionBurn } = commands();
-    if (!object(e) || Object.keys(e).some(k => !["power", "duration", "cooldown", "maxCount", "allowFlightChange", "budget"].includes(k)) ||
+    if (!object(e) || Object.keys(e).some(k => !["power", "duration", "cooldown", "maxCount", "allowFlightChange", "budget", "direction", "return"].includes(k)) ||
+        e.direction !== undefined && !["lateral", "away"].includes(e.direction) ||
+        e.return !== undefined && (typeof e.return !== "boolean" || e.return === false && !!e.budget) ||
         !["incoming-beams", "damage", "depletion-under-fire", ...(e.budget ? ["shield-low", "contact-band"] : [])].includes(r.when) ||
         e.budget && evasionBudgetProblem(e.budget, true) || !object(r.orders) || Object.keys(r.orders).length ||
         r.escape || r.cover || r.revert || Object.entries(evasionNumbers).some(([field, limit]) => !fitsNumber(e[field], limit)) ||
@@ -1794,6 +1992,9 @@
       shieldFraction: reserve, shieldBasis: c.shieldBasis, completeLossWindow: state.depletionObservedAt <= from,
       rearm: "threshold clears, cooldown elapses; finite shared evasion count; replacement starts a new observation window" };
   }
+  const openingAlternatives = seconds => [0, Math.PI / 3, -Math.PI / 3, Math.PI / 2, -Math.PI / 2]
+    .map(offset => ({ from: "bearing:incoming", ...(offset ? { offset } : {}), seconds }))
+    .concat({ from: "nearestContact", seconds });
   // Flight for one alternative. context.bearing (radians toward received fire) overrides the latest
   // own received bearing; context.bodyPose(id) supplies the public body pose. Throws {bindingReason}.
   // Why the incoming-bearing input is absent, from own retained receipts only.
@@ -2026,6 +2227,7 @@
     for (const row of considered) if (row.index === chosen.index) row.status = "selected";
     const { score, ...ranking } = chosen.ranking;
     return { flight: chosen.flight, index: chosen.index, blocked, ranking, considered, inputs,
+      ...(context.rankedHeadings ? { headings: cleared.map(c => c.flight.heading) } : {}),
       timing: { authoredBurnSeconds: escape.alternatives.filter(a => !a.to).map(a => a.seconds ?? 60),
         selectedBurnSeconds: chosen.flight.duration ?? null,
         burnEndsAt: Number.isFinite(chosen.flight.duration) ? packet.time + chosen.flight.duration : null },
@@ -2038,7 +2240,7 @@
       ...(r.exitSeconds !== undefined ? { exitSeconds: Number.isFinite(r.exitSeconds) ? Math.round(r.exitSeconds) : null } : {}),
       ...(Number.isFinite(r.awayDisplacementKm) ? { awayDisplacementKm: Math.round(r.awayDisplacementKm) } : {}), basis: r.basis };
   }
-  function coverOrders(response, packet, state, drain) {
+  function coverOrders(response, packet, state, drain, bankTrend) {
     const c = response.cover, own = packet.own, time = packet.time;
     delete state.resumeDue;
     const received = (own.incomingBeams?.groups || []).filter(g => Number.isFinite(g.bearing) &&
@@ -2057,8 +2259,6 @@
       return null;
     }
     const shields = own.inventory.filter(m => m.hp > 0 && m.type === "shield");
-    const shield = shieldFraction(own, packet.public?.rules);
-    const reserve = ["weakest", "lowest", "facing"].includes(c.shieldBasis) ? shieldReserve(own, packet.public?.rules, c.shieldBasis)?.fraction ?? null : shield;
     if (!shields.length) {
       gate("no-live-shield");
       return null;
@@ -2072,8 +2272,17 @@
       gate("no-live-drive;in-place-shield-fallback", true);
       return orders;
     }
-    const seconds = drain?.drainPerSecond > 0 ? (shield - c.reserveFraction) / drain.drainPerSecond : null;
-    const withdraw = shield !== null && (reserve <= c.reserveFraction || seconds !== null && seconds <= c.reserveSeconds) &&
+    const rules = packet.public?.rules;
+    const reserveBasis = ["weakest", "lowest", "facing"].includes(c.shieldBasis) ? c.shieldBasis : "aggregate";
+    const selected = bankTrend && reserveBasis !== "aggregate" ? [] : null;
+    const { fraction: reserve = null, basis } = shieldReserve(own, rules, reserveBasis, selected) || {};
+    const sample = bankTrend?.current?.time === time ? bankTrend.previous : bankTrend?.current;
+    const dt = time - sample?.time;
+    const prior = selected?.length && dt >= 1 - 1e-8 ? previousShieldFraction(selected, rules, sample.fractions) : null;
+    const rate = basis === "aggregate" || basis === "aggregate-no-bearing" ? drain?.drainPerSecond :
+      prior !== null ? (prior - reserve) / dt : null;
+    const seconds = rate > 0 ? (reserve - c.reserveFraction) / rate : null;
+    const withdraw = reserve !== null && (reserve <= c.reserveFraction || seconds !== null && seconds <= c.reserveSeconds) &&
       !(state.escapeRetryAt > time);
     gate(state.escapeRetryAt > time ? "escape-retry" : withdraw ? "reserve-withdrawal-ready" :
       state.phase === "withdraw" ? "withdrawal-active" : "reserve-above-withdrawal-margin", withdraw,
@@ -2096,11 +2305,32 @@
     const charge = shields.reduce((n, m) => n + (m.shieldCharge ?? NaN), 0);
     return capacity > 0 && Number.isFinite(charge) ? charge / capacity : null;
   }
+  function sampleShieldBanks(own, rules, time, trend) {
+    const previous = trend?.current;
+    if (previous && time - previous.time < 1 - 1e-8) return trend;
+    const fractions = {};
+    for (const m of own.inventory) if (m.type === "shield" && m.hp > 0) {
+      const fraction = m.shieldCharge / (m.shieldCapacity ?? rules?.shieldCapacity);
+      if (Number.isFinite(fraction)) fractions[m.id] = fraction;
+    }
+    return { current: { time, fractions }, previous };
+  }
+  function previousShieldFraction(selected, rules, fractions) {
+    // Reuse the current selection so slew or a new weakest bank is not mistaken for drain.
+    let charge = 0, capacity = 0;
+    for (const m of selected) {
+      const prior = fractions[m.id], max = m.shieldCapacity ?? rules?.shieldCapacity;
+      if (!Number.isFinite(prior)) return null;
+      charge += prior * max;
+      capacity += max;
+    }
+    return capacity > 0 ? charge / capacity : null;
+  }
   // Weakest relevant shield from own telemetry: enabled modules whose fixed or all-round arc contains
   // the latest own received-beam bearing; with no such bearing or no determinably facing module, the
   // weakest operational shield. Basis "aggregate" is the summed bank (shieldFraction).
-  function shieldReserve(own, rules, basis = "aggregate") {
-    if (!["weakest", "lowest", "facing"].includes(basis)) {
+  function shieldReserve(own, rules, basis = "aggregate", selected) {
+    if (!["weakest", "lowest", "facing", "any-facing"].includes(basis)) {
       const fraction = shieldFraction(own, rules);
       return fraction === null ? null : { fraction, basis: "aggregate" };
     }
@@ -2111,6 +2341,7 @@
     // Lowest: the most depleted live bank regardless of facing, so collapse of one bank fires before penetration.
     if (basis === "lowest") {
       const low = shields.reduce((a, b) => b.fraction < a.fraction ? b : a);
+      selected?.push(low.m);
       return { fraction: low.fraction, basis: "lowest", moduleId: low.m.id };
     }
     const beam = (own.incomingBeams?.groups || []).filter(g => Number.isFinite(g.bearing))
@@ -2122,16 +2353,27 @@
       return s.mode === "fixed" && Number.isFinite(s.heading) && Number.isFinite(s.width) &&
         Math.abs(wrap(beam.bearing - s.heading)) <= s.width / 2 + 1e-9;
     }) : [];
+    if (basis === "any-facing") {
+      if (!beam) {
+        const fraction = shieldFraction(own, rules);
+        return fraction === null ? null : { fraction, basis: "aggregate-no-bearing" };
+      }
+      const low = facing.reduce((a, b) => !a || b.fraction < a.fraction ? b : a, null);
+      return { fraction: low?.fraction ?? 0, basis, bearing: beam.bearing, modules: facing.length,
+        ...(low ? { moduleId: low.m.id } : {}) };
+    }
     // Facing: combined charge of every enabled bank whose arc covers the latest own received bearing, so a
     // staggered bank set reads its actual coverage; no covering bank is zero coverage. Without a delivered
     // bearing it is the aggregate reserve, labelled as such.
     if (basis === "facing") {
       if (!beam) { const fraction = shieldFraction(own, rules); return fraction === null ? null : { fraction, basis: "aggregate-no-bearing" }; }
+      if (selected) for (const { m } of facing) selected.push(m);
       const capacity = facing.reduce((n, { m }) => n + (m.shieldCapacity ?? per), 0);
       return { fraction: capacity > 0 ? facing.reduce((n, { m }) => n + m.shieldCharge, 0) / capacity : 0, basis: "facing-banks",
         bearing: beam.bearing, modules: facing.length, ...(facing.length ? {} : { uncovered: true }) };
     }
     const weakest = (facing.length ? facing : shields).reduce((a, b) => b.fraction < a.fraction ? b : a);
+    selected?.push(weakest.m);
     return { fraction: weakest.fraction, basis: facing.length ? "facing" : "weakest", moduleId: weakest.m.id,
       ...(facing.length ? { bearing: beam.bearing } : {}) };
   }
@@ -2205,6 +2447,12 @@
       banks: banks.length, covering: covering.length, pulseGated: covering.filter(b => b.state === "pulse-gated").length,
       trackBanks: banks.filter(b => b.state === "track").length };
   }
+  function watchRangeDistance(contact, age, point, rangeKm) {
+    const uncertainty = Math.max(0, contact.positionSigma || 0) + Math.max(0, contact.velocitySigma || 0) * age;
+    // Uncertainty can cushion the range boundary, not turn a distant smear into a local threat.
+    return Math.hypot(contact.x + contact.vx * age - point.x, contact.y + contact.vy * age - point.y) -
+      Math.min(uncertainty, rangeKm * .2);
+  }
   // Only receiver-local packets enter this evaluator. Dwell state stays in captainReview.
   function evaluate(program, packet, state = {}) {
     const own = packet.own, live = own.inventory.filter(m => m.hp > 0), time = packet.time;
@@ -2230,8 +2478,7 @@
           const age = time - contact.epoch;
           if (["friendly", "bearing"].includes(contact.kind) || contact.layer !== (c.type === "contact-within" ? own.layer : 0) ||
               ![contact.x, contact.y, contact.vx, contact.vy, age].every(Number.isFinite) || age < 0 || age > (c.maxAgeSeconds ?? 30)) return false;
-          const uncertainty = Math.max(0, contact.positionSigma || 0) + Math.max(0, contact.velocitySigma || 0) * age;
-          return Math.hypot(contact.x + contact.vx * age - point.x, contact.y + contact.vy * age - point.y) - uncertainty <= c.rangeKm;
+          return watchRangeDistance(contact, age, point, c.rangeKm) <= c.rangeKm;
         });
         if (met) since[w.id] ??= time; else delete since[w.id];
         if (c.type === "contact-at-site") met &&= time - since[w.id] >= c.seconds;
@@ -2388,14 +2635,14 @@
         ...(r.fireQuality || r.coldHunter ? ["laser", ...((r.fireQuality || r.coldHunter).sensorModuleIds?.length ? ["sensor"] : [])] : []),
         ...(r.payloadDefense ? ["laser", "shield"].filter(type => r.payloadDefense[type]) : []),
         ...(r.protectedTerminal ? effective.systems : []),
-        ...(r.orders?.flight || r.escape || r.evasion || r.cover || r.laneClearance || r.launch ||
+        ...(r.orders?.flight || r.escape || r.evasion || r.cover || r.laneClearance || r.launch || r.pickupEscape?.allowFlightChange ||
           r.heatGuard || r.protectedTerminal || r.payloadDefense?.evade || r.fireQuality?.lateral ? ["flight"] : [])])];
       const blockedWrites = writes.filter(type => type === "flight" ? !effective.flightModes.length ||
         !live.some(m => m.type === "drive") && (r.orders?.flight?.mode !== "coast" || r.escape || r.evasion) :
         !effective.systems.includes(type) && !effective.moduleSystems.includes(type));
       const latch = ship.captainReview?.responses?.[r.id], cooldown = r.cooldown ?? r.evasion?.cooldown ?? r.payloadDefense?.cooldown ??
         r.fireQuality?.cooldown ?? r.coldHunter?.cooldown;
-      const restores = r.evasion || r.laneClearance || r.protectedTerminal || r.payloadDefense?.evade ||
+      const restores = r.evasion && r.evasion.return !== false || r.laneClearance || r.protectedTerminal || r.payloadDefense?.evade ||
         r.escape?.return || r.cover?.resume || r.cover?.return || r.fireQuality?.lateral;
       return { id: r.id, when: r.when, writes,
         ...(restores ? { resumes: resumeSummary(ship) } : {}),
@@ -2427,9 +2674,10 @@
       ...(ship.captain?.capabilityRecovery?.status === "terminated" ?
         { capabilityLoss: { missing: ship.captain.capabilityRecovery.missing, fallback: ship.captain.capabilityRecovery.fallback } } : {}) };
   }
-  return { presets, deterministicPresets, reflexPresets, liveCoverage, damageReport, mutualAidProblem, validateEvasion, validateDepletion, depletionDefaults, depletionGate, conditionTypes, optionKinds, get actionFields() { return templateFields(); }, actionAuthority, compile, validateWatch, validateCondition, validateAction, resumeSummary, savedReturn,
-    validateHardware, validateOperationalResponse, projectAuthority, departurePermission, permits, subset, intersect, evasionBudgetProblem, objectiveWork, evaluate, contactBandMatches, bindActions, shieldFraction, shieldReserve, protectiveCoverage, presetUsage, quickPresets, coverOrders,
-    validateEscape, bearingInput, escapeFlight, escapeRank, resolveEscape, escapeEvents, presetOrders, presetParams, defaultOrders, standingOrders, defaultProgram, programRouting, defaultCaptainOrders, reflexOrders, needsCompile, programClass, tacticalBriefing,
+  return { presets, deterministicPresets, reflexPresets, liveCoverage, damageReport, mutualAidProblem, validateEvasion, validateDepletion, depletionDefaults, depletionGate, conditionTypes, optionKinds, get actionFields() { return templateFields(); }, actionAuthority, compile, tacticalOptions, validateWatch, validateCondition, validateAction, resumeSummary, savedReturn, watchDecisionSeconds, watchRangeDistance,
+    validateHardware, validateOperationalResponse, projectAuthority, departurePermission, permits, subset, intersect, evasionBudgetProblem, objectiveWork, evaluate, contactBandMatches, bindActions, shieldFraction, shieldReserve, sampleShieldBanks, protectiveCoverage, presetUsage, quickPresets, coverOrders,
+    validateEscape, bearingInput, escapeFlight, escapeRank, resolveEscape, openingAlternatives, escapeEvents, presetOrders, presetParams, addOnPresets, defaultOrders, holdOrders, standingOrders, defaultProgram, programRouting, defaultCaptainOrders, reflexOrders, needsCompile, programClass, compactPolicyCard, doctrineSummaries, effectivePreview, lastIntervention, tacticalBriefing, deterministicOrders, deterministicProgram,
+    compileContactWatch, isContactWatch,
     shieldOnFireBase, shieldBases, projectModuleMissions, moduleMissionKeys, presetPatch, components, responseOrders,
     strikePolicy, validateStrikePolicy, strikeTarget, coordinatePreserveWorker,
     validateRearm, rearmPolicy, rearmLabel, refreshResponseReadiness, noteResponseFiring, policyCard, rehearse,

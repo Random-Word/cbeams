@@ -278,11 +278,13 @@
       const donorObsId = donor.observationId;
       const nextMerged = unionStringList(survivor.mergedFrom, donor.mergedFrom, donorId, id);
       const nextAliases = unionStringList(survivor.aliases, donor.aliases, undefined, id);
+      const lastOwnEchoAt = Math.max(survivor.lastOwnEchoAt ?? -Infinity, donor.lastOwnEchoAt ?? -Infinity);
       if (epochOf(donor) > epochOf(survivor)) {
         survivor = swapRecord(survivor, cloneAuthoritative(donor, id));
       } else {
         survivor = makeEditable(survivor);
       }
+      if (Number.isFinite(lastOwnEchoAt)) survivor.lastOwnEchoAt = lastOwnEchoAt;
       if (!sameStringList(survivor.mergedFrom, nextMerged) || !sameStringList(survivor.aliases, nextAliases)) {
         applyLineage(survivor, nextMerged, nextAliases);
       }

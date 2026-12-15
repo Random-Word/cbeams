@@ -1,5 +1,5 @@
 "use strict";
-const { launch } = require("./helpers/browser.cjs");
+const { launch, startGameAgainstAutopilot } = require("./helpers/browser.cjs");
 const test = require("node:test"), assert = require("node:assert/strict");
 const fs = require("node:fs/promises"), path = require("node:path");
 const { createGameServer } = require("../game-server.cjs");
@@ -43,7 +43,7 @@ test("late self-hosted fonts repaint measured map labels; shared surfaces retain
     await page.goto(origin + "/system.html", { waitUntil: "domcontentloaded" });
     await page.click("#setupOptions > summary");
     await page.click('[data-open-dialog="scenarioDialog"]');
-    await page.click("#newMatch");
+    await startGameAgainstAutopilot(page);
     await page.waitForFunction(() => window.__systemUI?.state.view?.phase === "deployment");
     assert.equal(await page.evaluate(() => document.fonts.check('11px "IBM Plex Mono"')), false);
     release();
@@ -71,7 +71,7 @@ test("late self-hosted fonts repaint measured map labels; shared surfaces retain
       return { x: r.x, width: r.width, height: r.height, padding: s.paddingLeft, color: s.color,
         font: s.font, border: s.borderWidth, background: s.backgroundColor };
     }));
-    assert.equal(menuStyles.length, 9);
+    assert.equal(menuStyles.length, 10);
     assert.ok(menuStyles.every(s => s.height >= 30 && s.border === "0px" && s.background === "rgba(0, 0, 0, 0)"));
     assert.match(menuStyles[0].font, /13px.*"IBM Plex Sans Condensed"/);
     assert.equal(menuStyles[0].color, "rgb(212, 249, 255)");
@@ -93,12 +93,18 @@ test("late self-hosted fonts repaint measured map labels; shared surfaces retain
     await page.waitForFunction(() => window.__systemUI.state.view.phase === "planning" && !window.__systemUI.state.busy);
     const c = require("./ux/helpers.cjs").createContext(page, origin, dir, "foundation", { slow: 0 });
     for (const step of require("./ux/scenarios/planning-select-and-plot.cjs").steps.slice(0, 4)) await step.run(c);
+    await page.locator("#flightReadout").click();
     assert.ok(await page.evaluate(labelLayoutMatches), "sans names and mono measurements use their own collision widths");
-    const painted = await page.evaluate(() => [...window.__foundationLabels].map(([text, value]) => ({ text, ...value })));
-    const name = painted.find(l => /^Pathfinder Lead · L2/.test(l.text)), deltaV = painted.find(l => /s · Δv /.test(l.text));
+    const { name, velocity } = await page.evaluate(() => {
+      const { state } = window.__systemUI, painted = window.__foundationLabels;
+      const hull = state.labelBounds.find(l => l.hullId === state.plot.shipId);
+      return { name: painted.get(hull?.text), velocity: [...painted].find(([text]) => /^v .* km\/s · .*°$/.test(text))?.[1] };
+    });
+    assert.ok(name && velocity, "the current hull name and velocity were painted");
     assert.match(name.font, /^500 12px "IBM Plex Sans Condensed"/);
-    assert.match(deltaV.font, /^12px "IBM Plex Mono"/);
-    assert.ok(name.shadowBlur > 0 && deltaV.shadowBlur > 0, "both label roles retain the halo");
+    assert.match(velocity.font, /^12px "IBM Plex Mono"/);
+    assert.ok(name.shadowBlur > 0 && velocity.shadowBlur > 0, "both label roles retain the halo");
+    await page.keyboard.press("Escape");
     assert.ok(await page.evaluate(() => {
       const panel = document.querySelector(".planner").getBoundingClientRect(), time = document.querySelector("#timeScrubber").getBoundingClientRect();
       return panel.right <= time.left || panel.left >= time.right || panel.bottom <= time.top || panel.top >= time.bottom;

@@ -306,6 +306,9 @@ test("fresh-process native save restores RNG, histories and guidance without a f
   const dir = await directory(t, "native"), S = require("../system-model.js"), Battle = require("../system-battle.js");
   const world = S.create(1573, 73, { budget: 25 });
   for (const side of ["a", "b"]) S.deploy(world, side, S.observe(world, side).plan);
+  const hull = world.ships[0], plot = { mode: "sequence", captainFlightLock: "until-pass",
+    legs: [{ mode: "burn", heading: 0, power: .1, duration: 5 }, { mode: "coast", duration: 5 }] };
+  S.applyCommands(world, "a", { groups: [{ shipIds: [hull.id], flight: plot }] }, { assess: false });
   await Battle.enter(world, S, [[world.ships[0].id, world.ships.at(-1).id]]);
   await Battle.advance(world, S, 1);
   assert.equal(world.mode, "tactical");
@@ -325,6 +328,9 @@ test("fresh-process native save restores RNG, histories and guidance without a f
   const cold = await restoreSave(dir, JSON.parse(stdout));
   const saved = await restoreSave(dir, ref), restored = saved.world;
   await S.restoreRuntime(restored, saved.native);
+  const restoredHull = restored.ships.find(s => s.id === hull.id);
+  assert.equal(restoredHull.flight.captainFlightLock, "until-pass");
+  assert.equal(require("../play-commands.js").captainFlightLocked(restoredHull, restored.time), true);
   t.after(() => { Battle.discard(world); Battle.discard(restored); });
   await Battle.advance(world, S, 1); await Battle.advance(restored, S, 1);
   assert.deepEqual(S.observe(restored, "a"), S.observe(world, "a"));
@@ -333,11 +339,10 @@ test("fresh-process native save restores RNG, histories and guidance without a f
   assert.deepEqual(S.observe(cold.world, "b"), S.observe(world, "b"));
   assert.deepEqual(cold.native, await S.exportRuntime(world));
 });
-test("fresh-process v20 save keeps contact bubbles and in-flight inter-bubble reports", { timeout: 60000 }, async t => {
+test("fresh-process save keeps contact bubbles and in-flight inter-bubble reports", { timeout: 60000 }, async t => {
   const dir = await directory(t, "bubbles"), S = require("../system-model.js"), Battle = require("../system-battle.js");
   const Fleet = require("../fleet-intelligence.js"), Codec = require("../combat-checkpoint.js");
-  const world = S.create(1573, 73, {});
-  assert.equal(S.rulesFor(world).version, 20);
+  const world = S.create(1573, 73);
   for (const side of ["a", "b"]) S.deploy(world, side, S.observe(world, side).plan);
   const origin = world.ships[0];
   world.ships.filter(s => s.side === "a").forEach((s, i) => Object.assign(s,

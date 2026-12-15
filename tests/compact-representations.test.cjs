@@ -562,13 +562,21 @@ test("shared projections run without Node globals and serialize identically in t
   const browser = vm.createContext({ TextEncoder });
   for (const script of [
     "fleet-catalogue.js", "module-physics.js", "spectral-law.js", "ordinary-rules.js",
-    "ordinary-parameters.js", "captain-schema.js", "play-commands-core.js",
+    "ordinary-parameters.js", "captain-schema.js", "wake-rules.js", "play-commands-core.js",
     "receiver-diagnostics.js", "contact-targeting.js", "system-formation.js",
     "pattern-schema.js", "captain-reflexes.js", "captain-orders.js", "play-commands.js",
     "play-state-combat.js", "play-state-situation.js", "play-state-inspect.js",
     "play-state-routes.js", "play-state-core.js", "play-state.js",
   ]) {
     vm.runInContext(fs.readFileSync(require.resolve(`../${script}`), "utf8"), browser, { filename: script });
+  }
+  const { CbeamsCaptainOrders: browserOrders, CbeamsCaptainSchema: browserSchema } = browser;
+  const schema = require("../captain-schema.js"), policy = { ...schema.standingOrders(), preset: "armed-escort",
+    orders: schema.presetOrders["armed-escort"] };
+  for (const key of ["programClass", "programRouting"]) {
+    assert.equal(browserOrders[key], browserSchema[key]);
+    assert.equal(JSON.stringify(browserOrders[key](policy, { conversation: true })),
+      JSON.stringify(schema[key](policy, { conversation: true })));
   }
   const raw = largeObservation(), forecast = preview();
   assert.equal(JSON.stringify(browser.CbeamsPlayState.compactAgentObservation(raw)), JSON.stringify(P.compactAgentObservation(raw)));

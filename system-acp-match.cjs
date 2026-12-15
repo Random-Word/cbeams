@@ -11,7 +11,7 @@ const CaptainGate = require("./skirmish-captain-gate.cjs");
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const sides = ["a", "b"];
 // Supply either a shared model string or models: { a: string, b: string }, never both.
-async function initialize({ dir, players, model, models, provider = "acp", playMinutes = 40, debriefMinutes = 5,
+async function initialize({ dir, players, model, models, provider = "acp", reasoningEfforts = {}, playMinutes = 40, debriefMinutes = 5,
   ordinary = false, briefing = "", briefings = {}, debriefBriefing = "", notebooks = {}, campaign = false,
   requireCaptainOrders = false, logDir = null, now = Date.now() }) {
   if (!ordinary) setDevFlags({ experiment: true });
@@ -30,6 +30,10 @@ async function initialize({ dir, players, model, models, provider = "acp", playM
     : !validModel(model))
     throw fail("MATCH_CONFIGURATION", "Supply either a nonempty model string or models: { a: nonempty string, b: nonempty string }, never both.");
   const resolvedModels = Object.fromEntries(selectedSides.map(side => [side, models === undefined ? model : models[side]]));
+  if (!reasoningEfforts || typeof reasoningEfforts !== "object" || Array.isArray(reasoningEfforts) ||
+      Object.keys(reasoningEfforts).some(side => !selectedSides.includes(side)))
+    throw fail("MATCH_CONFIGURATION", "reasoningEfforts must identify selected commander sides.");
+  for (const effort of Object.values(reasoningEfforts)) Debrief.commanderReasoningEffort(effort, provider, "MATCH_CONFIGURATION");
   if (!briefings || typeof briefings !== "object" || Array.isArray(briefings) ||
       Object.entries(briefings).some(([side, text]) => !selectedSides.includes(side) || typeof text !== "string" ||
         text.length > CaptainGate.BRIEFING_LIMIT))
@@ -47,12 +51,13 @@ async function initialize({ dir, players, model, models, provider = "acp", playM
       throw fail("MATCH_CONFIGURATION", "Supply distinct private sides of the same match.");
     const timing = ordinary ? { playDeadline: null, debriefDeadline: null } : experimentTiming({ playMinutes, debriefMinutes }, now);
     for (const side of selectedSides) await Player.initialize({ dir: path.join(dir, side), playerFile: players[side],
-      model: resolvedModels[side], provider, debriefBriefing,
+      model: resolvedModels[side], provider, reasoningEffort: reasoningEfforts[side], debriefBriefing,
       // The gate is disclosed in each side's durable experiment briefing, never generic player policy.
       briefing: requireCaptainOrders ? CaptainGate.briefing(briefings[side] ?? briefing) : briefings[side] ?? briefing,
       notebook: notebooks[side] ?? "", campaign, experiment: !ordinary, stopDirectory: dir, logDir, ...timing });
     await atomicJSON(path.join(dir, "manifest.json"), { version: 1, matchId: credentials[0].matchId, sides: selectedSides,
       ordinary, model, models: resolvedModels, provider, briefing, briefings, debriefBriefing, notebooks, campaign,
+      ...(Object.values(reasoningEfforts).some(effort => effort !== undefined) ? { reasoningEfforts } : {}),
       ...(requireCaptainOrders ? { requireCaptainOrders: true, captainOrdersRequirementDisclosed: true,
         captainOrdersConstraint: CaptainGate.playerConstraint } : {}),
       logDir: logDir ? path.resolve(logDir) : null, ...timing });

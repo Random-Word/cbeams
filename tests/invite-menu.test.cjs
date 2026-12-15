@@ -124,6 +124,36 @@ test("invite authorization, restart persistence, atomic claim rotation, and brow
   }
 });
 
+test("Human plus Start game on a hosted server opens a one-time invitation", { skip: !chromium, timeout: 30000 }, async t => {
+  const browser = await launch({ chromium }, { headless: true });
+  t.after(() => browser.close());
+  const host = await serve(t, { publicOrigin, basePath: "/cbeams",
+    aiOpponent: { probe: async () => ({ available: true, reason: "" }) } });
+  const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
+  const url = host.address() + "/cbeams/system.html";
+  await page.goto(url);
+  await page.locator('#intro [data-open-dialog="scenarioDialog"]').click();
+  await page.waitForFunction(() => document.querySelector("#opponent").value === "ai");
+  await page.selectOption("#opponent", "external");
+  assert.equal(await page.textContent("#opponent-combobox"), "Human");
+  const creation = page.waitForResponse(response => response.url().endsWith("/api/system/matches") &&
+    response.request().method() === "POST");
+  await page.locator("#newMatch").click();
+  const response = await creation;
+  assert.equal(response.status(), 201, await response.text());
+  const { controllers, inviteMode } = response.request().postDataJSON();
+  assert.deepEqual({ controllers, inviteMode }, { controllers: { a: "external", b: "external" }, inviteMode: true });
+  const { matchId, players } = await response.json();
+  assert.deepEqual(Object.keys(players), ["a"]);
+  await page.getByText("Waiting for Player B", { exact: true }).waitFor();
+  const link = await page.inputValue("#inviteUrlField");
+  assert.ok(link.startsWith(`${url}#invite=${matchId}.`), link);
+  const friend = await browser.newPage();
+  await friend.goto(link);
+  await friend.waitForFunction(id => window.__systemUI?.state.view?.side === "b" &&
+    window.__systemUI.state.view.matchId === id && !window.__systemUI.state.busy, matchId);
+});
+
 test("1920×1080 menu, invites, recent games, audio settings, and tutorial dock", { skip: !chromium, timeout: 90000 }, async t => {
   const host = await serve(t);
   const url = host.address() + "/system.html", shots = path.resolve(".test-work", "cbeams-menu-shots");
@@ -158,12 +188,13 @@ test("1920×1080 menu, invites, recent games, audio settings, and tutorial dock"
   ["New game…", "Load game…", "Tutorial", "Settings", "Replays", "Tools"]);
   await shot(a, "pregame-menu");
   await a.locator("#menuTools > summary").click();
-  assert.deepEqual(await a.locator("#menuTools :is(a,button):visible").allTextContents(), ["Pattern workshop", "Tactical laboratory", "Help"]);
+  assert.deepEqual(await a.locator("#menuTools :is(a,button):visible").allTextContents(), ["Pattern workshop", "Tactical laboratory"]);
+  assert.equal(await a.locator(".corner-controls button[data-glossary]").count(), 1);
   await a.locator('#setupOptions [data-open-dialog="scenarioDialog"]').click();
   await a.mouse.move(400, 500);
   await shot(a, "new-game-dialog");
-  assert.deepEqual(await a.locator("#opponent option").evaluateAll(options => options.slice(0, 2).map(o => o.value)),
-    ["external", "invite"]);
+  assert.deepEqual(await a.locator("#opponent option").evaluateAll(options => options.map(o => o.value)),
+    ["external", "ai"]);
   await a.locator("#newInviteMatch").click();
   await a.getByText("Waiting for Player B", { exact: true }).waitFor();
   await ready(a, "a");
@@ -226,8 +257,7 @@ test("1920×1080 menu, invites, recent games, audio settings, and tutorial dock"
 
   await menu(a);
   await a.locator('#setupOptions [data-open-dialog="scenarioDialog"]').click();
-  await a.selectOption("#opponent", "invite");
-  await a.locator("#newMatch").click();
+  await a.locator("#newInviteMatch").click();
   await a.getByText("Waiting for Player B", { exact: true }).waitFor();
   const firstLink = await a.inputValue("#inviteUrlField");
   await a.reload();
@@ -287,9 +317,10 @@ test("1920×1080 menu, invites, recent games, audio settings, and tutorial dock"
   const tutorial = await open();
   await tutorial.goto(url);
   await tutorial.locator("#introTutorial").click();
+  await tutorial.locator('#tutorialDialog [data-preset="relic-tutorial-v1"]').click();
   await ready(tutorial, "a");
   await tutorial.locator(".tutorial-title").hover();
-  await tutorial.locator("#adjutantLog").getByText(/Type in my panel or hold V to speak/).waitFor();
+  await tutorial.locator("#adjutantLog").getByText(/Click the highlighted headset or press V/).waitFor();
   const dockLayout = () => tutorial.evaluate(() => {
     const box = selector => document.querySelector(selector).getBoundingClientRect();
     return { card: box("#tutorialCard").bottom, dock: box("#adjutantDock").top, panel: box("#adjutantPanel").height };

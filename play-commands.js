@@ -2,11 +2,12 @@
   const api = factory(
     typeof module === "object" && module.exports ? require("./play-commands-core.js") : root.CbeamsPlayCommandsCore,
     typeof module === "object" && module.exports ? require("./captain-schema.js") : root.CbeamsCaptainSchema,
-    typeof module === "object" && module.exports ? require("./captain-orders.js") : root.CbeamsCaptainOrders
+    typeof module === "object" && module.exports ? require("./captain-orders.js") : root.CbeamsCaptainOrders,
+    typeof module === "object" && module.exports ? require("./contact-targeting.js") : root.ContactTargeting
   );
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.CbeamsPlayCommands = api;
-})(typeof globalThis === "object" ? globalThis : this, function (Core, CaptainSchema, Orders) {
+})(typeof globalThis === "object" ? globalThis : this, function (Core, CaptainSchema, Orders, Targeting) {
   "use strict";
   const {
     moduleOrderPreview, moduleSettings, moduleOwner, mergeMission, ownerLabel, overrideModule,
@@ -14,14 +15,25 @@
     effectiveCaptainDirective, settingEffects, resetsModule
   } = Core;
   const ordersApi = () => Orders;
+  function trackedTargetStatus(contact, time) {
+    const observedAt = contact && Targeting.evidenceEpoch(contact);
+    const known = Number.isFinite(observedAt) && Number.isFinite(time);
+    const stale = known && Targeting.expired(contact, time);
+    return { targetObservedAt: known ? observedAt : null,
+      targetAgeSeconds: known ? Math.round((time - observedAt) * 10) / 10 : null,
+      targetStatus: !known ? "unresolved" : stale ? "stale" : "fresh", targetStale: !known || stale };
+  }
   function effectivePolicy(ship, { program = ship.captain?.program, patch, time } = {}) {
     const captain = ship.captain || {};
     const Orders = ordersApi();
+    const routing = ship.officerRouting;
     const classify = (p, compilation, installed = false) => Orders.programClass(p, { compilation, installed,
-      conversation: ship.officerRouting?.mode === "captain-default" || ship.officerRouting?.available?.conversation === true && !!patch?.captain });
+      conversation: routing?.available?.conversation ?? (routing?.mode === "captain-default" ? true : undefined),
+      deterministicOnly: !!ship.patternSlot || routing?.mode === "deterministic-only" });
     const summary = (p, compilation, installed) => { const c = classify(p, compilation, installed);
       return { tier: c.tier, mode: { hold: "hold/no-captain", "md1-watch": "watch", "prose-pending-compile": "watch", deterministic: "reflex",
-        "captain-default": "captain-default", core: "core" }[c.tier], reflexes: c.reflexes, options: c.options, wakes: c.wakes }; };
+        "captain-default": "captain-default", core: "core" }[c.tier], posture: c.posture,
+        reflexes: c.reflexes, options: c.options, wakes: c.wakes }; };
     const overrides = (type, id, field) => {
       const out = [{ owner: "commander", when: "next sealed order" }];
       if (type === "flight") out.push({ owner: "surface-safety-reflex", when: "public-surface braking envelope" });
@@ -106,12 +118,14 @@
     for (const m of ship.inventory || []) {
       const standing = moduleSettings(ship, m), mission = moduleSettings(ship, m, patch);
       const fields = leaves(mission), before = leaves(standing);
-      const hull = leaves(mergeMission(ship.systems?.[m.type] || {}, patch?.systems?.[m.type] || {}));
+      const hullPatch = patch?.systems?.[m.type];
+      const hull = leaves(mergeMission(ship.systems?.[m.type] || {}, hullPatch || {}));
       const directive = ship.captain?.fleetDirective;
       const baselineModule = { ...m, mission: directive?.moduleMissions?.[m.id] };
       const authored = directive ? leaves(moduleSettings({ ...ship, systems: directive.systems || {},
         inventory: [baselineModule] }, baselineModule)) : {};
-      const group = (patch?.systems?.[m.type]?.groups || ship.systems?.[m.type]?.groups || []).find(g => g.moduleIds?.includes(m.id));
+      const groups = Object.hasOwn(hullPatch || {}, "groups") ? hullPatch.groups : ship.systems?.[m.type]?.groups;
+      const group = groups?.find(g => g.moduleIds?.includes(m.id));
       rows.push({ record: "module", moduleId: m.id, type: m.type, operational: m.hp > 0,
         fields: Object.entries(fields).map(([path, value]) => ({ path, value,
           ...(directive ? { authored: authored[path] ?? null } : { authoredBaseline: "unavailable" }),
@@ -156,12 +170,6 @@
     const { directive } = effectiveCaptainDirective(ship, patch ?? undefined, time);
     const systems = Object.fromEntries([...new Set([...Object.keys(ship.systems || {}), ...Object.keys(patch?.systems || {})])]
       .map(type => [type, mergeMission(ship.systems?.[type] || {}, patch?.systems?.[type] || {})]));
-    const sensorPatch = patch?.systems?.sensor, cuePatched = Object.hasOwn(sensorPatch || {}, "targetId");
-    const probe = { ...ship, systems, systemOwners: { ...ship.systemOwners,
-      sensor: { ...ship.systemOwners?.sensor,
-        ...(cuePatched ? { targetId: { kind: "commander" } } : {}),
-        ...(sensorPatch?.groups || cuePatched ? { groups: { kind: "commander" } } : {}) } } };
-    const protectedCues = CaptainSchema.commanderSensorCues(probe) || [];
     const unavailable = Orders.liveCoverage(program, ship).unavailable;
     const scopes = (program?.responses || []).map(r => [r, responseScope(r, ship)]);
     const routes = new Map((program?.responses || []).map(r => [r.id, responseWriteRoutes(ship, r, patch)]));
@@ -225,7 +233,6 @@
             r.ranging ? `after ${r.ranging.duration}s; restore prior owned fields` : r.revert || r.evasion || r.laneClearance ?
             "restore prior owned fields/flight clocks; revalidate surviving hardware" : "until newer write or explicit return" });
         let reason, recovery;
-        const route = routes.get(r.id)?.find(row => row.moduleId === m.id && row.status === "shadowed");
         const hardware = unavailable.find(row => row.id === r.id);
         if (hardware) {
           reason = hardware.reason;
@@ -236,21 +243,12 @@
         } else if (state?.strikeSuspension) {
           reason = "strike-suspended";
           recovery = state.strikeSuspension.recovery || "Retain the objective; refresh the delivered target and validate a corrected strike branch.";
-        } else if (route) {
-          reason = "write-shadowed";
-          recovery = route.recovery;
-        } else if (r.ranging && !r.ranging.allowCueOverride && protectedCues.some(c => c.moduleId === m.id)) {
-          reason = "commander-cue-protected";
-          recovery = "Keep the commander cue, task an independent sensor group, or delegate ranging.allowCueOverride:true; schedule override alone cannot replace a cue.";
-        } else if (r.ranging && !r.ranging.allowScheduleOverride && (hull.groups?.length || hull.schedule)) {
-          reason = "sensor-schedule-protected";
-          recovery = "Delegate ranging.allowScheduleOverride:true only if this temporary schedule override is intended.";
         }
         if (reason) {
           if (conditional.at(-1).now) Object.assign(conditional.at(-1).now, { eligible: false, reason });
-          blocked.push({ id: r.id, reason, recovery, ...(route ? { owner: route.owner, gate: route.gate ?? null, proposed: route.proposed } : {}) });
-          notices.push({ code: (route?.gate ?? reason) === "commander-cue-protected" ? "CAPTAIN_CUE_PROTECTED" : "CAPTAIN_WRITE_BLOCKED",
-            moduleId: m.id, responseId: r.id, reason, message: `${m.id}: ${r.id} cannot write: ${reason}.`, recovery });
+          blocked.push({ id: r.id, reason, recovery });
+          notices.push({ code: "CAPTAIN_RESPONSE_UNAVAILABLE", moduleId: m.id, responseId: r.id, reason,
+            message: `${m.id}: ${r.id} is unavailable: ${reason}.`, recovery });
         }
       }
       for (const option of program?.watch?.options || []) {
@@ -290,7 +288,9 @@
       grouped.get(key).moduleIds.push(n.moduleId);
     }
     const changed = patch && Object.keys(patch).some(k => k !== "shipIds");
+    const doctrines = CaptainSchema.doctrineSummaries(program, patch?.captain ? undefined : ship.doctrineState ?? ship.captain?.doctrineState);
     return { shipId: ship.id, at: time, status: staged || changed ? "draft-not-installed" : "installed", rows,
+      ...(doctrines.length ? { doctrines } : {}),
       notices: [...grouped.values()].map(n => ({ ...n, message: n.message.replace(n.moduleId, `${ship.id} (${n.moduleIds.length} modules)`),
         moduleIds: n.moduleIds.slice(0, 8), omittedModules: Math.max(0, n.moduleIds.length - 8), shipId: ship.id, blocking: false, mustSee: true,
         inspect: { kind: "ship", id: ship.id, facet: "captain-timeline" } })),
@@ -298,8 +298,8 @@
       meaning: "One row per operational physical module. Writer names effective ownership; shadows retain the overridden value. Conditional writes require the named trigger and admission, not installation alone." };
   }
   const compose = (input, change, deploymentContext) => Core.compose(input, change, deploymentContext, Orders.projectAuthority);
-  const projectTopology = (own, command = {}) => Core.projectTopology(own, command, Orders.projectAuthority);
-  const api = { ...Core, compose, projectTopology, effectivePolicy, effectiveOrderDiff, effectiveOrderTable };
+  const projectTopology = (own, command = {}, options) => Core.projectTopology(own, command, Orders.projectAuthority, options);
+  const api = { ...Core, compose, projectTopology, effectivePolicy, effectiveOrderDiff, effectiveOrderTable, trackedTargetStatus };
   Object.defineProperty(api, "deploymentPosition", {
     enumerable: true, configurable: true,
     get() { return Core.deploymentPosition; },

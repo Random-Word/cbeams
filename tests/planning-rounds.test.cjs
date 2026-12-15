@@ -3,9 +3,11 @@ const restoreBoundary = require("./helpers/native-boundary.cjs");
 const test = require("node:test"), assert = require("node:assert/strict");
 const S = require("../system-model.js"), B = require("../system-battle.js");
 const { hash, replayRecord } = require("../system-service.cjs");
+const Fleet = require("../fleet-intelligence.js");
+const { deliverContact } = require("./helpers/delivered-contact.cjs");
 
 function world(cadence = "fixed-planning", fleetSize = 1) {
-  const w = S.create(1573, 12, { rulesVersion: 19, decisionCadence: cadence });
+  const w = S.create(1573, 12, { rulesVersion: 21, decisionCadence: cadence });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.ships = plan.ships.slice(0, fleetSize); plan.speed = 0;
@@ -17,15 +19,56 @@ function world(cadence = "fixed-planning", fleetSize = 1) {
   return w;
 }
 function consent(w, a = 1, b = a) {
-  S.applyCommands(w, "a", { continueWindows: a });
-  S.applyCommands(w, "b", { continueWindows: b });
+  for (const [side, continueWindows] of [["a", a], ["b", b]])
+    if (w.planningSchedule[side].awaiting) S.applyCommands(w, side, { continueWindows });
 }
-test("a fresh v17 retrieval takes seven ten-minute operating windows, not accelerated work", async () => {
+function timeoutOrder(w, side, timeout, target = 6000000) {
+  const ship = w.ships.find(s => s.side === side);
+  S.applyCommands(w, side, { continueWindows: 2, groups: [{ shipIds: [ship.id], flight: { mode: "sequence",
+    legs: [{ mode: "waypoint", layer: ship.layer, point: { x: target, y: 0, vx: 0, vy: 0 }, timeout }] } }] }, { assess: false });
+}
+for (const tactical of [false, true]) test(`own triggers at 123 and 127 share the 180 s decision tick (${tactical ? "tactical" : "strategic"})`, async () => {
+  const w = world();
+  timeoutOrder(w, "a", 123); timeoutOrder(w, "b", 127);
+  if (tactical) {
+    w.history = {}; S.remember(w);
+    await B.enter(w, S, [w.ships.map(s => s.id)]);
+  }
+  await S.advance(w, 600);
+  assert.equal(w.time, 180);
+  for (const [side, at] of [["a", 123], ["b", 127]]) {
+    const view = S.observe(w, side);
+    assert.deepEqual([w.planningSchedule[side].awaiting, view.turn, view.commandLimits.midWindowWakesRemaining], [true, 1, 2]);
+    assert.equal(view.rollout.causes.find(c => c.reason === "flight-plan-failed").at, at);
+    assert.equal(view.rollout.stopReason, "mid-window-wake");
+  }
+});
+test("the fourth own trigger and a late-slot trigger stop continuation at the sync grid", async () => {
+  const capped = world();
+  S.applyCommands(capped, "a", { continueWindows: 2 });
+  for (const [i, expected] of [180, 240, 300, 600].entries()) {
+    timeoutOrder(capped, "b", i ? 13 : 123, 6000000 + i * 1000);
+    await S.advance(capped, 600);
+    const view = S.observe(capped, "b");
+    assert.deepEqual([capped.time, capped.planningSchedule.a.awaiting, view.turn], [expected, false, i + 1]);
+    assert.equal(view.commandLimits.midWindowWakesRemaining, i === 3 ? 3 : 2 - i);
+    assert.equal(view.rollout.stopReason, i === 3 ? "sync-grid" : "mid-window-wake");
+  }
+  const tail = world();
+  S.applyCommands(tail, "a", { continueWindows: 2 });
+  timeoutOrder(tail, "b", 541);
+  await S.advance(tail, 600);
+  assert.equal(tail.time, 600);
+  assert.equal(tail.planningSchedule.a.awaiting, false);
+  assert.equal(tail.planningSchedule.b.midWindowWakes, 0);
+  assert.equal(S.observe(tail, "b").rollout.causes.find(c => c.reason === "flight-plan-failed").at, 541);
+});
+test("a fresh retrieval takes seven ten-minute operating windows, not accelerated work", async () => {
   const w = world(), a = w.ships[0], bodyId = w.relics[0].bodyId;
   const body = w.bodies.find(b => b.id === bodyId), pose = S.bodyPose(w.bodies, bodyId, 0);
   Object.assign(a, { layer: 0, x: pose.x + body.radius + 80, y: pose.y,
     vx: pose.vx, vy: pose.vy + Math.sqrt(body.mu / (body.radius + 80)) });
-  w.intel.a.bodyEvidence = { [bodyId]: { bodyId, status: "surveyed", epoch: 0 } };
+  (Fleet.ensureSurvey(a).bodyEvidence ||= {})[bodyId] = { bodyId, status: "surveyed", epoch: 0 };
   S.applyCommands(w, "a", { groups: [{ shipIds: [a.id], flight: { mode: "orbit", bodyId, altitude: 80 },
     moduleMissions: { [a.inventory.find(m => m.type === "capture").id]: { mode: "capture", bodyId } } }] });
   S.capture(w, 0);
@@ -34,7 +77,7 @@ test("a fresh v17 retrieval takes seven ten-minute operating windows, not accele
     assert.ok(w.sites[bodyId].excavation <= Math.min(w.time, 3600) + 1e-7);
     if (i < 6) assert.equal(w.relics[0].kind, "body");
   }
-  assert.ok(w.time >= 3910 && w.time < 3920, "Pickup opens a coalesced own-state decision rather than wasting the rest of the window.");
+  assert.ok(w.time >= 3900 && w.time <= 3960 && w.time % 60 === 0, "Pickup opens an own decision at the next 60 s tick.");
   assert.equal(w.turn, 7);
   assert.equal(w.relics[0].kind, "carried");
 });
@@ -45,7 +88,7 @@ for (const [cadence, tactical] of [["standard", false], ["fixed-planning", false
   Object.assign(ship, { layer: 0, x: pose.x + body.radius + 80, y: pose.y,
     vx: pose.vx, vy: pose.vy + Math.sqrt(body.mu / (body.radius + 80)) });
   w.sites[bodyId] = { excavation: 3600, lastWorkedAt: 0 };
-  w.intel.a.bodyEvidence = { [bodyId]: { bodyId, status: "surveyed", epoch: 0 } };
+  (Fleet.ensureSurvey(ship).bodyEvidence ||= {})[bodyId] = { bodyId, status: "surveyed", epoch: 0 };
   S.applyCommands(w, "a", { groups: [{ shipIds: [ship.id], flight: { mode: "orbit", bodyId, altitude: 80 },
     moduleMissions: { [ship.inventory.find(m => m.type === "capture").id]: { mode: "capture", bodyId } } }] });
   S.capture(w, 0);
@@ -58,14 +101,17 @@ for (const [cadence, tactical] of [["standard", false], ["fixed-planning", false
   const own = S.observe(w, "a"), opponent = S.observe(w, "b");
   const causes = own.rollout.notices || own.rollout.causes;
   assert.ok(causes.some(c => c.reason === "relic-acquired" && c.shipId === ship.id));
-  assert.ok(!(opponent.rollout.notices || opponent.rollout.causes).some(c => c.reason === "relic-acquired"));
   if (cadence === "fixed-planning") {
-    assert.ok(w.time >= 310 && w.time < 320);
-    assert.equal(w.lastAdvance.interrupted, true);
+    assert.ok(w.time >= 300 && w.time <= 360 && w.time % 60 === 0);
+    assert.equal(own.rollout.interrupted, true);
     assert.ok(own.turnReport.rollout.causes.some(c => c.reason === "relic-acquired"));
-    assert.equal(opponent.turnReport.rollout.causes[0].reason, "other-side-decision");
-    assert.equal(w.lastAdvance.windowsExecuted, 1, "Own acquisition already stops mutually consented continuation.");
-  } else assert.ok(w.time >= 300 && w.time < 310, "Standard cadence already interrupts promptly at pickup.");
+    assert.equal(opponent.turnReport, null);
+    assert.equal(opponent.turn, 0);
+    assert.equal(own.rollout.windowsExecuted, 1, "Own acquisition stops own quiet continuation.");
+  } else {
+    assert.ok(w.time >= 300 && w.time < 310, "Standard cadence already interrupts promptly at pickup.");
+    assert.ok(!opponent.rollout.causes.some(c => c.reason === "relic-acquired"));
+  }
   const pickups = own.turnReport.rollout.causes.filter(c => c.reason === "relic-acquired");
   assert.equal(pickups.length, 1);
   assert.equal(pickups[0].at, ship.captureReceipts.find(r => r.moduleId === pickups[0].moduleId).at);
@@ -84,12 +130,11 @@ for (const tactical of [false, true]) test(`fixed planning interrupts a new own 
   assert.equal(w.time, 60);
   assert.equal(ship.flightProgress.failure.time, 2);
   const own = S.observe(w, "a"), other = S.observe(w, "b");
-  assert.equal(own.turnReport.rollout.causes[0].reason, "flight-plan-failed");
-  assert.equal(own.turnReport.rollout.causes[0].code, "GOAL_TIMEOUT");
-  assert.equal(other.turnReport.rollout.causes[0].reason, "other-side-decision");
+  assert.equal(own.turnReport.rollout.causes.find(c => c.reason === "flight-plan-failed").code, "GOAL_TIMEOUT");
+  assert.equal(other.turnReport, null);
   assert.ok(!JSON.stringify(other.turnReport).includes(ship.id));
-  consent(w); const at = w.time; await S.advance(w, 600);
-  assert.equal(w.time, at + 600, "The same failed plan must not repeatedly interrupt.");
+  consent(w); await S.advance(w, 600);
+  assert.equal(w.time, 600, "The same failed plan must not interrupt again or move the sync grid.");
 });
 test("actual victory still ends execution immediately rather than waiting for a planning window", async () => {
   const w = world(), a = w.ships[0], cap = a.inventory.find(m => m.type === "capture");
@@ -99,7 +144,7 @@ test("actual victory still ends execution immediately rather than waiting for a 
   consent(w, 6); await S.advance(w, 600);
   assert.equal(w.winner, "a"); assert.equal(w.phase, "complete");
   assert.ok(w.time < 1); assert.equal(w.turn, 1);
-  assert.equal(w.lastAdvance.interrupted, true);
+  assert.equal(S.observe(w, "a").rollout.interrupted, true);
 });
 test("a goal-gated capture leg already permits departure only after its own matching pickup receipt", () => {
   const w = world(), ship = w.ships[0], moduleId = ship.inventory.find(m => m.type === "capture").id;
@@ -142,24 +187,26 @@ test("fixed rounds interrupt on delivered evidence at the floor without leaking 
   const w = world(), a = w.ships[0];
   w.pendingReports.push({ type: "beacon", side: "a", availableAt: 2.1,
     data: { observerId: a.id, x: a.x, y: a.y, receivedAt: 1, anchored: false, bearing: 0, sigma: .001 } });
+  S.applyCommands(w, "a", { wakeRules: { toggle: [{ id: "beacon-state-changed", enabled: true }] } });
   consent(w, 6);
   await S.advance(w, 600);
   assert.equal(w.time, 60); assert.equal(w.turn, 1);
-  assert.equal(w.lastAdvance.interrupted, true);
-  assert.equal(w.lastAdvance.windowsExecuted, 1);
+  assert.equal(S.observe(w, "a").rollout.interrupted, true);
+  assert.equal(S.observe(w, "a").rollout.windowsExecuted, 1);
   assert.ok(S.observe(w, "a").rollout.notices.some(n => n.reason === "beacon-state-changed"));
-  assert.ok(!S.observe(w, "b").rollout.notices.some(n => n.reason === "beacon-state-changed"));
+  assert.equal(S.observe(w, "b").rollout, null);
   assert.ok(S.observe(w, "a").turnReport.counts["relic-signal-mobile"]);
-  assert.ok(!S.observe(w, "b").turnReport.counts["relic-signal-mobile"]);
+  assert.equal(S.observe(w, "b").turnReport, null);
 });
-test("quiet continuation requires mutual finite consent and counts as one planning decision", async () => {
+test("quiet continuation uses each side's own finite consent and counts only its own wakes", async () => {
   const w = world();
   consent(w, 6, 2); await S.advance(w, 600);
   assert.equal(w.time, 1200); assert.equal(w.turn, 1);
-  assert.equal(w.lastAdvance.windowsExecuted, 2);
+  assert.equal(S.observe(w, "b").rollout.windowsExecuted, 2);
+  assert.equal(S.observe(w, "a").turn, 0);
   consent(w); await S.advance(w, 600);
   assert.equal(w.time, 1800); assert.equal(w.turn, 2);
-  assert.equal(w.executionWindows, undefined);
+  assert.equal(w.planningSchedule.a.nextSyncAt, 3600);
   for (const continueWindows of [0, 7, 1.5, null, true])
     assert.throws(() => S.validateCommands(w, "a", { continueWindows }), e => e.issues[0].code === "CONTINUATION_WINDOWS");
   assert.throws(() => S.validateCommands(world("standard"), "a", { continueWindows: 2 }), /does not apply.*standard cadence/i);
@@ -169,14 +216,45 @@ test("one-minute windows require a delivered brief flyby, never hidden proximity
   assert.throws(() => S.validateCommands(w, "a", { duration: 60 }), /imminent brief flyby/);
   const c = { id: "delivered", ownerId: a.id, kind: "track", layer: a.layer, x: a.x + 10000, y: a.y,
     vx: -100, vy: 0, epoch: 0, deliveredAt: 0, receivedAt: 0, observations: 4 };
-  w.intel.a.contacts.push(c);
+  deliverContact(w, c);
   assert.equal(S.observe(w, "a").flybyWindows.length, 1);
   assert.equal(S.observe(w, "b").flybyWindows.length, 0);
   assert.equal(S.validateCommands(w, "a", { duration: 60 }).duration, 60);
+  w.planningSchedule.a.midWindowWakes = 3;
+  assert.throws(() => S.validateCommands(w, "a", { duration: 60 }), /No mid-window wakes remain/);
+  w.planningSchedule.a.midWindowWakes = 0;
+  w.time = 540;
+  assert.throws(() => S.validateCommands(w, "a", { duration: 60 }), /next brief-flyby tick is the shared sync boundary/);
+  w.time = 0;
   for (const duration of [1, 30, 180, 599]) assert.throws(() => S.validateCommands(w, "a", { duration }));
   assert.throws(() => S.validateCommands(w, "a", { duration: 60, continueWindows: 2 }));
   c.vx = 0; c.x = a.x + 500;
+  deliverContact(w, c);
   assert.equal(S.observe(w, "a").flybyWindows.length, 0);
+});
+test("a requested brief flyby uses one private wake despite rounding below its tick", async t => {
+  const w = world(), a = w.ships[0], review = S.Captains.review, wakeTime = 60 - 1e-11;
+  S.Captains.review = async (...args) => {
+    const result = await review(...args);
+    if (w.time === 60) w.time = wakeTime;
+    return result;
+  };
+  t.after(() => { S.Captains.review = review; });
+  deliverContact(w, { id: "delivered-pass", ownerId: a.id, kind: "track", layer: a.layer,
+    x: a.x + 10000, y: a.y, vx: -100, vy: 0, epoch: 0, deliveredAt: 0, receivedAt: 0, observations: 4 });
+  S.applyCommands(w, "a", { duration: 60 });
+  S.applyCommands(w, "b", { duration: 600 });
+  await S.advance(w, 600);
+  assert.equal(w.time, wakeTime);
+  assert.deepEqual([w.planningSchedule.a.nextSyncAt, w.planningSchedule.a.midWindowWakes, w.planningSchedule.b.awaiting],
+    [600, 1, false]);
+  const observation = S.observe(w, "a");
+  assert.equal(observation.rollout.stopReason, "brief-flyby");
+  const Play = require("../play-state.js");
+  const { window } = Play.decisionTurnBrief(Play.commander(observation)).history;
+  assert.deepEqual([window.wake, window.wakeAt, window.nextSyncAt, window.midWindowWakesRemaining],
+    ["brief-flyby", wakeTime, 600, 2]);
+  assert.equal(window.originalEventAt, undefined, "a requested review has no evidence trigger epoch");
 });
 test("finishing a queued plan stops quiet continuation at the boundary", async () => {
   const w = world();
@@ -185,7 +263,7 @@ test("finishing a queued plan stops quiet continuation at the boundary", async (
   consent(w, 6); await S.advance(w, 600);
   assert.equal(w.time, 600);
   assert.equal(w.ships[0].flightProgress.status, "complete");
-  assert.equal(w.lastAdvance.windowsExecuted, 1);
+  assert.equal(S.observe(w, "a").rollout.windowsExecuted, 1);
   await assert.rejects(S.advance(w, 180), /Fixed planning/);
 });
 for (const tactical of [false, true]) test(`own failure coalesces at the commander floor and does not repeat (${tactical ? "tactical" : "strategic"})`, async () => {
@@ -250,7 +328,7 @@ test("tactical fixed rounds retain integration and source reconstruction", async
   assert.equal(hash((await replayRecord(saved, S)).world), hash(w));
 });
 test("dense combat retains generated historical IDs and resumes exactly without requiring fragmentation", async () => {
-  const w = S.create(1573, 12, { rulesVersion: 19, decisionCadence: "fixed-planning" });
+  const w = S.create(1573, 12, { rulesVersion: 21, decisionCadence: "fixed-planning" });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.speed = 0; S.deploy(w, side, plan);
@@ -271,7 +349,7 @@ test("dense combat retains generated historical IDs and resumes exactly without 
   assert.ok([...ids].every(id => w.tacticalFrame.contacts.some(c => c.id === id)));
 });
 test("a relayed bearing sweeping past one target keeps one source-frame contact", async () => {
-  const w = S.create(1573, 12, { rulesVersion: 19, decisionCadence: "fixed-planning" });
+  const w = S.create(1573, 12, { rulesVersion: 21, decisionCadence: "fixed-planning" });
   for (const side of ["a", "b"]) {
     // 7ae9cbf ends a match without capture hardware at once, and armed escorts would disable each
     // other's drives; this sensing fixture flies unarmed sensor hulls that can still capture.
@@ -294,7 +372,7 @@ test("a relayed bearing sweeping past one target keeps one source-frame contact"
 });
 test("the largest default fleets pass at close range within the scaled live-contact limit", async () => {
   const { LIMITS } = require("../combat-model.js");
-  const w = S.create(1573, 12, { rulesVersion: 19, budget: 300, deploymentBudgetPolicy: "exact-v1", decisionCadence: "fixed-planning" });
+  const w = S.create(1573, 12, { rulesVersion: 21, budget: 300, deploymentBudgetPolicy: "exact-v1", decisionCadence: "fixed-planning" });
   for (const side of ["a", "b"]) { const plan = S.observe(w, side).plan; plan.speed = 0; S.deploy(w, side, plan); }
   const a = w.ships.filter(s => s.side === "a"), b = w.ships.filter(s => s.side === "b");
   assert.ok(a.length > 14 && b.length === a.length);
@@ -314,44 +392,19 @@ test("the largest default fleets pass at close range within the scaled live-cont
   assert.ok(peak > LIMITS.maxContacts, `peak ${peak} exercises more than the fixed six-hull limit`);
   assert.ok(peak < limit, `peak ${peak} live contacts within limit ${limit}`);
 });
-test("damage policy is opt-in, one-shot, local-hardware based, and cancels independent capture tasks", () => {
-  const w = world(), a = w.ships[0], drive = a.inventory.find(m => m.type === "drive"), cap = a.inventory.find(m => m.type === "capture");
-  S.applyCommands(w, "a", { groups: [{ shipIds: [a.id], damageResponse: { hpLoss: 2, heading: .5 } }] });
-  cap.captureState = { flight: { mode: "capture", bodyId: w.bodies[1].id } };
-  drive.hp -= 1; S.afterStep(w, .05); assert.equal(a.flight.mode, "coast");
-  drive.hp -= 1; S.afterStep(w, .05);
-  assert.equal(a.flight.mode, "escape"); assert.equal(a.flight.heading, .5);
-  assert.equal(cap.captureState, undefined);
-  assert.equal(w.events.filter(e => e.type === "damage-response").length, 1);
-  const started = a.flight.startedAt;
-  drive.hp -= 1; S.afterStep(w, .05);
-  assert.equal(a.flight.startedAt, started);
-  assert.equal(S.observe(w, "b").events.some(e => e.type === "damage-response"), false);
-  S.applyCommands(w, "a", { groups: [{ shipIds: [a.id], damageResponse: null }] });
-  assert.equal(a.damageResponse, null);
-});
-test("a damage withdrawal survives tactical frame imports and journal reconstruction", async () => {
+test("a retired damageResponse order is rejected without changing standing orders", () => {
   const w = world(), a = w.ships[0];
-  S.applyCommands(w, "a", { groups: [{ shipIds: [a.id], damageResponse: { hpLoss: 2, heading: 1 } }] });
-  a.inventory.find(m => m.type === "drive").hp -= 2;
-  await B.enter(w, S, [[a.id, w.ships[1].id]]);
-  const restored = S.clone(w);
-  consent(w); consent(restored);
-  await S.advance(w, 600); await S.advance(restored, 600);
-  assert.equal(hash(w), hash(restored));
-  assert.equal(a.flight.mode, "escape");
-  assert.equal(a.damageResponse.triggeredAt, .5);
-  assert.ok(a.vy > 0);
-  assert.equal(w.turnReport.sides.a.counts["damage-response"], 1);
-  const split = { reconfigure: [{ kind: "separate", shipId: a.id,
-    moduleIds: [a.inventory.find(m => m.type === "drive").id], childId: "a-child" }] };
-  S.applyCommands(w, "a", split);
-  assert.equal(w.ships.find(s => s.id === "a-child").damageResponse, undefined);
+  const before = hash(w);
+  assert.throws(() => S.applyCommands(w, "a", { groups: [{ shipIds: [a.id],
+    flight: { mode: "coast" }, damageResponse: { hpLoss: 2, heading: .5 } }] }), { code: "INVALID_COMMAND" });
+  assert.equal(hash(w), before);
 });
 test("long-turn counts survive event-ring overflow; forecasts label unchecked later goals", async () => {
   const w = world();
-  consent(w); await S.advance(w, 600);
-  for (let i = 0; i < 701; i++) S.record(w, "combat-fire", { side: "a", shipId: "a-1", at: i });
+  consent(w);
+  await S.advance(w, 600, { onExecutionWindow() {
+    for (let i = 0; i < 701; i++) S.record(w, "combat-fire", { side: "a", shipId: "a-1", at: i / 2 });
+  } });
   assert.equal(w.events.length, 500);
   assert.equal(S.observe(w, "a").turnReport.counts["combat-fire"], 701);
   assert.equal(S.observe(w, "b").turnReport.counts["combat-fire"], undefined);

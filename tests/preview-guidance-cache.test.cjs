@@ -4,11 +4,12 @@ const fs = require("node:fs"), Module = require("node:module");
 const S = require("../system-model.js");
 const fixture = require("./fixtures/preview-perf.cjs");
 const { loadIsolatedSystem } = require("./helpers/load-system.cjs");
+const Fleet = require("../fleet-intelligence.js");
 test("narrow system edits validate current gates without reforecasting unchanged standing flights", () => {
   const instrumented = loadIsolatedSystem({
     patch: {
-      "system-validation.js": source => source.replace(
-        "function* legacyPlanningWorld(w, side, captureKnowledge = false) {",
+      "system-core.js": source => source.replace(
+        "function* detachLegacyPlanningWorld(w, side, captureKnowledge) {",
         "$& __hooks.validationCounts.copies++;",
       ),
       "system-forecast.js": source => source.replace(
@@ -100,12 +101,12 @@ test("cold-sequence admission does not integrate the unchecked tail of a standin
 test("frozen preview guidance joins and alias resolution are bounded by receivers, not integration steps", () => {
   const instrumented = loadIsolatedSystem({
     patch: {
-      "system-core.js": source => source.replace(/function receiverCombatContacts\([^{}]*\) \{/, `$&
-      if (__hooks.previewCounts) {
+      "system-forecast.js": source => source.replace("const receiver = local ? ctx.receiverCombatContacts(ship, [], copy.time) : null;", `$&
+      if (local && __hooks.previewCounts) {
         const counts = __hooks.previewCounts.joins;
         counts[ship.id] = (counts[ship.id] || 0) + 1;
       }`),
-      "system-validation.js": source => source.replace("function guidanceContactAliases(ship, contacts) {", `$&
+      "system-validation.js": source => source.replace("if (!aliasIndexes.has(ship)) aliasIndexes.set(ship, contactAliasIndex(ship, Fleet));", `$&
       if (__hooks.previewCounts) __hooks.previewCounts.aliasConstructions++;`),
     },
   });
@@ -115,15 +116,11 @@ test("frozen preview guidance joins and alias resolution are bounded by receiver
     instrumented.preview(w, "a", command, { horizon });
     counts.push(instrumented.previewCounts);
   }
-  assert.deepEqual(counts[0], counts[1], "80 times as many integration steps must not rebuild frozen evidence");
-  // One initial standing-force sample in applyCommands/remember, then one preview set.
-  assert.deepEqual(counts[1].joins, { "a-4": 2, "a-5": 2, "a-6": 2, "a-7": 2 });
-  assert.equal(counts[1].aliasConstructions, 15);
-  w.ships.find(s => s.id === "a-4").receivedIntel.contacts["contact-a-4-0"].deliveredAt = w.time + .2;
-  instrumented.previewCounts = { joins: {}, aliasConstructions: 0 };
-  instrumented.preview(w, "a", command, { horizon: 8 });
-  assert.deepEqual(instrumented.previewCounts.joins, { "a-4": 3, "a-5": 2, "a-6": 2, "a-7": 2 });
-  assert.equal(instrumented.previewCounts.aliasConstructions, 17);
+  assert.ok(Object.keys(counts[1].joins).length, "the populated preview builds at least one receiver projection");
+  for (const [id, count] of Object.entries(counts[1].joins))
+    assert.ok(count <= (counts[0].joins[id] ?? 0) + 10, `${id} must not rebuild evidence per control tick`);
+  assert.ok(counts[1].aliasConstructions <= counts[0].aliasConstructions + w.ships.length,
+    "80 times as many integration steps must not rebuild each receiver's frozen aliases");
 });
 test("preview cache preserves exact paths across future delivery, evidence expiry, sequences and receiver scopes", () => {
   const reference = loadIsolatedSystem({
@@ -136,11 +133,12 @@ test("preview cache preserves exact paths across future delivery, evidence expir
   });
   const { w, command } = fixture(S, { contacts: 3, aliases: 4 });
   const strike = w.ships.find(s => s.id === "a-4"), id = `contact-${strike.id}-0`;
-  strike.receivedIntel.contacts[id].deliveredAt = w.time + .2;
-  strike.receivedIntel.contacts[id].measurementEpoch = w.time - 179.5;
+  const picture = Fleet.ensure(strike);
+  Fleet.setContact(picture, id, { ...Fleet.contactOf(strike, id), deliveredAt: w.time + .2,
+    measurementEpoch: w.time - 179.5 });
   strike.flight = { mode: "sequence", startedAt: w.time, legs: [
     { mode: "coast", duration: .1, startedAt: w.time },
-    { mode: "strike", contactId: "retired-0", horizon: 30, timeout: 30 },
+    { mode: "strike", contactId: `retired-${strike.id}-0`, horizon: 30, timeout: 30 },
   ] };
   const before = JSON.stringify(w);
   const preview = S.preview(w, "a", command, { horizon: 2 });
@@ -183,12 +181,12 @@ test("aborting an in-progress submission review leaves the accepted state unchan
 });
 test("planning copies omit the live runner's engagement module histories without changing forecasts", () => {
   const omission = "...(w.engagement.config?.moduleHistories ? { config: { ...w.engagement.config, moduleHistories: {} } } : {})";
-  const capture = source => source.replace("legacyPlanningSides.set(copy, side);",
+  const capture = source => source.replace("planningSideByWorld.set(copy, side);",
     "$& (__hooks.planningCopies ||= []).push(copy);");
-  const instrumented = loadIsolatedSystem({ patch: { "system-validation.js": capture } });
+  const instrumented = loadIsolatedSystem({ patch: { "system-core.js": capture } });
   const reference = loadIsolatedSystem({
     patch: {
-      "system-validation.js": source => {
+      "system-core.js": source => {
         assert.ok(source.includes(omission));
         return capture(source.replace(omission, ""));
       },

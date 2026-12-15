@@ -15,8 +15,6 @@ function config(count = 1, modules = { drive: 1, sensor: 1, laser: 1 }) {
       controller: { type: "coast", cadence: .025, parameters: {} }, orders: G.defaultOrders() });
     b.orders.laser.enabled = false;
   });
-  for (const team of ["friendly", "enemy"]) c.friendlyKnowledgeByTeam[team] = c.bodies.filter(b => b.team === team)
-    .map(b => ({ id: b.id, x: b.x, y: b.y, vx: b.vx, vy: b.vy, radius: b.radius, epoch: 0 }));
   return c;
 }
 test("continuous diagnostics exceed finite event cap per order, retain every tick, and reconstruct exactly", async () => {
@@ -95,10 +93,11 @@ test("a dense 0.05-second reciprocal sensor encounter streams a legal 60-second 
   });
   const runner = C.createInteractiveRun(c); await runner.start();
   const chunk = await runner.advance({}, 60);
-  assert.ok(chunk.events.length > C.LIMITS.maxEvents);
   assert.equal(chunk.events.filter(e => e.type === "guidance").length, 12 * 1200);
+  assert.ok(chunk.observations.filter(e => !e.transport).length > 1000, "exercise real dense reciprocal sensing");
   assert.ok(chunk.events.some(e => e.type === "report-delivered"));
-  assert.ok(chunk.observations.some(e => e.transport === "em"));
+  assert.ok(!chunk.observations.some(e => e.transport === "em" && !e.observationId),
+    "forwarding never invents independent measurements");
   runner.close();
 });
 test("receipt-only diagnostics preserve physical frames, delivered evidence, and every selected receipt", async () => {

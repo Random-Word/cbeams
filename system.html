@@ -9,49 +9,80 @@
 <link rel="stylesheet" href="tactical-ui.css">
 </head>
 <body data-instrument="system" class="pre-game">
-<nav class="corner-controls" aria-label="Menu and help">
-  <button data-glossary>Help</button>
-  <details class="instrument-menu" id="setupOptions"><summary data-menu-icon aria-label="Menu">Menu</summary><div class="menu-content">
+<nav class="corner-controls" aria-label="Menu and help" data-hud-obstacle>
+  <button id="helpToggle" data-glossary>Help</button>
+  <details class="instrument-menu" id="setupOptions"><summary data-menu-icon aria-label="Menu">Menu</summary><div class="menu-content dialog-frame">
+    <button id="menuMain" type="button" data-match-only>Main menu</button>
     <button data-open-dialog="scenarioDialog">New game…</button>
     <button data-open-dialog="loadGameDialog">Load game…</button>
-    <button id="menuTutorial" data-tip="Start the Ember Watch tutorial">Tutorial</button>
+    <button id="menuTutorial" aria-haspopup="dialog" aria-controls="tutorialDialog" data-tip="Choose a tactical simulation">Tutorial</button>
     <button data-open-dialog="displayDialog">Settings</button>
     <a href="/replays.html" aria-label="Replays">Replays</a>
-    <button id="openInviteDialog" hidden>Invite Player B…</button>
-    <button id="copyOpponentLink" data-tip="Share only with Player B." aria-live="polite" hidden>Copy invite link</button>
-    <button id="openOpponent" hidden>Open other player in a new tab</button>
-    <button id="downloadOpponent" type="button" hidden>Save other player's credential</button>
-    <button class="menu-secondary" data-open-dialog="evidenceDialog">Observation log</button>
-    <details id="menuVessels"><summary>Select vessels</summary><div id="ships"></div></details>
-    <button id="openConcession" hidden>Concede match…</button>
-    <details id="menuTools"><summary>Tools</summary><div>
+    <button data-menu-match id="openInviteDialog" hidden>Invite Player B…</button>
+    <button data-menu-match id="copyOpponentLink" data-tip="Share only with Player B." aria-live="polite" hidden>Copy invite link</button>
+    <button data-menu-match id="openOpponent" hidden>Open other player in a new tab</button>
+    <button data-menu-match id="downloadOpponent" type="button" hidden>Save other player's credential</button>
+    <button data-menu-match data-match-only data-open-dialog="evidenceDialog">Observation log</button>
+    <details data-menu-match data-match-only id="menuVessels"><summary>Select vessels</summary><div id="ships"></div></details>
+    <details data-menu-match id="menuTools"><summary>Tools</summary><div>
       <a id="openPatternWorkshop" href="/pattern-workshop.html" target="_blank" rel="noopener">Pattern workshop</a>
       <a href="/game.html">Tactical laboratory</a>
-      <button data-glossary>Help</button>
     </div></details>
+    <button id="openConcession" hidden>Concede match…</button>
   </div></details>
 </nav>
 <dialog id="concessionDialog" class="instrument-dialog" aria-labelledby="concessionTitle" aria-describedby="concessionWarning">
-  <h2 id="concessionTitle">Concede this match?</h2>
-  <p id="concessionWarning">This is irreversible. The opponent wins immediately. Extraction scores, cargo and simulation time will not change.</p>
-  <button id="cancelConcession" autofocus>Keep playing</button>
-  <button id="confirmConcession">Concede — opponent wins</button>
+  <header class="dialog-header"><h2 id="concessionTitle">Concede this match?</h2></header>
+  <p id="concessionWarning" class="dialog-warning">This is irreversible. The opponent wins immediately. Extraction scores, cargo and simulation time will not change.</p>
+  <footer class="dialog-footer">
+    <button id="cancelConcession" class="dialog-ghost" autofocus>Keep playing</button>
+    <button id="confirmConcession" class="dialog-danger">Concede — opponent wins</button>
+  </footer>
 </dialog>
 <dialog id="patternTestDialog" class="instrument-dialog" aria-labelledby="patternTestTitle">
   <form id="patternTestForm">
-    <h2 id="patternTestTitle">Pattern skirmish</h2>
+    <header class="dialog-header"><h2 id="patternTestTitle">Pattern skirmish</h2></header>
     <div class="pattern-fields">
       <output id="testPatternName"></output>
       <label>Seed <input id="patternTestSeed" type="number" value="1573" min="0" max="4294967295" required></label>
       <label>Side <select id="patternTestSide"><option value="a">Defender</option><option value="b">Attacker</option></select></label>
       <label>Budget <input id="patternTestBudget" type="number" value="125" min="25" max="300" step="5" required></label>
       <output id="patternTestError" role="alert"></output>
-      <div class="pattern-actions"><button type="submit" id="assemblePatternTest">Assemble test</button><a id="cancelPatternTest" href="/pattern-workshop.html">Workshop</a></div>
     </div>
+    <footer class="dialog-footer">
+      <a id="cancelPatternTest" class="dialog-ghost" href="/pattern-workshop.html">Workshop</a>
+      <button type="submit" id="assemblePatternTest" class="dialog-primary">Assemble test</button>
+    </footer>
   </form>
 </dialog>
+<dialog id="tutorialDialog" class="instrument-dialog" aria-labelledby="tutorialDialogTitle">
+  <header class="dialog-header">
+    <h2 id="tutorialDialogTitle">Tactical Simulations</h2>
+    <button type="button" class="dialog-close" data-close-dialog aria-label="Close tactical simulations"></button>
+  </header>
+  <ol id="tutorialChoices"></ol>
+</dialog>
+<dialog id="tutorialCompleteDialog" class="instrument-dialog" aria-labelledby="tutorialCompleteTitle" aria-describedby="tutorialCompleteStatus">
+  <header class="dialog-header">
+    <div>
+      <div id="tutorialCompleteStatus">Simulation complete</div>
+      <h2 id="tutorialCompleteTitle"></h2>
+    </div>
+  </header>
+  <button type="button" class="primary" id="tutorialCompleteNext" hidden></button>
+  <footer class="dialog-footer tutorial-complete-actions">
+    <div class="dialog-action-group">
+      <button type="button" class="dialog-ghost" id="tutorialCompleteReplay">Replay simulation</button>
+      <button type="button" class="dialog-ghost" id="tutorialCompleteKeep">Keep playing</button>
+    </div>
+    <button type="button" class="dialog-ghost" id="tutorialCompleteMenu">Main menu</button>
+  </footer>
+</dialog>
 <dialog id="scenarioDialog" class="instrument-dialog new-game-dialog" aria-labelledby="setupTitle">
-  <h2 id="setupTitle">New game</h2>
+  <header class="dialog-header">
+    <h2 id="setupTitle">New game</h2>
+    <button type="button" data-close-dialog class="dialog-close" aria-label="Close new game"></button>
+  </header>
   <form id="newGameForm" novalidate>
     <div class="setup-row">
       <label for="pointsBudget">Fleet points</label>
@@ -100,11 +131,6 @@
       <label for="objectiveVisibility">Relic sites</label>
       <select id="objectiveVisibility" data-tip="Public starting sites qualify for capture without survey. They do not reveal current occupancy, opposing hulls or mobile cargo."><option value="public-v1">Public</option><option value="hidden-v1">Hidden</option></select>
     </div>
-    <details id="fleetExamples"><summary data-tip="Fixed hand-designed doctrines at this budget. Choosing is reference only; loading never deploys or chooses missions.">Fleet catalogue</summary>
-      <label>Doctrine<select id="fleetExample"><option value="">Default fleet</option></select></label>
-      <div id="fleetExampleDetail"></div>
-      <button id="loadFleetExample" type="button" aria-disabled="true" data-tip="Available during unsealed assembly.">Load fleet</button>
-    </details>
     <div class="setup-row">
       <span id="gameTimeLimitLabel">Game time limit</span>
       <div>
@@ -141,23 +167,22 @@
       <label for="opponent">Opponent</label>
       <div><select id="opponent" aria-describedby="opponentError">
         <option value="external">Human</option>
-        <option value="invite">Invite friend (one-time link)</option>
-        <option value="heuristic">Built-in autopilot</option>
         <option value="ai" disabled data-tip="Checking the server's AI runtime and credentials.">AI commander</option>
       </select>
       <small id="opponentError" class="setup-field-error" role="alert" hidden></small>
       </div>
     </div>
-    <div id="opponentModelRow" class="setup-row setup-unavailable">
-      <label for="opponentModel">AI model</label>
+    <div id="opponentDifficultyRow" class="setup-row setup-unavailable">
+      <label for="opponentDifficulty">AI difficulty</label>
       <div>
-        <select id="opponentModel" aria-disabled="true" aria-describedby="opponentModelReason" data-tip="Only for AI commander.">
-          <option value="gpt-6-luna" data-tip="GPT-6 Luna · lower cost; the inexpensive default.">Luna</option>
-          <option value="gpt-6.2-sol" data-tip="GPT-6.2 Sol · higher cost than Luna.">Sol</option>
-          <option value="claude-sonnet-5.5" data-tip="Claude Sonnet 5.5 · higher cost than Luna.">Sonnet 5.5</option>
+        <select id="opponentDifficulty" aria-disabled="true" aria-describedby="opponentDifficultyReason" data-tip="Only for AI commander.">
+          <option value="easy" data-tip="Easy · Terra 6.1 — lower cost.">Easy</option>
+          <option value="normal" selected data-tip="Normal · Sol 6.2 — standard cost.">Normal</option>
+          <option value="hard" data-tip="Hard · Neon 4 — higher cost.">Hard</option>
+          <option value="expert" data-tip="Expert · Astra 6.2 — highest cost.">Expert</option>
         </select>
-        <span id="opponentModelReason" hidden>Only for AI commander.</span>
-        <small id="opponentModelError" class="setup-field-error" role="alert" hidden></small>
+        <span id="opponentDifficultyReason" hidden>Only for AI commander.</span>
+        <small id="opponentDifficultyError" class="setup-field-error" role="alert" hidden></small>
       </div>
     </div>
     <details id="setupAdvanced" class="setup-advanced">
@@ -181,66 +206,84 @@
       </div>
     </details>
     <p id="setupError" class="setup-error" role="alert" hidden></p>
-    <footer class="setup-footer">
-      <div><button type="button" class="text-button" data-close-dialog aria-label="Cancel new game">Cancel</button>
-        <button type="button" id="newInviteMatch" data-tip="Start this match and generate a one-time Player B invite link.">Invite friend</button>
-        <button id="newMatch" type="submit">Start game</button></div>
+    <footer class="dialog-footer setup-footer">
+      <div class="dialog-action-group">
+        <button type="button" class="text-button dialog-ghost" data-close-dialog aria-label="Cancel new game">Cancel</button>
+        <button type="button" class="dialog-ghost" id="newInviteMatch" data-tip="Start this match and generate a one-time Player B invite link.">Invite friend</button>
+      </div>
+      <button class="dialog-primary" id="newMatch" type="submit">Start game</button>
     </footer>
   </form>
 </dialog>
 <dialog id="loadGameDialog" class="instrument-dialog match-dialog" aria-labelledby="loadGameTitle">
-  <button type="button" data-close-dialog class="dialog-close" aria-label="Close Load game"></button>
-  <h2 id="loadGameTitle">Load game</h2>
+  <header class="dialog-header">
+    <h2 id="loadGameTitle">Load game</h2>
+    <button type="button" data-close-dialog class="dialog-close" aria-label="Close Load game"></button>
+  </header>
   <section aria-labelledby="recentMatchesTitle">
     <h3 id="recentMatchesTitle">Recent games</h3>
     <div id="recentMatchesList"></div>
   </section>
   <form id="joinInviteForm" class="match-section">
     <label for="joinInviteInput">Join by invite link</label>
-    <div class="match-field">
-      <input id="joinInviteInput" type="text" placeholder="Paste invite link" autocomplete="off" spellcheck="false" maxlength="1024" required>
-      <button id="joinInviteBtn" class="primary" type="submit">Join</button>
-    </div>
+    <input id="joinInviteInput" type="text" placeholder="Paste invite link" autocomplete="off" spellcheck="false" maxlength="1024" required>
   </form>
-  <div class="match-section match-actions">
-    <button id="loadCredential" type="button">Load credential file…</button>
-    <button id="saveOwnCredential" type="button" hidden>Save my credential</button>
-    <input id="credentialFile" type="file" accept="application/json,.json" hidden>
-  </div>
   <p id="loadGameError" class="setup-error" role="alert" hidden></p>
+  <footer class="dialog-footer">
+    <div class="dialog-action-group">
+      <button id="loadCredential" class="dialog-ghost" type="button">Load credential file…</button>
+      <button id="saveOwnCredential" class="dialog-ghost" type="button" hidden>Save my credential</button>
+    </div>
+    <input id="credentialFile" type="file" accept="application/json,.json" hidden>
+    <button id="joinInviteBtn" class="primary dialog-primary" type="submit" form="joinInviteForm">Join</button>
+  </footer>
 </dialog>
 <dialog id="inviteDialog" class="instrument-dialog match-dialog" aria-labelledby="inviteTitle">
-  <button type="button" data-close-dialog class="dialog-close" aria-label="Close Player B invite"></button>
-  <h2 id="inviteTitle">Invite Player B</h2>
+  <header class="dialog-header">
+    <h2 id="inviteTitle">Invite Player B</h2>
+    <button type="button" data-close-dialog class="dialog-close" aria-label="Close Player B invite"></button>
+  </header>
   <output id="inviteStatus" role="status"></output>
   <input id="inviteUrlField" class="match-url" aria-label="Player B invite link" type="text" readonly hidden>
   <p id="inviteError" class="setup-error" role="alert" hidden></p>
-  <footer class="match-section match-actions">
-    <button id="copyInviteDialogBtn" class="primary" type="button">Copy invite link</button>
-    <button id="regenerateInviteBtn" type="button">Regenerate link</button>
-    <button type="button" class="text-button" data-close-dialog>Done</button>
+  <footer class="dialog-footer">
+    <div class="dialog-action-group">
+      <button type="button" class="text-button dialog-ghost" data-close-dialog>Done</button>
+      <button id="regenerateInviteBtn" class="dialog-ghost" type="button">Regenerate link</button>
+    </div>
+    <button id="copyInviteDialogBtn" class="primary dialog-primary" type="button">Copy invite link</button>
   </footer>
 </dialog>
 <dialog id="displayDialog" class="instrument-dialog" aria-labelledby="settingsTitle">
-  <button data-close-dialog class="dialog-close" aria-label="Close settings"></button>
-  <h2 id="settingsTitle">Settings <span class="help-hint" tabindex="0" aria-label="Gateway and vector shortcuts" data-tip="Double-click a gateway to view its other side. Shift+V opens assembly vector precision. Hold V to dictate to Adjutant.">?</span></h2>
+  <header class="dialog-header">
+    <h2 id="settingsTitle">Settings <span class="help-hint" tabindex="0" aria-label="Gateway, vector and Live voice shortcuts" data-tip="Double-click a gateway to view its other side. Shift+V opens assembly vector precision. Press V to toggle Adjutant Live voice.">?</span></h2>
+    <button data-close-dialog class="dialog-close" aria-label="Close settings"></button>
+  </header>
   <fieldset id="voiceSettingsOptions">
     <legend>Adjutant audio</legend>
     <label><input type="checkbox" data-pref="autoSpeak">Auto-speak Adjutant</label>
     <label><input type="checkbox" data-pref="muted">Mute audio</label>
     <label><input type="checkbox" data-pref="captainVoices">Captain radio callouts</label>
   </fieldset>
+  <div id="playbackOptions">
+    <label data-tip="Automatically replay each resolved turn from start to NOW. Disable to jump straight to NOW.">Auto-play resolved turns<input type="checkbox" id="autoPlayTurns"></label>
+    <label>Combat playback sounds<input type="checkbox" id="combatSfx"></label>
+  </div>
   <div id="overlayOptions"></div>
   <div id="shortcutOptions"></div>
-  <button id="resetShortcuts">Reset display and shortcuts</button>
+  <form method="dialog" class="dialog-footer">
+    <button type="button" id="resetShortcuts" class="dialog-ghost">Reset display and shortcuts</button>
+    <button class="dialog-primary">Done</button>
+  </form>
 </dialog>
 <dialog id="flightPrecisionDialog" class="instrument-dialog" aria-label="Manoeuvre precision">
-  <button data-close-dialog class="dialog-close" aria-label="Close manoeuvre precision"></button>
-  <h2 id="legTitle">Manoeuvre</h2>
+  <header class="dialog-header">
+    <h2 id="legTitle">Manoeuvre</h2>
+    <button data-close-dialog class="dialog-close" aria-label="Close manoeuvre precision"></button>
+  </header>
   <div id="legPrecisionFields" class="fields"></div>
-  <p>Legs run in order. Changing a duration moves later legs. Goal legs wait for their arrival condition; their timeout is a deadline, not a scheduled burn time.</p>
 </dialog>
-<section id="vectorDialog" class="arrival-editor" aria-label="Arrival vector precision" hidden>
+<section id="vectorDialog" class="arrival-editor" aria-label="Arrival vector precision" data-hud-obstacle hidden>
   <header><h2 id="vectorTitle">Arrival vector</h2><button id="closeArrivalPrecision" class="icon-button" aria-label="Close vector editor"></button></header>
   <div class="fields" id="arrivalVectorFields">
     <label for="arrival">Entry bearing (°)<input id="arrival" type="number" step="any" aria-describedby="arrivalError"></label>
@@ -270,9 +313,36 @@
     <output id="hullPlacementError" class="arrival-error" role="status"></output>
   </div>
 </section>
-<div id="status" role="status" aria-live="polite"><span id="phaseReadout"></span><span id="timeLimitCountdown" tabindex="0" hidden><svg class="glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></svg><span id="timeLimitRemaining"></span></span><button id="aiOpponentStatus" type="button" hidden></button><div id="timeLimitOutcome" hidden></div></div>
-<div id="error" role="alert" hidden><div id="incidentChips" class="incident-chips" hidden></div><details id="errorDetails" class="error-details" open><summary id="errorDetailsSummary"></summary><span id="errorMessage"></span></details><button id="orbitRecovery" type="button" hidden></button></div>
-<section id="arrivalSolver" class="arrival-solver" aria-label="Arrival plan review" hidden>
+<div id="status" role="status" aria-live="polite" data-hud-obstacle>
+  <span id="phaseReadout"></span><span id="timeLimitCountdown" tabindex="0" hidden><svg class="glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></svg><span id="timeLimitRemaining"></span></span><button id="aiOpponentStatus" type="button" hidden></button>
+  <div id="timeLimitOutcome" hidden></div>
+  <div id="postMatchActions" role="group" aria-label="Match actions" hidden>
+    <button id="postMatchMainMenu" class="primary" type="button">Main menu</button>
+    <button id="postMatchNextTutorial" type="button" hidden>Next simulation</button>
+    <button id="postMatchRestartTutorial" type="button" hidden>Restart simulation</button>
+    <a id="postMatchReplay">Watch replay</a>
+  </div>
+</div>
+<div id="error" role="alert" data-hud-obstacle hidden><div id="incidentChips" class="incident-chips" hidden></div><details id="errorDetails" class="error-details" open><summary id="errorDetailsSummary"></summary><span id="errorMessage"></span></details></div>
+<dialog id="siteCourse" class="instrument-dialog" aria-labelledby="courseTitle" data-hud-obstacle>
+  <div class="course-heading">
+    <strong id="courseTitle"></strong>
+    <button id="courseBasis" type="button" class="icon-button" aria-label="Route estimate assumptions">?</button>
+    <button id="courseClose" type="button" class="icon-button" aria-label="Cancel route preview"></button>
+  </div>
+  <div id="courseChoices" hidden>
+    <div class="course-columns"><span id="courseExits"></span><span>Gates</span><span id="courseETA"></span><span id="courseMetric"></span></div>
+    <div id="courseOptions" role="radiogroup" aria-label="Public gateway routes"></div>
+    <div id="courseShips"></div>
+  </div>
+  <div id="courseExcluded"></div>
+  <div id="courseStatus" role="status"></div>
+  <footer class="dialog-footer">
+    <button id="courseCancel" type="button" class="dialog-ghost">Cancel</button>
+    <button id="courseStage" type="button" class="dialog-primary">Stage flights</button>
+  </footer>
+</dialog>
+<section id="arrivalSolver" class="arrival-solver" aria-label="Arrival plan review" data-hud-obstacle hidden>
   <div class="arrival-solver-heading"><strong id="arrivalSolverTarget"></strong><button id="closeArrivalSolver" class="icon-button" aria-label="Close arrival plan">×</button></div>
   <label><span>Objective <span id="quietMetric" tabindex="0" aria-label="Arrival search and Quiet metric" data-tip="Search: three supported entry bearings, three speeds and public gateway pairs; at most three engine forecasts after deployment. Quiet minimises a geometric velocity-change proxy before deployment, then the engine's full-horizon propulsive Δv weighted 1–2× by sampled proximity to the opposing public arc. Thrust/burn duration generate propulsion emissions; this is a burn-work proxy, not signature or detection probability. No hidden sensors are consulted.">ⓘ</span></span><select id="arrivalObjective"><option value="time">Least time</option><option value="dv">Least Δv</option><option value="quiet">Quiet</option></select></label>
   <output id="arrivalProposal"></output>
@@ -281,47 +351,24 @@
   <footer><button id="acceptArrival" aria-label="Accept entry and retain first-turn draft">Accept</button><button id="discardArrival" class="icon-button" aria-label="Discard arrival proposal">×</button></footer>
 </section>
 <main>
-  <aside class="planner">
+  <aside class="planner" data-hud-obstacle>
     <section id="deployment" hidden>
       <div class="instrument-heading"><h2>Assemble</h2><p id="budget" class="budget-readout"></p>
         <div class="assembly-history"><button id="undoFleet" aria-label="Undo assembly"></button><button id="redoFleet" aria-label="Redo assembly"></button></div></div>
       <div id="deploymentBudgetWarning" class="assembly-budget-warning" hidden><button id="refundExcess" type="button">Choose modules to refund…</button></div>
       <div class="assembly-option-row">
-        <div class="fleet-doctrine-picker" role="group" aria-label="Fleet doctrines">
-          <select id="assemblyDoctrine" aria-label="Fleet doctrine"><option value="">Fleet doctrine…</option></select>
-          <button id="doctrineHelp" class="icon-button" type="button" aria-label="Doctrine hardware and tactics"></button>
-          <button id="loadAssemblyDoctrine" class="icon-button" type="button" aria-label="Load editable doctrine" aria-disabled="true"></button>
-        </div>
-        <details id="patternKit" hidden>
-          <summary class="icon-button" aria-label="Pattern kit" data-tip="Pattern kit for the selected hull"></summary>
-          <section id="kitCallout" class="pattern-callout" aria-label="Pattern kit" popover="manual">
-            <header><strong>Pattern kit</strong><button type="button" id="closePatternKit" class="icon-button" aria-label="Close pattern kit"></button></header>
-            <div class="pattern-fields">
-              <label>Pattern <select id="kitPattern"></select></label>
-              <label id="kitFormationRow">Formation <select id="kitFormation"></select></label>
-              <label id="kitBodyRow" hidden>Public body <select id="kitBody"></select></label>
-              <details id="kitNested" hidden><summary>Nested formations</summary><div id="kitVariants"></div></details>
-              <output id="kitReadout" role="status"></output>
-              <div class="pattern-actions">
-                <button type="button" id="buyPatternKit">Buy missing kit</button>
-                <button type="button" id="deployFormed" data-tip="Stage this saved formation. Slots start on station at the lead’s velocity. Deploy fleet still seals the draft.">Deploy formed</button>
-                <button type="button" id="focusDeployFormed" class="icon-button" aria-label="Focus formation slots" data-tip="Focus formation slots on the arrival map" hidden></button>
-                <button type="button" id="removeDeployFormed" class="icon-button" aria-label="Clear formed deployment" data-tip="Clear formed deployment and arrive stowed" hidden></button>
-              </div>
-            </div>
-          </section>
-        </details>
+        <select id="assemblyDoctrine" aria-label="Load fleet doctrine"><option value="">Fleet doctrine…</option></select>
       </div>
       <div id="fleetBuilder"></div>
       <div id="fleetDetails"></div>
     </section>
     <section id="planning" hidden>
+      <header class="socket-heading"><strong id="socketTitle" tabindex="-1"></strong><button id="closeSocket" class="icon-button" type="button" aria-label="Close task"></button></header>
       <div class="planner-pinned">
       <div class="instrument-heading selection-heading"><button id="selectionGrip" class="icon-button" aria-label="Move selected ship callout; use arrow keys to move, Escape to cancel" title="Drag to move; arrow keys move 16 px; Escape cancels"></button><h2 id="selectedName"></h2>
-        <button id="planStrike" type="button" class="icon-button" aria-label="Plan strike" data-tip="Plan strike" aria-expanded="false" hidden></button>
         <details id="patternSortie" hidden>
           <summary class="icon-button" aria-label="Patterns" data-tip="Patterns · detach or recall from this ship"></summary>
-          <section id="sortieCallout" class="pattern-callout" aria-label="Tactical patterns" popover="manual">
+          <section id="sortieCallout" class="pattern-callout" aria-label="Tactical patterns" popover="manual" data-hud-obstacle>
             <header><strong id="sortieHeading">Patterns</strong><button type="button" id="closeSortie" class="icon-button" aria-label="Close patterns" data-tip="Close patterns (Esc); keep staged orders"></button></header>
             <div id="sortiePicker" class="pattern-fields">
               <label>Pattern <select id="sortiePattern"></select></label>
@@ -358,50 +405,62 @@
       <div id="selectedSubline" class="selected-subline" hidden></div>
       <div id="selectedHardware" class="selected-hardware" aria-label="Selected ship hardware" hidden></div>
       <div id="selectedCargo" class="module-cargo-slots" aria-label="Capture module cargo occupancy" hidden></div>
-      <div id="fireControlStatus" class="context-note fire-control-status" role="status" tabindex="0" hidden></div>
+      <button id="syncShieldLaser" class="shield-sync-action" type="button" aria-disabled="true" hidden>Sync shield to laser</button>
+      <div id="fireControlStatus" class="context-note fire-control-status" role="status" tabindex="0" hidden>
+        <span id="fireControlReadout"></span>
+      </div>
       <div id="selectionPrototype" class="prototype-warning" role="status" hidden></div>
-      <button id="flightSummaryBar" class="flight-summary-bar" type="button" data-tip="Return to flight controls" hidden></button>
       </div>
       <div class="planner-body">
       <details id="publicRoutes" hidden><summary id="publicRoutesTitle"></summary><ol id="routeEstimates" aria-label="Estimated public gateway routes"></ol><small id="routeScrollHint" hidden>Scroll to browse routes</small></details>
       <div id="selectedHeat" class="drive-heat" role="status" hidden></div>
-      <details id="moduleTopology"><summary data-tip="Drag or select modules to stage a transfer. Draft until sealed. Rendezvous keeps hulls separate; Dock merges.">Fleet</summary>
+      <details id="moduleTopology" hidden><summary>Module inventory</summary>
+      <div id="regroupInventory" aria-label="Selected hull inventories"></div>
+      </details>
+      <div id="topologyActions">
       <div id="physicalModules" class="physical-modules" aria-label="Physical module inventory"></div>
       <div class="topology-controls" role="group" aria-label="Physical grouping actions">
         <button id="separateModules" class="icon-button" type="button" aria-label="Separate selected modules"></button>
-        <button id="rendezvousModules" type="button" title="Choose another friendly ship. Approach and match velocity; after 10 seconds coupling, join its local fleet without merging hulls. No following flight leg may be queued.">Rendezvous / match velocity</button>
-        <button id="dockModules" class="icon-button" type="button" aria-label="Choose friendly docking target"></button>
+        <button id="rendezvousModules" type="button" title="Choose another friendly ship. Approach and match velocity; after 10 seconds of coupling the hulls can transfer modules without merging. No following flight leg may be queued.">Rendezvous</button>
+        <button id="dockModules" class="icon-button" type="button" aria-label="Dock to merge or transfer selected modules"></button>
         <button id="cancelDock" class="icon-button" type="button" aria-label="Cancel docking" hidden></button>
       </div>
       <small id="topologyHint" role="status" tabindex="0" hidden></small>
       <small id="dockTelemetry"></small>
-      </details>
+      </div>
       <p id="siteTelemetry" class="context-note" role="status"></p>
       <div id="selectionOrders">
-      <h3 id="orderHeading">Standing orders</h3>
       <div class="mission-toolbar" id="missionToolbar" role="toolbar" aria-label="Flight, relic and layer missions"></div>
       <div class="power-target-row">
         <div class="mission-toolbar" id="powerToolbar" role="toolbar" aria-label="Emergency power"></div>
         <button id="pickTarget" type="button">Choose on map</button>
       </div>
       <button id="collisionAvoidance" type="button" aria-pressed="true" hidden>Collision avoidance</button>
+      </div>
       <div id="trajectoryEditor" tabindex="-1" aria-label="Flight sequence" hidden>
         <div id="flightLegs" class="flight-legs" role="toolbar" aria-label="Flight sequence legs"></div>
+        <div id="formationLeg" hidden>
+          <output id="formationLegSummary" aria-live="polite"></output>
+          <button id="editFormation" type="button">Edit formation</button>
+        </div>
         <div class="flight-actions">
-          <button id="addBurn"></button><button id="addCoast"></button><button id="deleteLeg"></button>
+          <button id="addBurn" type="button"></button><button id="addCoast" type="button"></button><button id="deleteLeg"></button>
           <button id="fitFlight"></button><button id="closePlot"></button>
-          <label class="horizon-field" data-tip="Forecast only; this does not change the turn length."><span>Horizon</span><select id="forecastHorizon" aria-label="Trajectory preview horizon">
+          <label class="horizon-field" data-tip="Forecast horizon only; this does not change the turn length."><span class="sr-only">Horizon</span><select id="forecastHorizon" aria-label="Trajectory preview horizon">
             <option value="900">15 min</option><option value="3600">1 h</option><option value="14400">4 h</option><option value="21600">6 h</option><option value="43200">12 h</option><option value="86400">24 h</option>
           </select></label>
         </div>
         <label id="legDurationLabel" class="flight-duration"><span id="legDurationName">Burn span (s)</span>
-          <input id="legDuration" type="number" min="0" max="86400" step="any" required aria-label="Selected leg duration (seconds)" aria-describedby="legDurationError">
+          <input id="legDuration" type="number" min="0.05" max="86400" step="0.05" required aria-label="Selected leg duration (seconds)" aria-describedby="legDurationError">
         </label>
         <output id="legDurationError" class="context-note warn" role="status" hidden></output>
-        <button id="flightReadout" class="flight-readout" data-open-dialog="flightPrecisionDialog" aria-label="Manoeuvre precision"></button>
+        <button id="flightReadout" class="flight-readout" aria-label="Manoeuvre precision" aria-controls="flightLegPrecision" aria-expanded="false"></button>
+        <button id="retargetLeg" type="button" class="icon-button" aria-label="Retarget selected leg" hidden></button>
+        <details id="flightLegPrecision"><summary>Leg precision</summary></details>
         <output id="captureApproachPreview" class="context-note capture-approach-preview" aria-live="polite" hidden></output>
-        <p id="plotNote" class="context-note" role="status"></p>
       </div>
+      <div id="flightOrderFields">
+      <p id="plotNote" class="context-note" role="status" hidden></p>
       <div id="orderEditor">
       <select id="mission" aria-label="Mission" hidden>
         <option value="coast">Coast / preserve velocity</option>
@@ -414,6 +473,7 @@
         <option value="waypoint">Waypoint</option>
         <option value="sequence">Flight sequence</option>
         <option value="formation">Formation approach</option>
+        <option value="station">Escort station</option>
         <option value="translate">Translate through gateway</option>
         <option value="crash-translate">Emergency crash translation</option>
         <option value="evasive">Evasive manoeuvre</option>
@@ -424,7 +484,7 @@
       <label id="cargoField" hidden>Cargo <select id="cargo"><option value="">Body site</option></select></label>
       <label id="contactField">Contact <select id="contact"></select></label>
       <div id="interceptProfiles" hidden>
-        <select id="interceptProfile" hidden><option value="rendezvous">Match velocity</option><option value="least-time">Earliest found entrance</option><option value="combat-flyby">Combat flyby</option></select>
+        <label id="interceptProfileField">Profile <select id="interceptProfile"><option value="rendezvous">Match velocity</option><option value="least-time">Earliest found entrance</option><option value="combat-flyby">Combat flyby</option></select></label>
         <div id="interceptProfileButtons" class="mission-toolbar" aria-label="Intercept goal"></div>
         <details><summary>Intercept constraints</summary>
           <button id="fitIntercept" type="button" aria-label="Fit predicted intercept window"></button>
@@ -442,7 +502,7 @@
       <button id="crashTranslation" type="button">Emergency translation…</button>
       <div class="fields" id="burnFields">
         <label>Burn heading (deg)<input id="heading" type="number" value="0" step="1"></label>
-        <label>Thrust (%)<input id="power" type="number" value="100" min="0" max="100"></label>
+        <label>Thrust (%)<input id="power" type="number" value="100" min="0" max="100" step="any"></label>
         <label>Burn duration (s)<input id="burnDuration" type="number" value="60" min="0" max="86400" step="any"></label>
       </div>
       <div id="burnCompleteBar" class="burn-complete-bar" hidden>
@@ -451,30 +511,26 @@
       </div>
       <div class="context-note" id="missionNote" role="status"></div>
       <details id="laserEngagement" hidden>
-        <summary data-tip="Policy edits do not issue orders. Eliminate samples predicted uncertainty, including stale tracks, and may expose your ship. Stale-region fire is speculative, not ownership certainty.">Weapons</summary>
+        <summary data-tip="Edits update the draft; End Turn commits them. Designating a target never releases Hold. Eliminate may expose your ship; stale-region fire is speculative.">Weapons</summary>
         <div id="weaponsPosture" hidden>
           <label>Weapons <select id="laserHardware" aria-label="Weapons posture hardware"><option value="">Whole ship</option></select></label>
-          <label class="check" data-tip="Uncheck to hold laser fire and avoid firing emissions. Retains target priorities and flight. Stages a draft; Seal still required."><input id="laserEnabled" type="checkbox" checked> Weapons free</label>
+          <label class="check" data-tip="Uncheck to hold laser fire and avoid firing emissions. Retains target priorities and flight. Stages a draft; End Turn still required."><input id="laserEnabled" type="checkbox" checked> Weapons free</label>
         </div>
-        <label>Fleet contact <select id="laserTarget"><option value="">Choose explicitly</option></select></label>
+        <label>Fleet contact <select id="laserTarget"><option value="">No target selected</option></select></label>
         <label>Policy <select id="laserFirePolicy"><option value="standard">Standard · fresh tracks</option><option value="eliminate">Eliminate · speculative region</option></select></label>
-        <label data-tip="Optional stop at original measurement age; relay arrival never refreshes it. Blank keeps the existing fire policy.">Max track age (s) <input id="laserMaxEvidenceAge" type="number" min="0" max="86400" step="1" placeholder="No added stop"></label>
+        <label data-tip="Optional stop at original measurement age; relay arrival never refreshes it. Leave blank for no added stop.">Max track age (s) <input id="laserMaxEvidenceAge" type="number" min="0" max="86400" step="1" placeholder="No added stop"></label>
         <div class="laser-evidence-row"><p id="laserTargetEvidence" class="context-note" role="status"></p><button id="pickLaserTarget" type="button" class="inline-pick-btn" data-tip="Pick a delivered enemy contact on the map to designate as laser target (D)." hidden>Pick on map</button></div>
-        <button id="stageLaser" type="button" title="Stage an explicit designated-track mission; Seal still required. Eliminate may expose your ship, and stale-region fire is speculative. Friendly safety remains; no guaranteed kill.">Stage laser mission</button>
       </details>
       <details id="systemSettings">
-        <summary data-tip="Shows systems installed on each selected ship. Apply settings retasks systems with live hardware across the selection. Targets set pointing, not the deception effect. Use the map handles to edit an individual aperture.">Systems</summary>
-        <div class="system-top-row">
-          <label class="check" data-tip="Stage edits on installed systems for selected hulls. Uncheck to leave systems unchanged."><input id="patchSystems" type="checkbox"> Stage edits</label>
-          <div id="systemSubTabs" class="system-subtabs" role="tablist" aria-label="Subsystem controls">
-            <button type="button" role="tab" data-subtab="all" aria-selected="true">All</button>
-            <button type="button" role="tab" data-subtab="sensor" aria-selected="false">Sensor</button>
-            <button type="button" role="tab" data-subtab="shield" aria-selected="false">Shield</button>
-            <button type="button" role="tab" data-subtab="deceiver" aria-selected="false">EW</button>
-          </div>
-        </div>
-        <label class="compact-heading">Heading (°)<input id="systemHeading" type="number" value="0" step="1"></label>
+        <summary data-tip="Edits update the draft for installed hardware. Whole-ship edits keep unrelated module overrides. Targets set pointing, not the deception effect.">Systems</summary>
         <div class="system-pane" data-subpane="sensor">
+          <div class="system-aim">
+            <label>Heading (°)<input id="sensorHeading" type="number" value="0" step="any"></label>
+            <div class="arc-hardware" hidden>
+              <label>Hardware <select id="sensorHardware" aria-label="Sensor hardware"></select></label>
+              <button id="sensorGroup" type="button"></button>
+            </div>
+          </div>
           <div class="fields-2">
             <label>Sensor <select id="sensorMode"><option value="auto">Automatic focus</option><option value="fixed">Fixed search arc</option><option value="track">Track chosen target</option><option value="off">Off</option></select></label>
             <label>Sensor arc (°)<input id="sensorWidth" type="number" value="360" min="3" max="360"></label>
@@ -483,8 +539,19 @@
             <label>Sensor target <select id="sensorPointTarget" aria-label="Sensor pointing target"></select></label>
             <label class="check"><input id="activeSensor" type="checkbox" checked> Active ranging</label>
           </div>
+          <div class="fields-2">
+            <label class="check" data-tip="Exclude this hull's passive bearings from shared fixes. Local listening and active ranging continue."><input id="sensorFusionExclusion" type="checkbox"> Exclude from fusion</label>
+            <output id="sensorFusionStatus" hidden></output>
+          </div>
         </div>
         <div class="system-pane" data-subpane="shield">
+          <div class="system-aim">
+            <label>Heading (°)<input id="shieldHeading" type="number" value="0" step="any"></label>
+            <div class="arc-hardware" hidden>
+              <label>Hardware <select id="shieldHardware" aria-label="Shield hardware"></select></label>
+              <button id="shieldGroup" type="button"></button>
+            </div>
+          </div>
           <div class="fields-2">
             <label class="check"><input id="shieldEnabled" type="checkbox" checked> Shield on</label>
             <label>Shield arc (°)<input id="shieldWidth" type="number" value="120" min="3" max="360"></label>
@@ -495,14 +562,27 @@
           </div>
         </div>
         <div class="system-pane" data-subpane="deceiver">
-          <div class="fields-2">
-            <label>Deception <select id="effect"><option value="none">Off</option><option value="conceal">Conceal self</option><option value="displace">Displace self</option><option value="jam">Jam</option></select></label>
-            <label>EW arc (°)<input id="deceptionWidth" type="number" value="180" min="3" max="360"></label>
+          <div class="system-aim">
+            <label>Heading (°)<input id="deceiverHeading" type="number" value="0" step="any"></label>
+            <div class="arc-hardware" hidden>
+              <label>Hardware <select id="deceiverHardware" aria-label="Deceiver hardware"></select></label>
+              <button id="deceiverGroup" type="button"></button>
+            </div>
           </div>
           <div class="fields-2">
-            <label>Deceiver target <select id="deceiverPointTarget" aria-label="Deceiver pointing target"></select></label>
-            <label id="allocationControl" hidden data-tip="Manual bands split power equally. Cloak vessel weights own emissions; Hide identity prioritizes warhead, capture, laser and shield. Neither changes active reflection.">Allocation
+            <label>Deception <select id="effect"><option value="none">Off</option><option value="conceal">Conceal</option><option value="displace">Displace</option><option value="jam">Jam</option><option value="project">Project phantom</option></select></label>
+            <label>EW arc (°)<input id="ewArc" type="number" value="180" min="3" max="360"></label>
+          </div>
+          <div class="fields-2">
+            <label>Aim at <select id="deceiverPointTarget" aria-label="Deceiver pointing target"></select></label>
+            <label id="signalTargetControl" hidden data-tip="Choose whose emissions to conceal or displace. Aim the beam toward the receiving probe.">Affects
+              <select id="deceiverSignalTarget" aria-label="Deception signal target"><option value="self">Self</option></select>
+            </label>
+            <label id="allocationControl" hidden data-tip="Cloak vessel weights the protected hull’s emissions. Hide identity prioritizes warhead, capture, laser and shield bands.">Allocation
               <select id="deceiverAllocation"><option value="manual">Manual bands</option><option value="cloak-vessel">Cloak vessel</option><option value="hide-identity">Hide identity</option></select>
+            </label>
+            <label id="bearingOffsetControl" hidden>Offset (°)
+              <input id="deceiverBearingOffset" type="number" step="any" min="-28.64788975654116" max="28.64788975654116">
             </label>
           </div>
           <div id="signatureBands" class="band-task" role="group" aria-label="Deceiver bands" hidden>
@@ -516,152 +596,287 @@
         </div>
       </details>
       <details id="damagePolicy">
-        <summary data-tip="Captain standing posture, briefing, and damage withdrawal reflex. Explicit staging updates the selected hulls; Seal still required.">Captain</summary>
-        <div id="captainStanding" class="captain-standing" role="status"></div>
+        <summary data-tip="Preset and briefing edits update the selected hulls’ drafts. End Turn commits them.">Captain</summary>
+        <div id="captainStanding" class="captain-standing" role="status" tabindex="0"></div>
+        <dl id="captainPolicyCard" class="captain-policy-grid" aria-label="Captain policy"></dl>
+        <div id="captainAmendments" class="captain-interventions" hidden></div>
+        <div id="captainWatchReview" class="captain-watch-review" hidden>
+          <div id="captainWatchReviewStatus" role="status"></div>
+          <dl id="captainWatchReviewPolicy" class="captain-policy-grid" aria-label="Proposed captain policy" hidden></dl>
+          <div id="captainWatchReviewActions" class="captain-actions" hidden>
+            <button type="button" id="applyCaptainWatchReview" data-tip="Stage this program for the selected hull. End Turn commits it.">Apply to draft</button>
+            <button type="button" id="dismissCaptainWatchReview" data-tip="Dismiss this review without changing the draft.">Dismiss</button>
+          </div>
+        </div>
         <div class="captain-section">
           <label>Preset <select id="captainPosture" aria-label="Captain preset">
-            <option value="standing">Standing orders (auto)</option>
-            <option value="hold">Hold · commander-only</option>
+            <option value="standing">Standing (MD-1 + Luna)</option>
+            <option value="ai-watch">Contact watch (MD-1 + Luna)</option>
+            <option value="hold">Hold (commander only)</option>
             <option value="evade-and-shield">Evade &amp; shield</option>
             <option value="shield-on-fire">Shield on fire</option>
             <option value="hold-site">Hold site &amp; defend</option>
+            <option value="extractor-evac">Extractor evac · allow emergency departure</option>
+            <option value="armed-escort">Armed escort · shield &amp; re-cue</option>
             <option value="evade-on-fire">Evade on fire</option>
             <option value="range-the-shooter">Range the shooter</option>
             <option value="payload-defense">Payload point-defense</option>
             <option value="heat-guard">Heat guard</option>
           </select></label>
-          <label>Briefing <textarea id="captainDirective" rows="3" maxlength="200" placeholder="Intent, ROE, withdrawal…" aria-label="Captain briefing"></textarea></label>
+          <div class="captain-directive-bar">
+            <label id="captainDirectiveLabel" for="captainDirective">Captain orders</label>
+            <output id="captainCompileStatus" role="status"></output>
+            <button id="captainCompile" type="button" aria-disabled="true" aria-keyshortcuts="Control+Enter Meta+Enter"
+              data-tip="Compile under the current authority (Ctrl or Command + Enter).">Compile</button>
+            <button id="cancelCaptainCompile" type="button" class="icon-button" aria-label="Cancel captain compilation"
+              data-tip="Discard this compilation result." hidden></button>
+          </div>
+          <textarea id="captainDirective" rows="3" maxlength="1000" placeholder="Commander intent…" aria-labelledby="captainDirectiveLabel"
+            data-tip="Text stages a briefing. Compile stages an executable program for review."></textarea>
+          <output id="captainCompileError" class="context-note warn" role="status" hidden></output>
           <output id="captainError" class="context-note warn" role="status" hidden></output>
           <div class="captain-actions">
-            <button id="stageCaptainOrder" type="button" data-tip="Stage standing captain preset and briefing on selected hulls. Seal to commit.">Stage captain orders</button>
             <button id="clearCaptainOrder" type="button" data-tip="Revert only the captain draft on selected hulls, preserving flight orders." hidden>Revert</button>
-          </div>
-        </div>
-        <div class="damage-reflex-section">
-          <label class="check"><input id="damageEnabled" type="checkbox"> Withdraw after damage</label>
-          <div id="damageReflexFields" class="damage-reflex-fields" hidden>
-            <div class="fields-2">
-              <label>HP loss<input id="damageLoss" type="number" min="0.01" step="0.1" value="5"></label>
-              <label>Escape heading (°)<input id="damageHeading" type="number" step="1" value="0"></label>
-            </div>
-            <button id="stageDamageResponse" type="button">Stage withdrawal</button>
           </div>
         </div>
       </details>
       <details id="advancedTasking">
-        <summary data-tip="JSON system patches, individual module missions, or a captain program under captain. Intent grants no new actions: set prepared responses or explicit authority. Draft until staged and sealed.">Tasking</summary>
+        <summary data-tip="JSON system patches, individual module missions, or a captain program under captain. Intent grants no new actions: set prepared responses or explicit authority. Changes remain draft until sealed.">Tasking</summary>
         <label for="advanced">Tasking JSON</label>
         <textarea id="advanced" rows="5" placeholder='{"moduleMissions":{"moduleId":{}}}'></textarea>
         <pre id="inventory"></pre>
       </details>
       </div>
       </div>
-      <details id="draftDetails" hidden><summary>Draft details</summary>
-        <div id="queued"></div>
-        <div class="vector-legend"><span>Standing</span><span class="draft">Draft</span></div>
-        <button id="stage">Refresh draft preview</button>
-        <button id="pinComparison" type="button">Keep forecast for comparison</button>
-        <p id="routeComparison" class="context-note" role="status"></p>
-      </details>
       </div>
-      <button id="plannerScrollCue" class="planner-scroll-cue" type="button" hidden aria-label="Scroll down for more controls">▾ More controls below</button>
       <button id="selectionLocator" class="selection-locator" type="button" hidden aria-label="Centre selected ship without changing zoom">
         <span></span><svg class="glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.45" aria-hidden="true"><path d="M8 4L16 12L8 20"/></svg>
       </button>
     </section>
   </aside>
   <section class="mapPanel" aria-label="Orbital system map">
-    <div id="deploymentCommit">
+    <div id="deploymentCommit" data-hud-obstacle>
       <div id="deploymentPrototype" class="prototype-warning deployment-prototype" role="status" hidden><span id="deploymentPrototypeText" tabindex="0"></span><button id="recoverDeployment" class="icon-button" aria-label="Reset to one arrival group" data-tip="Restore one arrival group at the default bearing, heading and speed. Undo restores the previous draft." hidden>↶</button><button id="reviewArrivalDraft" class="icon-button" aria-label="Review retained route" data-tip="Review retained first-turn route" hidden>↗</button></div>
       <div class="deploy-action"><output id="deploymentIssues" class="deploy-issues" role="status" hidden></output><button id="fleetCountIssue" type="button" class="deploy-issues" data-tip-placement="above" hidden></button><button id="retryDeploymentValidation" type="button" class="deploy-issues" hidden data-tip="Check the unchanged fleet again." data-tip-placement="above">Retry validation</button><button id="deploy" class="primary deploy-button" hidden data-tip="Seal fleet deployment" data-tip-placement="above" data-tip-avoid="#deploymentCommit,#status,#error,#deploymentBudgetWarning">Deploy fleet</button></div>
     </div>
-    <div class="mapTools"><button id="fit">Whole system</button><button id="fitSelection">Fit selection</button><button id="focusShip" aria-pressed="false">Follow selected</button><button id="focusRelic" data-tip-avoid="#status,.mapTools,.planner,#commitStrip">Focus relic fix</button><button id="zoomIn">Zoom in</button><button id="zoomOut">Zoom out</button><button id="boxSelect" aria-pressed="false" hidden></button><select id="mapObject" aria-label="Select map object"><option value="">Objects</option></select></div>
+    <div class="mapTools" data-hud-obstacle data-hud-edge="left-top">
+      <button id="fit">Fit system</button><button id="fitSelection">Fit selection</button><button id="focusShip" aria-pressed="false">Follow</button>
+      <button id="boxSelect" aria-pressed="false" aria-disabled="true"></button><button id="openQuickFind" type="button" aria-controls="quickFindPanel" aria-expanded="false" aria-keyshortcuts="/">Quick-find</button>
+      <button id="openOverview" type="button" aria-controls="strategicOverview" aria-expanded="false" hidden>Strategic overview</button>
+      <div id="mapOverlays" role="group" aria-label="Display overlays"></div>
+      <section id="quickFindPanel" class="map-disclosure" aria-label="Quick-find" hidden data-hud-obstacle>
+        <input id="quickFind" type="search" role="combobox" aria-label="Quick-find map objects" aria-autocomplete="list" aria-controls="quickFindResults" aria-expanded="false" autocomplete="off" placeholder="Find on map">
+        <div id="quickFindResults" role="listbox" aria-label="Map objects"></div>
+      </section>
+    </div>
+    <section id="strategicOverview" class="map-disclosure" aria-label="Strategic overview" hidden data-hud-obstacle data-hud-edge="left-top">
+      <header><h2>Strategic overview</h2><span id="overviewCounts"></span><button id="overviewReview" type="button" data-tip="Jump to the first hull needing review"></button><button id="closeOverview" type="button"></button></header>
+      <div id="overviewSites"></div>
+      <div id="overviewFleet"></div>
+    </section>
     <span id="scale"></span>
-    <nav id="layerStack" class="layer-stack" aria-label="Space layers">
-      <div class="layer-stack-heading"><span>Layers</span><button id="allLayers" class="icon-button" aria-pressed="false" aria-label="All layers" data-tip-placement="left" data-tip-anchor=".layer-stack" data-tip-avoid=".layer-stack"></button></div>
+    <nav id="layerStack" class="layer-stack" aria-label="Space layers" data-hud-obstacle data-hud-edge="right-top">
       <div id="layerStrips" role="group" aria-label="Switch map layer"></div>
-      <select id="layerSelect" aria-label="Active space layer" hidden><option value="0">0 · 1×</option><option value="1">1 · ¼×</option><option value="2">2 · ¹⁄₁₆×</option></select>
+      <button id="openLayerDetails" type="button" class="icon-button" aria-controls="fleetPopover" aria-expanded="false" aria-label="Layer visibility and fleet"></button>
+      <section id="fleetPopover" class="map-disclosure" aria-labelledby="fleetPopoverTitle" data-hud-obstacle data-hud-edge="right-top" hidden>
+        <div class="instrument-heading"><strong id="fleetPopoverTitle">My Ships</strong><button id="closeFleetPopover" type="button" class="icon-button" aria-label="Close layer visibility and fleet"></button></div>
+        <div id="layerVisibility" role="group" aria-label="Layer visibility"><button id="allLayers" class="icon-button" aria-pressed="false" aria-label="All layers"></button></div>
+        <div id="fleetPopoverLayers"></div>
+      </section>
     </nav>
-    <div id="gatewayAction" class="gateway-action" hidden><span id="gatewayLabel"></span><button id="translateNode" type="button">Arm translation</button><button id="appendTranslateNode" type="button" hidden>Append translation</button><span id="gatewayNote" hidden></span></div>
     <div id="layerToast" class="layer-toast" role="status" hidden></div>
-    <section id="formationEditor" class="formation-instrument" aria-label="Formation approach" hidden>
-      <div class="instrument-heading"><strong id="formationTitle">Formation</strong><button id="closeFormation" class="icon-button" aria-label="Close formation editor"></button></div>
-      <div id="formationPatterns" role="toolbar" aria-label="Formation slots"></div>
-      <label>Spacing (km)<input id="formationSpacing" type="number" min="0" max="100000" value="500"></label>
-      <label title="Blank chooses a common clock constrained by the slowest hull.">Arrival (s)<input id="formationArrival" type="number" min="5" max="86400" placeholder="Auto"></label>
-      <label>Lead station<input id="formationStation" type="checkbox" title="After arrival follow fresh delivered lead navigation; unavailable reports stop guidance."></label>
-      <output id="formationSummary" aria-live="polite"></output>
-      <div id="formationHullTimes" aria-label="Per-hull approach forecast"></div>
-      <details id="formationEvidence" hidden><summary>CV contacts / heat</summary><div id="formationEncounters"></div></details>
-      <details id="formationPrecision"><summary>Precision</summary>
-        <label>Lead<select id="formationLead" aria-label="Formation lead"></select></label>
-        <div id="formationOffsets" aria-label="Custom slot offsets" hidden></div>
-        <label>Objective X (km)<input id="formationX" type="number" step="any"></label>
-        <label>Objective Y (km)<input id="formationY" type="number" step="any"></label>
-        <label>Approach (°)<input id="formationBearing" type="number" step="1"></label>
-        <label>Echelon (s)<input id="formationEchelon" type="number" min="0" max="86400" value="0"></label>
-        <label>Timeout (s)<input id="formationTimeout" type="number" min="5" max="86400" value="3600"></label>
-        <label>Forecast (s)<input id="formationHorizon" type="number" min="1" max="86400" value="3600"></label>
-      </details>
-    </section>
-    <section id="meetupEditor" class="meetup-instrument" aria-label="Meet-up plan" hidden>
-      <div class="meetup-heading"><strong id="meetupTitle">Meet here</strong><button id="closeMeetup" class="icon-button" aria-label="Close meet-up editor">×</button></div>
-      <output id="meetupMembers"></output>
-      <small id="meetupProfile" title="Actual waypoint-guidance forecast: cumulative propulsive Δv over the entire forecast, including holding corrections. Not net velocity change, minimum transfer cost or a time-optimal profile."></small>
-      <details id="meetupPrecision"><summary>Meet conditions / precision</summary>
-      <label>Fixed X / Y (km)<span><input id="meetupX" type="number" step="any" aria-label="Meet point X"><input id="meetupY" type="number" step="any" aria-label="Meet point Y"></span></label>
-      <label>Timeout / leg (s)<input id="meetupTimeout" type="number" min="10" max="43200" step="10" value="21600"></label>
-      <label>Each ship / range (km)<input id="meetupRange" type="number" min="1" max="10000" value="1"></label>
-      <label>Each ship / speed (km/s)<input id="meetupSpeed" type="number" min=".01" max="600" step=".01" value=".05"></label>
-      <label>Forecast only (not turn)<select id="meetupHorizon"><option value="900">15 min</option><option value="3600">1 h</option><option value="21600" selected>6 h</option><option value="86400">24 h</option></select></label>
-      </details>
-      <span id="meetupCondition"></span>
-      <output id="meetupExcluded"></output>
-      <div class="meetup-actions"><button id="continueTogether">Continue together</button><button id="splitMeetup" hidden>Split here</button></div>
-      <div id="meetupJoint" hidden>
-        <span class="prototype-warning" tabindex="0" title="Cannot seal: the engine has no shared arrival/departure barrier or scheduled future dock/split. This joint track is a schematic, not a combined-hull forecast.">PROTOTYPE</span>
-        <details id="meetupBurnPrecision"><summary>Selected burn / precision</summary>
-          <output id="meetupBurnReadout"></output>
-          <label>Acceleration (%)<input id="meetupPower" type="number" min="0" max="100" value="50"></label>
-          <label>Burn duration (s)<input id="meetupDuration" type="number" min=".05" max="3600" value="60"></label>
-        </details>
-        <button id="addJointBurn">Add joint burn</button>
-        <div id="meetupDepartures" role="group" aria-label="Departing ships" hidden></div>
-        <button id="meetupApproachOnly" title="Remove joint/split prototype; keep independent approaches" aria-label="Remove joint/split prototype; keep independent approaches">↶ Remove joint/split</button>
+    <section id="formationEditor" class="formation-instrument" aria-label="Formation Designer" data-hud-obstacle="formation" hidden>
+      <div class="formation-layout-row">
+        <div id="formationPatterns" role="toolbar" aria-label="Formation presets"></div>
+        <label>Spacing (km) <input id="formationSpacing" type="number" min="0" max="100000" step="any" value="500" required></label>
       </div>
+      <svg id="formationPad" viewBox="0 0 240 240" role="group" aria-label="Formation slots; use arrow keys to move a hull, Shift for 10 km instead of 50 km">
+        <defs>
+          <pattern id="formationGrid" width="12" height="12" patternUnits="userSpaceOnUse"><path d="M12 0H0V12" fill="none"/></pattern>
+        </defs>
+        <rect width="240" height="240" fill="url(#formationGrid)"/>
+        <g class="formation-reference" fill="none">
+          <path d="M120 32V218M22 120H218"/>
+          <circle cx="120" cy="120" r="43"/><circle cx="120" cy="120" r="86"/>
+        </g>
+        <path class="formation-axis" d="M120 53V34m-5 5 5-5 5 5" fill="none"/>
+        <text x="120" y="23" text-anchor="middle" class="formation-axis-label">APPROACH</text>
+        <text x="230" y="226" text-anchor="end" id="formationScale"></text>
+        <g id="formationTokens"></g>
+      </svg>
+      <label class="formation-lead">Lead <select id="formationLead" aria-label="Formation lead" data-native></select></label>
+      <div class="formation-library">
+        <select id="formationSaved" aria-label="Saved formations" data-native></select>
+        <input id="formationName" type="text" maxlength="48" aria-label="Formation name" placeholder="Name">
+        <button id="saveFormation" type="button" class="icon-button" aria-label="Save formation"></button>
+        <button id="deleteFormation" type="button" class="icon-button" aria-label="Delete saved formation"></button>
+      </div>
+      <details id="formationPrecision"><summary>Timing &amp; precision</summary>
+        <label>Hold station <input id="formationStation" type="checkbox"></label>
+        <label>Arrival (s) <input id="formationArrival" type="number" min="5" max="86400" step="any" placeholder="Auto"></label>
+        <label>Echelon (s) <input id="formationEchelon" type="number" min="0" max="86400" step="any" required></label>
+        <label>Approach (°) <input id="formationBearing" type="number" step="any" placeholder="Auto"></label>
+        <label>Timeout (s) <input id="formationTimeout" type="number" min="5" max="86400" step="0.05" required></label>
+        <div id="formationOffsets" aria-label="Exact offsets in kilometres"></div>
+      </details>
+      <output id="formationSummary" aria-live="polite"></output>
+      <div id="formationMembers" aria-label="Formation members"></div>
+      <button id="formUpAhead" type="button">Form up ahead</button>
     </section>
-    <div id="targetParameter" class="target-parameter" hidden>
-      <label><span id="targetParameterLabel"></span><input id="targetParameterValue" type="number" step="any"></label>
+    <div id="targetParameter" class="target-parameter" data-hud-obstacle hidden>
+      <div class="target-param-main">
+        <label id="targetParameterField"><span id="targetParameterLabel"></span><input id="targetParameterValue" type="number" step="any" aria-describedby="targetParameterStatus"></label>
+        <button id="targetParameterDone" type="button" class="icon-button" aria-label="Apply and close" data-tip="Confirm (Enter)"></button>
+      </div>
       <label id="relocationField" hidden>Relocate (s, 0 = off)<input id="relocationPeriod" type="number" min="0" value="0"></label>
       <label id="relayDwellField" hidden>Dwell (s)<input id="relayDwell" type="number" min="0" value="30"></label>
+      <label id="markerArmField" hidden>Arm range (km)<input id="markerArmRange" type="number" min="12" max="2000" step="1"></label>
+      <label id="markerFuseField" hidden>Fuse (km)<input id="markerFuse" type="number" min="1" max="12" step="1" placeholder="Auto"></label>
+      <span id="targetParameterStatus" class="target-param-status" role="status"></span>
     </div>
-    <span id="relicSummary" class="map-evidence"></span>
-    <div id="objectiveInstrument"><button id="objectiveScore" class="objective-score" data-open-dialog="evidenceDialog" hidden aria-label="Relic extraction score"></button></div>
-    <div id="extractionAlert" class="extraction-alert" role="status" hidden></div>
-    <button id="vectorReadout" class="vector-readout" aria-controls="vectorDialog" aria-expanded="false" hidden></button>
+    <span id="relicSummary" class="map-evidence" data-hud-obstacle></span>
+    <div id="objectiveInstrument" data-hud-obstacle><button id="objectiveScore" class="objective-score" data-open-dialog="evidenceDialog" hidden aria-label="Relic extraction score"></button><button id="focusRelic" type="button" data-tip-avoid="[data-hud-obstacle]" hidden>Focus relic fix</button></div>
+    <div id="extractionAlert" class="extraction-alert" role="status" data-hud-obstacle hidden></div>
+    <button id="vectorReadout" class="vector-readout" aria-controls="vectorDialog" aria-expanded="false" data-hud-obstacle hidden></button>
+    <details id="patternKit" data-hud-obstacle hidden>
+      <summary class="icon-button" aria-label="Arrival formation kits" data-tip="Saved formation kits for the selected entry hull"></summary>
+      <section id="kitCallout" aria-label="Arrival formation kits" data-hud-obstacle>
+        <div class="kit-library"><select id="kitPattern" aria-label="Saved pattern"></select><button type="button" id="closePatternKit" class="icon-button" aria-label="Close formation kits"></button></div>
+        <select id="kitFormation" hidden data-native></select>
+        <div id="kitFormationRow" role="group" aria-label="Formation choices"></div>
+        <label id="kitBodyRow" hidden>Public body <select id="kitBody"></select></label>
+        <details id="kitNested" hidden><summary>Nested slots</summary><div id="kitVariants"></div></details>
+        <div class="kit-stage"><output id="kitReadout" role="status" tabindex="0" data-tip-anchor="#kitCallout"
+          data-tip-placement="side" data-tip-avoid="#kitCallout,#deploymentCommit,#status"></output>
+          <button type="button" id="buyPatternKit">Buy kit</button>
+          <button type="button" id="deployFormed" data-tip="Stage this formation at the lead’s arrival velocity. Deploy fleet commits it.">Stage</button>
+        </div>
+      </section>
+    </details>
+    <div id="formedGhostActions" aria-label="Staged arrival formation" data-hud-obstacle hidden>
+      <button type="button" id="focusDeployFormed" class="icon-button" aria-label="Focus formation slots" data-tip="Focus formation slots on the arrival map"></button>
+      <button type="button" id="removeDeployFormed" class="icon-button" aria-label="Clear formed deployment" data-tip="Clear formed deployment and arrive stowed"></button>
+    </div>
     <div id="contactBands" class="contact-bands" role="group" hidden></div>
     <canvas id="map" tabindex="-1" aria-label="Orbital map. Click to select; double-click to focus. Wheel/trackpad to zoom. F fits selection; Home fits system; arrows pan."></canvas>
+    <div id="shipCommandCallout" data-hud-obstacle hidden>
+    <div id="shipCommandStrip" role="group" aria-label="Selected ship commands">
+      <div class="ship-command-name">
+        <span id="shipCommandState"></span>
+        <button id="shipCommandGrip" class="icon-button" type="button" aria-label="Move command strip" aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown"><svg class="glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.45" aria-hidden="true"><path d="M8 5h2m4 0h2M8 12h2m4 0h2M8 19h2m4 0h2"/></svg></button>
+        <strong id="shipCommandName"></strong>
+        <select id="shipSiblings" aria-label="Split hull family" data-native hidden></select>
+      </div>
+      <button id="shipHoldContinue" type="button"></button>
+      <button id="shipFlight" type="button" aria-controls="planning"></button>
+      <button id="shipWeapons" type="button"></button>
+      <button id="shipLaserPolicy" type="button" aria-controls="laserPickStatus"></button>
+      <button id="shipLaserTarget" type="button" aria-controls="laserPickStatus" aria-haspopup="menu"></button>
+      <button id="shipShieldSync" type="button"></button>
+      <button id="shipSensor" type="button"></button>
+      <button id="shipEw" type="button" aria-controls="planning"></button>
+      <button id="shipRegroup" type="button" aria-controls="planning"></button>
+      <button id="shipOrders" type="button" aria-haspopup="menu"></button>
+      <button id="shipCaptain" class="ship-command-icon" type="button" aria-controls="planning"></button>
+      <button id="shipExtract" type="button"></button>
+      <button id="shipRevert" class="ship-command-icon" type="button"></button>
+      <div id="shipCommandHardware" class="selected-hardware" role="group" aria-label="Selected ship hardware" hidden></div>
+    </div>
+      <div id="squadronCommands" role="group" aria-label="Squadron commands" hidden>
+        <button id="squadronAction" type="button" aria-controls="squadronEditor" aria-haspopup="dialog" hidden></button>
+        <span id="squadronChip" hidden></span>
+        <button id="editSquadron" class="icon-button" type="button" aria-controls="squadronEditor" aria-haspopup="dialog" hidden></button>
+        <button id="selectSquadron" class="icon-button" type="button" hidden></button>
+        <button id="dissolveSquadron" class="icon-button" type="button" hidden></button>
+      </div>
+      <div id="shipCommandBlocker" hidden><span id="shipBlockerText" role="status"></span><button id="shipBlockerAction" type="button"></button><button id="shipBlockerUndo" class="icon-button" type="button" aria-label="Undo route" hidden></button></div>
+      <div id="laserPickStatus" hidden><span role="status">Click a contact to target · Esc cancel</span><button id="laserPickAuto" type="button" aria-label="Restore automatic laser targeting" hidden>Auto</button></div>
+    </div>
+    <section id="squadronEditor" role="dialog" aria-label="Squadron editor" data-hud-obstacle hidden>
+      <header class="squadron-editor-head">
+        <input id="squadronName" aria-label="Squadron name" title="Squadron name" type="text" maxlength="80">
+        <select id="squadronEscalation" aria-label="Escalation" title="Escalation" data-native>
+          <option value="deterministic">Auto</option><option value="hold">Hold</option><option value="captain">Captain</option>
+        </select>
+        <button id="closeSquadron" class="icon-button" type="button"></button>
+      </header>
+      <div class="squadron-editor-setup">
+        <div id="squadronPlaybooks" role="group" aria-label="Playbook"></div>
+        <div class="squadron-objective">
+          <select id="squadronObjectiveKind" aria-label="Objective type" title="Objective type" data-native>
+            <option value="">None</option><option value="body">Body</option><option value="contact">Contact</option>
+          </select>
+          <select id="squadronObjective" aria-label="Squadron objective" title="Squadron objective" data-native hidden></select>
+          <select id="squadronPhase" aria-label="Squadron phase" title="Squadron phase" data-native hidden></select>
+        </div>
+      </div>
+      <div class="squadron-editor-body">
+        <div class="squadron-section"><strong>Members</strong><label id="squadronReassignRow" hidden><input id="squadronReassign" type="checkbox"> Reassign members</label></div>
+        <div id="squadronMembers" aria-label="Squadron members"></div>
+        <div class="squadron-section">
+          <strong>Blocks</strong>
+          <select id="squadronAddBlock" aria-label="Add block" title="Add block" data-native><option value="">+ Add block</option></select>
+        </div>
+        <div id="squadronBlocks" aria-label="Squadron blocks"></div>
+      </div>
+      <footer class="squadron-editor-foot">
+        <output id="squadronEditorError" role="alert" hidden></output>
+        <button id="dissolveEditorSquadron" class="icon-button" type="button" hidden></button>
+        <button id="stageSquadron" type="button">Stage Squadron</button>
+      </footer>
+    </section>
+    <div id="shipInspectionStrip" role="group" aria-label="Selected ship inspection" data-hud-obstacle hidden>
+      <strong id="inspectedShipName"></strong><span class="inspection-mode">Read-only</span>
+      <div id="inspectedHardware" class="selected-hardware" aria-label="Recorded ship hardware"></div>
+    </div>
+    <button id="burnStartGrip" class="icon-button" type="button" aria-label="Add burn; drag for direction and thrust" hidden></button>
+    <button id="pinComparison" class="icon-button" type="button" aria-label="Keep forecast for comparison" aria-pressed="false"></button>
+    <div id="routeHazards" aria-label="Route hazards"></div>
+    <div id="formationMapSlots" aria-label="Formation slots"></div>
+    <output id="orderPickStatus" role="status" hidden></output>
+    <output id="laserTetherReadout" hidden></output>
+    <button id="burnAnnotation" type="button" aria-label="Edit burn precision" data-tip="Edit burn precision (Enter)" aria-controls="burnPrecision" aria-expanded="false" hidden></button>
+    <div id="burnPrecision" role="group" aria-label="Burn precision" data-hud-obstacle hidden>
+      <label data-tip="Burn heading in degrees">Heading (°)<input id="mapBurnHeading" type="number" step="any"></label>
+      <label data-tip="Percent of rated thrust; emergency power is separate">Thrust (%)<input id="mapBurnPower" type="number" min="0" max="100" step="any"></label>
+      <label data-tip="Burn duration in seconds">Duration (s)<input id="mapBurnDuration" type="number" min="0.05" max="86400" step="any"></label>
+      <output id="mapBurnError" class="field-rejection" role="status" hidden></output>
+      <label class="check" data-tip="Use emergency thrust for this burn"><input id="mapBurnEmergency" type="checkbox"> Emergency</label>
+      <button id="closeBurnPrecision" class="icon-button" type="button" aria-label="Close burn precision" data-tip="Close burn precision (Esc)"></button>
+    </div>
+    <div id="mapPingLayer" aria-hidden="true"></div>
     <div id="moduleArcHandles" role="group" aria-label="Selected ship module arc controls" hidden></div>
     <button id="impactConsent" type="button" class="impact-consent" hidden></button>
     <div id="regroupLinks" aria-label="Regroup eligibility"></div>
-    <div id="regroupClusters" aria-label="Regroup physical modules" hidden></div>
-    <div id="regroupDraft" class="regroup-draft-instrument" hidden><output id="regroupSummary" role="status"></output><button id="undoRegroup" class="icon-button" aria-label="Undo regroup"></button></div>
+    <section id="moduleTransfer" aria-labelledby="moduleTransferTitle" data-hud-obstacle hidden>
+      <div class="instrument-heading"><strong id="moduleTransferTitle">Transfer modules</strong><button id="closeModuleTransfer" type="button" class="icon-button" aria-label="Close module transfer"></button></div>
+      <div id="regroupClusters" aria-label="Physical modules" hidden></div>
+    </section>
+    <button id="undoRegroup" class="icon-button" aria-label="Undo regroup" hidden></button>
     <div id="intro" class="system-intro" aria-label="Start a game">
-      <button class="primary" data-open-dialog="scenarioDialog">New game</button>
-      <button data-open-dialog="loadGameDialog">Load game</button>
-      <button id="introTutorial" data-tip="Start the Ember Watch tutorial">Tutorial</button>
-      <button data-open-dialog="displayDialog">Settings</button>
+      <div class="intro-command dialog-frame">
+        <header class="dialog-header"><h1>Cbeams · Relic Run</h1></header>
+        <button class="primary dialog-primary" data-open-dialog="scenarioDialog">New game</button>
+        <div class="dialog-footer intro-utilities">
+          <button class="dialog-ghost" data-open-dialog="loadGameDialog">Load game</button>
+          <button class="dialog-ghost" id="introTutorial" aria-haspopup="dialog" aria-controls="tutorialDialog" data-tip="Choose a tactical simulation">Tutorial</button>
+          <button class="dialog-ghost" data-open-dialog="displayDialog">Settings</button>
+        </div>
+      </div>
     </div>
     <div id="mapSelection" class="context-note"></div>
+    <output id="orderConfirmPill" role="status" hidden></output>
   </section>
   <dialog id="evidenceDialog" class="instrument-dialog" aria-label="Delivered observations">
-    <button data-close-dialog class="dialog-close" aria-label="Close observations"></button>
-    <h2>Sites &amp; received evidence</h2>
+    <header class="dialog-header">
+      <h2>Sites &amp; received evidence</h2>
+      <button data-close-dialog class="dialog-close" aria-label="Close observations"></button>
+    </header>
     <div id="relicStatus">No observations.</div>
     <details><summary>Mission briefing</summary>
     <p id="scenarioBriefing" hidden></p>
-    <p>The bottom map-time instrument is view-only. Drag the rail, use [ / ] or , / . for five-minute steps (Shift: one hour), and End or NOW to reset. Green marks the requested turn window; amber ticks mark selected-leg arrivals and burns. Forward uses public ephemerides and own forecasts; CV assumption labels identify extrapolated delivered contacts with growing uncertainty, not enemy manoeuvres. Backward holds locally recorded own boundary observations until the next recorded boundary, without later-received evidence or future drafts. Reload starts a new local recording. The phase clock, warnings and commitment controls always describe NOW. Editing returns to NOW; scrubbing never edits or seals orders. Ghost rings and dotted arcs show a target's arrival epoch, or explicitly labelled forecast end if arrival is unconfirmed. Tracks (O) are public L0 geometry; L1 shows a labelled projection, not physical bodies.</p>
-    <p>Select a ship and open Local fleet / modules / rendezvous. Rendezvous / match velocity chooses another friendly same-layer ship, approaches under real thrust and joins its local fleet after ≤1 km and ≤0.1 km/s hold for 10 seconds, only if no following flight leg is queued. Ships remain separate and the receiver keeps its orders. Drag module chips between ready member rows, or select modules then choose Transfer here (keyboard or mouse). This stages a private transfer; both sides must seal before hardware moves. Departing ships retain membership but cannot transfer remotely. Explicit Dock is the older physical hardware merge, not the normal fleet association.</p>
+    <p>Resolved turns replay automatically unless disabled in Settings. Press End, Escape during playback, or NOW to return to live planning before issuing any command. Drag the timeline or use comma and period for five-minute steps (Shift: one hour). Historical fleet counts, map objects and events show only retained evidence at the playback epoch; gaps are unavailable. In live planning, [ and ] change Forecast horizon, not the turn span. Green marks the requested turn window, amber ticks mark selected-leg arrivals and burns, and magenta diamonds mark delivered range fixes as they arrive. Forward uses public ephemerides, own forecasts and constant-velocity contact estimates. Ghost rings and dotted arcs mark a forecast arrival or the forecast end if arrival is unconfirmed. Tracks (O) are public L0 geometry; L1 shows a labelled projection, not physical bodies.</p>
+    <p>With a ship selected, use Orders… or right-click a friendly hull. <strong>Rendezvous</strong> matches position and velocity without merging or changing the target’s orders. After coupling (≤1 km and ≤0.1 km/s for 10 seconds), <strong>Transfer modules</strong> opens the chip editor: drag a chip to the other hull, or pick it up with Space and drop it with Enter. <strong>Dock &amp; merge into [ship]</strong> instead stages combining the hulls once physically docked. Seal to commit changes.</p>
     <p data-ordinary-objective-only>Arrive in layer 2 at 240 local km/s by default. Drag the approach-vector tip or open its precision annotation to choose shared 0-600 speed and course. Momentum versus steering margin is your choice. Explicitly ascend through a 2→1 junction, then a 1→0 junction; bodies and excavation exist only in layer 0. Junctions accept high-speed swept crossings without docking or a braking tax, preserving local velocity. Fold-boundary excursions are warnings, not defeat or proof a junction is unreachable.</p>
     <p>Intercept context offers velocity match, earliest found range entrance and combat flyby. Fast/flyby do not require matching target velocity. Flyby seeks at least three scheduled laser cadence opportunities inside range; opportunities are not guaranteed legal shots or hits. Preview uses delivered constant-velocity evidence, not enemy truth. Standard retains its 12% floor and 8-second freshness; explicit Eliminate samples a designated enemy track's uncertainty region, even stale evidence, only for positive estimated harm. Lasers have no stored charge; firing may expose the ship, and stale-region fire is speculative. Pointing, shields, friendly safety and reach still apply. No route found within a bounded horizon is not universal impossibility.</p>
     <p>Before initial deployment, spend exactly the displayed allowance on any legal fleet. New games default to 125 points, configurable from 25 to 300 in steps of 5. The ordinary 125-point template is Armed Pathfinders; experimental public-relics-v1 uses Trident Assault. Templates are editable and fleet examples optional. Refunding modules blocks deployment until you spend the remainder or undo. Nothing is purchased automatically; losses during play create no refit obligation.</p>
@@ -671,8 +886,9 @@
     <p data-ordinary-objective-only>First fleet to extract two wins. For individual extractions, the first does not end the match. Loaded capture modules score once at a layer-0 boundary crossing; multiple loaded modules may score together. Scored vessels stay in flight, cargo-free, without refit or respawn. Excavation takes <span data-rule="excavationDwell">3600</span> s shared persistent work plus <span data-rule="captureDwell">300</span> s uninterrupted final coupling in low orbit. Each operational capture module holds one cargo; extra modules add capacity, not excavation rate. For loose cargo, explicitly choose its independently delivered mobile track, not another body's fix.</p>
     <p>Buried signals require a planetary-neighborhood approach in this compact system: one full-duty, correctly pointed sensor reaches the raw detection threshold at 100,000 local km with maximum gain 8 (cone at most 45°), or about 35,355 km at 360°. Four coherently pointed paid sensors reach about 200,000 km; eight reach 282,843 km. These are isolated-source, same-layer, unobstructed, unjammed reference distances, not hard range gates or qualified body fixes. Sustained identification still needs <span data-rule="surveyDwell">120</span> effective evidence seconds and a <span data-rule="surveyDwell">120</span> s span with sufficient resolution and spectral consistency. Occlusion, duty and jamming reduce reach; extraction-like activity and mobile cargo remain bright, and own cargo navigation remains exact.</p>
     <p>A completed machine cycle is not a pickup. Your extractor reports working, coupling, contested, empty, ally-acquired or cargo-acquired, with a recovery action. Opposing coupling can tie indefinitely: disrupt attendance or bring weapon support. A genuine search learns emptiness locally, not enemy cargo elsewhere. Body commitments retain their independent evidence; unrelated cargo observations or pickups do not invalidate other sites. Inconsistent evidence or a local empty/secured result requires explicit replanning.</p>
-    <p>In standard/extended modes, new body qualifications pause rollout; routine refreshes do not. Fixed planning instead accumulates these reports until the next boundary. All own ships can be retasked there, including distant vessels. Standing mission clocks persist; opposing private evidence remains hidden.</p>
-    <p>Fixed planning uses <span data-cadence="window">10-minute</span> execution windows, with <span data-cadence="flyby">1-minute</span> windows only when your current delivered evidence predicts an imminent brief combat pass. The duration selector lists only currently legal choices. Quiet windows lets both players authorize up to six windows without another decision; significant changes stop continuation at a boundary. Eligible own decision events can stop execution after the shared floor; only terminal outcomes stop it before the floor. Automatic sensing, firing, shielding and flight sequences continue at physical resolution. In Machine-readable module tasking, {"damageResponse":{"hpLoss":5,"heading":0}} arms a one-shot escape east after five additional own HP loss, cancelling all capture tasks; null disarms. Choose the heading and threshold deliberately. No guaranteed escape or intelligent enemy prediction.</p>
+    <p>In standard/extended modes, new body qualifications pause rollout; routine refreshes do not. In fixed planning, reports that do not trigger a wake accumulate until the next sync. All own ships can be retasked at a decision boundary, including distant vessels. Standing mission clocks persist; opposing private evidence remains hidden.</p>
+    <p><strong>Wake rules.</strong> In fixed planning, the commit-bar bell sets which delivered events can pause your turn between 600 s sync points. Add a scoped rule from a ship’s Orders menu or a public site’s context menu, or ask Adjutant. One-shot rules clear after triggering a wake. End Turn seals rule changes.</p>
+    <p>Fixed planning uses <span data-cadence="window">10-minute</span> execution windows, with <span data-cadence="flyby">1-minute</span> windows only when your current delivered evidence predicts an imminent brief combat pass. The duration selector lists only currently legal choices. Quiet windows lets both players authorize up to six windows without another decision; significant changes stop continuation at a boundary. Eligible own decision events can stop execution after the shared floor; only terminal outcomes stop it before the floor. Automatic sensing, firing, shielding and flight sequences continue at physical resolution. Use a captain doctrine, reflex response, or watch for in-turn damage reactions.</p>
     <p>Select a carrier and open Patterns to check the selected revision, kit and rated station envelope. Stage detach, recall or release in the fleet draft. Escape closes the callout without clearing staged orders. A blocked departure stays on hold until recall succeeds or you explicitly release the remaining slots. <a href="/spec.html#pattern-sorties">Pattern rules</a></p>
     <p>In v21, select own powered layer-0 missile hulls and open Plan strike. Choose a delivered track and arrival window. Give other hulls orders or choose Continue other hulls. Preview the strike, review each hull, then stage and seal without changing that draft. A gate crossing is not a weapon hit; a remote track used to plot does not arm a local strike. Advanced slots retains manual timing, gate geometry and formation roles. To end a standing role, stage an abort. Hold alone does not abort. <a href="/spec.html#v21-strike-plan">Strike plans and role presets</a></p>
     <p>Before the first seal, brief fleets and give unassigned or reserve hulls a task or a hold purpose and review trigger. After a loss, a broken objective route or a worsening delivered threat, review the plan before sealing again. Continue remaining only acknowledges hulls; it never seals. See <a href="/spec.html#material-change-review">material-change review</a>.</p>
@@ -686,51 +902,110 @@
     <h3>Last execution</h3><div id="turnReport"></div>
     <details><summary>Flight log (recent receipts)</summary><div id="events"></div></details>
     <details><summary>Observation JSON</summary><button id="saveObservation">Save own observation</button><pre id="observationShape"></pre></details>
+    <form method="dialog" class="dialog-footer"><button class="dialog-primary">Done</button></form>
   </dialog>
 </main>
 <dialog id="crashDialog" class="instrument-dialog" aria-label="Confirm destructive emergency translation">
-  <h2>Emergency crash translation</h2><p id="crashWarning" role="alert"></p>
+  <header class="dialog-header"><h2>Emergency crash translation</h2></header>
+  <p id="crashWarning" class="dialog-warning" role="alert"></p>
   <label>Adjacent destination <select id="crashLayer" aria-label="Emergency destination layer"></select></label>
-  <button id="confirmCrash">Confirm drive destruction</button><button id="cancelCrash">Cancel</button>
+  <footer class="dialog-footer">
+    <button id="cancelCrash" class="dialog-ghost">Cancel</button>
+    <button id="confirmCrash" class="dialog-danger">Confirm drive destruction</button>
+  </footer>
 </dialog>
-<footer id="commitStrip" class="commit-strip" hidden>
-  <span id="playbackNotice" class="playback-notice" hidden>PLAYBACK VIEW · Viewing recorded turn · Live orders paused</span>
-  <button id="playbackReturnNow" type="button" class="playback-return-btn" hidden>Exit playback</button>
-  <span id="commitState" class="commit-state" aria-live="polite"></span>
+<footer id="commitStrip" class="commit-strip" data-hud-obstacle data-hud-edge="right-bottom" hidden>
+  <div id="wakeRulesGroup" class="commit-disclosure">
+    <button id="wakeRulesToggle" class="icon-button" type="button" aria-label="Wake rules" aria-expanded="false" aria-controls="wakeRulesPanel"><span id="wakeRulesBadge" aria-hidden="true">–</span></button>
+    <section id="wakeRulesPanel" class="commit-popover" aria-labelledby="wakeRulesHeading" data-hud-obstacle hidden>
+      <header class="wake-rules-head">
+        <h3 id="wakeRulesHeading">Wake rules</h3>
+        <span id="wakeRulesBudget" tabindex="0" hidden></span>
+        <span id="wakeRulesDraft" hidden>Draft</span>
+        <button id="undoWakeRules" class="icon-button" type="button" aria-label="Undo wake draft"></button>
+        <button id="resetWakeRules" class="icon-button" type="button" aria-label="Reset wake defaults"></button>
+        <button id="closeWakeRules" class="icon-button" type="button" aria-label="Close wake rules"></button>
+      </header>
+      <ul id="wakeRuleRows" aria-label="Effective wake rules"></ul>
+      <div class="wake-rules-add">
+        <button id="wakeBuilderToggle" type="button" aria-expanded="false" aria-controls="wakeRuleBuilder">+ Add wake</button>
+        <form id="wakeRuleBuilder" hidden>
+          <label>Event <select id="wakeRuleEvent" data-native></select></label>
+          <label data-wake-filter="shipIds" hidden>Ship <select id="wakeRuleShip" data-native></select></label>
+          <label data-wake-filter="bodyIds" hidden>Site <select id="wakeRuleBody" data-native></select></label>
+          <label data-wake-filter="minSeverity" hidden>Min severity <select id="wakeRuleSeverity" data-native>
+            <option value="any">Any</option><option value="critical">Critical</option><option value="hull-lost">Hull lost</option>
+          </select></label>
+          <label data-wake-filter="maxRangeKm" hidden>Max range (km) <input id="wakeRuleRange" type="number" step="any"></label>
+          <label data-wake-filter="captureOnly" hidden><input id="wakeRuleCapture" type="checkbox">Capture ships only</label>
+          <label data-wake-filter="rangedOnly" hidden><input id="wakeRuleRanged" type="checkbox">Ranged only</label>
+          <label><input id="wakeRuleOnce" type="checkbox">One-shot (auto-clear)</label>
+          <button type="submit">Add rule</button>
+        </form>
+        <p id="wakeRuleError" role="alert" hidden></p>
+      </div>
+    </section>
+  </div>
   <div class="awaiting-group">
-    <button id="awaitingOrders" class="awaiting-orders">Ships awaiting orders</button>
-    <button id="awaitingRosterToggle" class="awaiting-roster-toggle" type="button" aria-label="List all ships awaiting orders" aria-expanded="false" aria-controls="awaitingRoster" hidden>▾</button>
+    <button id="awaitingOrders" class="awaiting-orders" type="button"></button>
+    <button id="awaitingRosterToggle" class="icon-button awaiting-roster-toggle" type="button" aria-label="List all ships awaiting orders" aria-expanded="false" aria-controls="awaitingRoster"></button>
     <div id="awaitingRoster" class="awaiting-roster" role="region" aria-label="Ships awaiting orders" hidden></div>
   </div>
-  <button id="continueRemaining" class="continue-remaining">Continue remaining</button>
-  <button id="idleContinued" class="idle-continued" hidden></button>
-  <button id="holdIdle" class="hold-idle-btn" aria-label="Hold idle hulls in reserve" hidden></button>
-  <span id="prototypeWarning" class="prototype-warning" role="status" hidden></span>
-  <span id="surfaceLossWarning" class="prototype-warning" role="status" hidden></span>
-  <span id="draftRecoveryStatus" class="context-note" role="status" hidden></span>
-  <button id="keepRecoveredOrders" hidden>Keep recovered orders</button>
-  <button id="removeMeetupPrototype" class="icon-button" aria-label="Remove joint/split prototype; keep independent approaches" title="Remove joint/split prototype; keep independent approaches" hidden>×</button>
-  <button id="undoTarget" class="icon-button history-button" aria-label="Undo last target edit" hidden></button>
-  <span id="resolutionNote" class="context-note"></span>
-  <button id="clearOrders" hidden>Revert all drafts</button>
-  <label class="commit-span-label" data-tip="Your maximum requested window. The shorter legal request applies. Interrupts wait at least 60 simulated seconds; only terminal outcomes end earlier.">Turn ≤ <select id="duration" aria-label="Maximum requested turn"></select></label>
-  <small id="cadenceNotice" hidden>Experimental 3-minute tactical windows · interrupts wait at least 60 s</small>
-  <label id="continueLabel" hidden>Quiet windows <select id="continueWindows" aria-label="Maximum quiet execution windows">
+  <button id="continueRemaining" class="icon-button hud-lamp" type="button" aria-label="Continue remaining"></button>
+  <button id="holdIdle" class="icon-button hud-lamp" type="button" aria-label="Hold idle hulls in reserve"></button>
+  <button id="undoTarget" class="icon-button history-button" type="button" aria-label="Undo last edit"></button>
+  <button id="clearOrders" class="icon-button history-button" type="button" aria-label="Revert all drafts"></button>
+  <div id="turnLogGroup" class="commit-disclosure">
+    <button id="turnLogToggle" class="icon-button hud-lamp" type="button" aria-label="Turn log" aria-expanded="false" aria-controls="turnEventLog"></button>
+    <section id="turnEventLog" class="commit-popover" aria-label="Last turn events" data-hud-obstacle hidden>
+      <div id="resolutionNote" class="context-note"></div>
+      <div id="turnLogRows"></div>
+    </section>
+  </div>
+  <div id="commitStatusGroup" class="commit-disclosure">
+    <button id="commitPhase" class="icon-button hud-lamp" type="button" aria-label="Planning status" aria-expanded="false" aria-controls="commitStatus"></button>
+    <section id="commitStatus" class="commit-popover" aria-label="Order status" data-hud-obstacle hidden>
+      <h3 id="commitState"></h3>
+      <div id="commitInterrupt"></div>
+      <div id="commitRegroup" hidden><span id="commitRegroupSummary"></span><button id="commitUndoRegroup" class="icon-button" type="button" aria-label="Undo regroup"></button></div>
+      <p id="prototypeWarning" class="prototype-warning" role="status" hidden></p>
+      <p id="surfaceLossWarning" class="prototype-warning" role="status" hidden></p>
+      <p id="commitRouteFailures" role="status" hidden></p>
+      <button id="orbitRecovery" type="button" hidden></button>
+      <button id="retryDraftForecast" type="button" hidden>Retry forecast</button>
+      <p id="draftRecoveryStatus" class="context-note" role="status" hidden></p>
+      <button id="keepRecoveredOrders" type="button" hidden>Keep recovered orders</button>
+      <button id="idleContinued" class="idle-continued" type="button" hidden></button>
+      <p id="commitOrders" hidden></p>
+    </section>
+  </div>
+  <label class="commit-span-label"><svg class="glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="13" r="7"/><path d="M12 9v4l2 2M10 3h4m-2 0v3"/></svg><select id="duration" data-native aria-label="Maximum requested turn"></select><small id="cadenceNotice" class="sr-only" hidden></small></label>
+  <label id="continueLabel" class="commit-span-label" data-tip="Maximum quiet execution windows. Both sides must agree; significant changes stop continuation." hidden><span aria-hidden="true">×</span><select id="continueWindows" data-native aria-label="Maximum quiet execution windows">
     <option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="6">6</option>
   </select></label>
   <span id="planningClockReadout" class="planning-clock" role="timer" tabindex="0" hidden><svg class="glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4h10M7 20h10M8 4c0 5 8 5 8 8s-8 3-8 8M16 4c0 5-8 5-8 8s8 3 8 8"/></svg><span id="planningClockFlag" class="planning-clock-flag" hidden></span><span id="planningClockValue"></span></span>
-  <span id="commitPhase" class="commit-phase" role="status" tabindex="0"></span>
-  <button id="roll" class="primary">Continue</button>
+  <button id="roll" class="primary">End Turn</button>
 </footer>
+<div id="playbackBanner" data-hud-obstacle hidden>
+  <span id="playbackNotice" class="playback-notice">PLAYBACK</span>
+  <button id="playbackReturnNow" type="button" class="playback-return-btn">Return to now</button>
+</div>
+<div id="saveRecovery" data-hud-obstacle role="alert" hidden></div>
 <script src="fleet-catalogue.js"></script>
 <script src="module-physics.js"></script>
 <script src="spectral-law.js"></script>
 <script src="ordinary-rules.js"></script>
 <script src="ordinary-parameters.js"></script>
 <script src="captain-schema.js"></script>
+<script src="orbital-kinematics.js"></script>
+<script src="celestial-ephemeris.js"></script>
+<script src="wake-rules.js"></script>
+<script src="squadron-schema.js"></script>
 <script src="play-commands-core.js"></script>
-<script src="receiver-diagnostics.js"></script>
+<script src="tutorial-scenario.js"></script>
+<script src="captain-comms.js"></script>
 <script src="contact-targeting.js"></script>
+<script src="receiver-diagnostics.js"></script>
 <script src="fleet-contact-bubbles.js"></script>
 <script src="system-formation.js"></script>
 <script src="pattern-schema.js"></script>
@@ -743,13 +1018,18 @@
 <script src="play-state-routes.js"></script>
 <script src="play-state-core.js"></script>
 <script src="play-state.js"></script>
-<section id="tutorialCard" aria-label="Ember Watch tutorial" hidden></section>
-<div id="adjutantDock" role="region" aria-label="Adjutant communications" hidden></div>
+<div class="hud-left-dock">
+  <section id="tutorialCard" aria-label="Simulation lesson" data-hud-obstacle data-hud-edge="left-bottom" hidden></section>
+  <div id="adjutantDock" role="region" aria-label="Adjutant communications" data-hud-obstacle data-hud-edge="left-bottom" hidden></div>
+</div>
 <script src="tactical-ui.js"></script>
 <script src="adjutant-voice.js"></script>
+<script src="adjutant-live.js"></script>
 <script src="adjutant-ui.js"></script>
-<script src="tutorial-scenario.js"></script>
 <script src="tutorial-ui.js"></script>
+<script src="system-preview-client.js"></script>
+<script src="system-captain-draft.js"></script>
+<script src="system-site-courses.js"></script>
 <script src="system.js"></script>
 </body>
 </html>

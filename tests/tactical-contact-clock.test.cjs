@@ -45,7 +45,7 @@ test("one paused frame shares derived metadata without borrowing clocks from ano
 });
 
 function fixture({ laser = false } = {}) {
-  const w = S.create(1573, 12, { rulesVersion: 19 });
+  const w = S.create(1573, 12, { rulesVersion: 21 });
   for (const side of ["a", "b"]) {
     const plan = S.observe(w, side).plan;
     plan.ships = [plan.ships[0]];
@@ -98,6 +98,7 @@ test("tactical contact timestamps use system time without changing elapsed durat
     shieldEvidence: { raised: true, observedAt: 19, heading: 0, width: 1 } };
   w.engagement = { originTime: origin, shipIds: ["a-1", "b-1"] };
   w.tacticalFrame = { contacts: [contact] };
+  Fleet.advance(w, S, w.tacticalFrame);
   const before = hash(w), observed = S.observe(w, "a").contacts[0];
   for (const key of ["epoch", "receivedAt", "deliveredAt"])
     assert.equal(observed[key], contact[key] + origin, key);
@@ -112,11 +113,14 @@ test("tactical contact timestamps use system time without changing elapsed durat
 
 test("retained report age advances after tactical mode without inventing timestamps for navigation estimates", () => {
   const w = fixture();
-  w.intel.a.contacts = [
+  Fleet.settleBubbles(w);
+  const picture = Fleet.ensure(w.ships.find(ship => ship.id === "a-1"));
+  const estimates = [
     { id: "retained", ownerId: "a-1", sourceId: "a-1", kind: "bearing", layer: 2,
       epoch: 900, receivedAt: 901, deliveredAt: 902, reportAge: 2 },
-    { id: "navigation", ownerId: "a-1", kind: "bearing", epoch: 999, deliveredAt: 1000 },
+    { id: "navigation", ownerId: "a-1", kind: "bearing", layer: 2, epoch: 999, deliveredAt: 1000 },
   ];
+  for (const estimate of estimates) Fleet.setContact(picture, estimate.id, estimate);
   const before = hash(w), contacts = S.observe(w, "a").contacts;
   assert.equal(contacts[0].reportAge, w.time - 901);
   assert.equal(contacts[1].receivedAt, null);
@@ -167,7 +171,7 @@ test("real tactical import retains absolute receipt clocks through a paused nati
 
 test("paused settlement borrows one native picture until a real observation escapes", async () => {
   const Combat = require("../combat-model.js"), w = fixture();
-  w.rules = { ...w.rules, version: 20 }; w.rulesVersion = 20;
+  w.rules = { ...w.rules, version: 21 }; w.rulesVersion = 21;
   for (const [i, ship] of w.ships.entries())
     Object.assign(ship, { x: 100 + i * 400, y: 100, vx: 0, vy: 0, flight: { mode: "coast" } });
   w.history = {}; w.moduleHistory = {}; S.remember(w);
@@ -199,7 +203,7 @@ test("paused settlement borrows one native picture until a real observation esca
 
 test("an unchanged native fit keeps an unexpired boundary cue across changing frame epochs", async () => {
   const Doctrine = require("../captain-doctrine.cjs"), w = fixture();
-  w.rules = { ...w.rules, version: 20 }; w.rulesVersion = 20;
+  w.rules = { ...w.rules, version: 21 }; w.rulesVersion = 21;
   for (const [i, ship] of w.ships.entries())
     Object.assign(ship, { x: 100 + i * 120, y: 100, vx: i ? -1 : 0, vy: 0, flight: { mode: "coast" } });
   const own = w.ships[0];
@@ -234,7 +238,7 @@ test("an unchanged native fit keeps an unexpired boundary cue across changing fr
 
 test("scalar settlements publish the full native geometry and causal evidence at fractional epochs", async () => {
   const Combat = require("../combat-model.js"), w = fixture();
-  w.rules = { ...w.rules, version: 20 }; w.rulesVersion = 20;
+  w.rules = { ...w.rules, version: 21 }; w.rulesVersion = 21;
   for (const [i, ship] of w.ships.entries())
     Object.assign(ship, { x: 100 + i * 400, y: 100, vx: i ? -2 : 0, vy: 0, flight: { mode: "coast" } });
   w.history = {}; w.moduleHistory = {}; S.remember(w);
@@ -264,7 +268,7 @@ test("scalar settlements publish the full native geometry and causal evidence at
 
 test("inert core reviews consume scalar settlement evidence without creating Fleet snapshots", async t => {
   const w = fixture();
-  w.rules = { ...w.rules, version: 20 }; w.rulesVersion = 20;
+  w.rules = { ...w.rules, version: 21 }; w.rulesVersion = 21;
   for (const [i, ship] of w.ships.entries())
     Object.assign(ship, { x: 100 + i * 400, y: 100, vx: 0, vy: 0, flight: { mode: "coast" } });
   w.history = {}; w.moduleHistory = {}; S.remember(w);
@@ -285,7 +289,7 @@ test("native contact publication reuses only its paused frame and detaches escap
     if (!value || typeof value !== "object" || Object.isFrozen(value)) return;
     Object.values(value).forEach(freeze); Object.freeze(value);
   };
-  w.rules = { ...w.rules, version: 20 }; w.rulesVersion = 20;
+  w.rules = { ...w.rules, version: 21 }; w.rulesVersion = 21;
   for (const [i, ship] of w.ships.entries())
     Object.assign(ship, { x: 100 + i * 400, y: 100, vx: i ? -2 : 0, vy: 0, flight: { mode: "coast" } });
   w.history = {}; w.moduleHistory = {}; S.remember(w);
@@ -322,7 +326,7 @@ test("scalar native reviews preserve full-view core and watch decisions at every
   for (const { watched, lostResponse } of [{ watched: false }, { watched: true },
     { watched: true, lostResponse: true }]) {
     const w = fixture();
-    w.rules = { ...w.rules, version: 20 }; w.rulesVersion = 20;
+    w.rules = { ...w.rules, version: 21 }; w.rulesVersion = 21;
     for (const [i, ship] of w.ships.entries()) {
       Object.assign(ship, { x: 100 + i * 400, y: 100, vx: 0, vy: 0, flight: { mode: "coast" } });
       if (watched) C.assign(ship, { ...C.standingOrders(), watch: { options: [],
@@ -358,7 +362,7 @@ test("scalar native reviews preserve full-view core and watch decisions at every
 });
 
 test("a native ranged estimate survives sharing an original observation with a bearing", async () => {
-  const w = S.create(1573, 24, { rulesVersion: 20 });
+  const w = S.create(1573, 24, { rulesVersion: 21 });
   for (const side of ["a", "b"]) {
     const plan = S.observe(w, side).plan, template = plan.ships[0];
     plan.speed = 0;

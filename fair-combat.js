@@ -241,13 +241,9 @@
       if (!["local", "em", "quantum"].includes(reportLinkByTeam[team])) throw new Error("Unsupported team report link.");
       if (reportLinkByTeam[team] === "quantum" && bodies.filter(b => b.team === team).reduce((sum, b) => sum + b.quantumEndpointCount, 0) < 2) throw new Error("Quantum reporting requires two paid active endpoints.");
     }
-    const ownEphemerides = team => bodies.filter(b => b.team === team).map(b => ({ id: b.id, x: b.x, y: b.y, vx: b.vx, vy: b.vy, epoch: 0, radius: b.radius }));
     const knowledge = clone(Plans.KNOWLEDGE_ASSUMPTIONS);
-    knowledge.communications = `Friendly: ${reportLinkByTeam.friendly}; enemy: ${reportLinkByTeam.enemy}. Links carry delivered reports, not live remote poses or future burns. Quantum requires two actual paid endpoints.`;
-    if (options.rulesVersion >= 19) {
-      knowledge.runtimeInformation = "Own hardware/state, exact current same-side hull kinematics/ended state and locally delivered sensor estimates; allied module health is not shared.";
-      knowledge.communications = `Friendly: ${reportLinkByTeam.friendly}; enemy: ${reportLinkByTeam.enemy}. Allied navigation is exact without radio. Enemy contact reports retain their link delay, paths and jamming; future burns remain unknown. Quantum requires two paid endpoints.`;
-    }
+    knowledge.runtimeInformation = "Own hardware/state, exact current same-side hull kinematics/ended state and locally delivered sensor estimates; allied module health is not shared.";
+    knowledge.communications = `Friendly: ${reportLinkByTeam.friendly}; enemy: ${reportLinkByTeam.enemy}. Allied navigation is exact without radio. Enemy contact reports retain their link delay, paths and jamming; future burns remain unknown. Quantum requires two paid endpoints.`;
     const config = {
       ...clone(baselineConfig), seed, id: `fair:${defense.id}:${attack.id}`,
       name: `${defense.name} / ${attack.name}`, bodies, fairMode: true, missions: [],
@@ -256,14 +252,11 @@
       dt: options.dt === undefined ? 0.05 : options.dt,
       sampleInterval: options.sampleInterval === undefined ? 0.5 : options.sampleInterval,
       noDefense: options.noDefense === undefined ? false : options.noDefense,
-      proximityRange: options.proximityRange === undefined ? 6 : options.proximityRange,
-      proximityArmingDelay: options.proximityArmingDelay === undefined ? 0.5 : options.proximityArmingDelay,
       priority: options.policyOverride || "time-to-impact",
       layout: "fleet-only", trackerMode: "gravity", reportLink: "local",
       attackerMode: "coast", thrustScale: 1, laserPower: 50, assumedAcceleration: 0.2,
       guidancePolicies, reportLinkByTeam: clone(reportLinkByTeam),
       shareSensorReportsByTeam: { friendly: defense.shareSensorReports !== false, enemy: attack.shareSensorReports !== false },
-      friendlyKnowledgeByTeam: { friendly: ownEphemerides("friendly"), enemy: ownEphemerides("enemy") },
       resourceLedger: { defender: defenderLedger, attacker: attackerLedger },
       fairStudy: {
         contractVersion: Plans.CONTRACT.version, defenseId: defense.id, attackId: attack.id,
@@ -275,8 +268,8 @@
         noDefenseControl: "Disable friendly lasers and payload weapon launches only; paid sensing, deception, shields and maneuver persist.",
         geometryValidity: "Safe initial separation only; no guaranteed intercept, no rejection for acquisition or course failure.",
         teamNeutralPhysics: clone(Plans.MODULE_PHYSICS),
-        payloadLifecycle: "Only attached functional modules cost points; vessel containers are free bookkeeping. Attached mass transfers on separation with exact inherited carrier velocity, no free launch impulse. Contact fuse is live on release; integral proximity detector arms after the configured delay.",
-        proximityFuse: "Integral 360-degree warhead detector with local friendly identification, short range only, no seeker tracks. Conservative round-trip light delay; blast can harm allies. Range zero disables proximity for controlled comparisons.",
+        payloadLifecycle: "Only attached functional modules cost points; vessel containers are free bookkeeping. Attached mass transfers on separation with exact inherited carrier velocity, no free launch impulse or arming.",
+        proximityFuse: "A warhead requires a strike arming command and physical proximity to an opposing hull. The blast can harm allies.",
       },
     };
     if (!finite(config.duration) || config.duration <= 0 || config.duration > 120 || !finite(config.dt) || config.dt <= 0 || config.dt > 0.25 ||
@@ -554,9 +547,23 @@
     return boundedForce(own.x / radius * force * side, own.y / radius * force * side, force);
   }
   function commandFor(packet) {
-    const command = guidanceCommand(packet);
+    let command = guidanceCommand(packet);
     if (!packet || !finite(packet.time) || !packet.own) return command;
     const controller = packet.controller || {};
+    const { own, time, strikeStartedAt, strikeArming } = packet;
+    if (own.warhead && controller.type === "guided" && finite(strikeStartedAt) && time >= strikeStartedAt) {
+      if (strikeArming?.startedAt === strikeStartedAt) {
+        command = { ...command, arming: strikeArming };
+      } else if (command.trackId) {
+        const track = packet.tracks?.find(q => q.id === command.trackId && rangedTrack(q, time));
+        if (track) {
+          const target = estimateAt(track, time);
+          if (Math.hypot(target.x - own.x, target.y - own.y) <= 100)
+            command = { ...command, arming: { shipId: own.id, mode: "terminal", startedAt: strikeStartedAt,
+              armedAt: time, contactId: track.id } };
+        }
+      }
+    }
     const payloads = (packet.payloads || []).filter(payload => payload.available);
     for (const payload of payloads) {
       const order = payload.standingOrder || controller.standingOrder;

@@ -1,4 +1,5 @@
 "use strict";
+const { replaceDeliveredContacts } = require("./helpers/delivered-contact.cjs");
 const test = require("node:test"), assert = require("node:assert/strict");
 const { flightResponse } = require("../mission-ledger.cjs");
 // Run the same causal fixture against the incident build without changing files.
@@ -174,7 +175,7 @@ test("G23 preview warnings and captain return admission share capture readiness 
 });
 // Public G10 geometry and Beta's delivered own state at 540, not enemy/world truth.
 function beta540() {
-  const w = S.create(88241, 12, { rulesVersion: 19, scenario: "skirmish-v2", budget: 30, defenderSide: "a", timeLimit: 1350 });
+  const w = S.create(88241, 12, { rulesVersion: 21, scenario: "skirmish-v2", budget: 30, defenderSide: "a", timeLimit: 1350 });
   require("./helpers/historical-gravity.cjs")(w);
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
@@ -200,7 +201,7 @@ function beta540() {
     bands: { drive: { state: "present", confidence: .99, snr: 49.2, epoch: 539.2459843148906 },
       shield: { state: "present", confidence: .99, snr: 13, epoch: 539.2459843148906 },
       warhead: { state: "weak", confidence: .0853, snr: .1, epoch: 539.2459843148906 } } };
-  w.intel.a.contacts = [{ ...contact, ownerId: ship.id }];
+  replaceDeliveredContacts(w, "a", [{ ...contact, ownerId: ship.id }]);
   const packet = C.observation(w, S, ship), offer = C.payloadEscapePreview(packet);
   return { w, ship, capture, packet, offer };
 }
@@ -215,7 +216,7 @@ function objectiveRetreat(f, returnPatch = {}, duration = 8) {
 }
 test("G20 Tender's clear restored station orbit loses capture geometry; return repairs it within station authority", () => {
   const Safety = require("../captain-safety.js");
-  const w = S.create(71933, 12, { rulesVersion: 19, scenario: "skirmish-v2", defenderSide: "b", budget: 25, timeLimit: 1350 });
+  const w = S.create(71933, 12, { rulesVersion: 21, scenario: "skirmish-v2", defenderSide: "b", budget: 25, timeLimit: 1350 });
   require("./helpers/historical-gravity.cjs")(w);
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
@@ -509,7 +510,7 @@ test("evasion authority rejects widening, arbitrary routes and coupling cost bef
 });
 test("G26 quiet payload delegation prevalidates the same return budget before its predicate can fire", () => {
   const f = beta540();
-  f.w.intel.a.contacts = [];
+  replaceDeliveredContacts(f.w, "a", []);
   f.ship.inventory = f.ship.inventory.filter(m => m.type !== "capture");
   f.ship.flight = { mode: "station", bodyId: "planet-4-moon-1", offset: { x: 450, y: 450 },
     positionTolerance: 5, velocityTolerance: .5, startedAt: 0 };
@@ -612,7 +613,7 @@ test("module-owned objective cost retains the worst coupling loss and remaining 
   assert.equal(Orders.objectiveWork(f.ship, 540)[0].coupling, 100, "cached aggregate and dead-module clocks cannot replace live hardware work");
 });
 function fixture(count = 1) {
-  const w = S.create(1573, 12, { rulesVersion: 19, budget: 300 });
+  const w = S.create(1573, 12, { rulesVersion: 21, budget: 300 });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.speed = 0; plan.ships = plan.ships.slice(0, count);
@@ -652,9 +653,9 @@ function fixture(count = 1) {
     while (w.time < end - 1e-8) {
       if (refresh) for (const s of ships) {
         w.intel.b.contacts = w.intel.b.contacts.filter(c => c.ownerId !== s.id);
-        w.intel.b.contacts.push(...(typeof refresh === "function" ? refresh(s, w.time) : [{ id: "distant", ownerId: s.id, kind: "track", layer: 0,
+        replaceDeliveredContacts(w, "b", [...w.intel.b.contacts, ...(typeof refresh === "function" ? refresh(s, w.time) : [{ id: "distant", ownerId: s.id, kind: "track", layer: 0,
           x: s.x + 5190, y: s.y, vx: s.vx, vy: s.vy, epoch: w.time,
-          positionSigma: 20, velocitySigma: .1 }]));
+          positionSigma: 20, velocitySigma: .1 }])]);
       }
       await C.review(w, S, runtime);
       const dt = Math.min(.5, end - w.time);
@@ -982,8 +983,8 @@ test("delayed captain flight receives a fresh surface check at application, not 
 test("a range crossing and new received fire trigger reviews before the cadence timer", async () => {
   const f = fixture(), s = f.ships[0];
   s.layer = 1;
-  f.w.intel.b.contacts = [{ id: "closing", ownerId: s.id, kind: "track", layer: 1,
-    x: s.x + 2010, y: s.y, vx: s.vx - 20, vy: s.vy, epoch: 0 }];
+  replaceDeliveredContacts(f.w, "b", [{ id: "closing", ownerId: s.id, kind: "track", layer: 1,
+    x: s.x + 2010, y: s.y, vx: s.vx - 20, vy: s.vy, epoch: 0 }]);
   await C.review(f.w, S, f.runtime); assert.equal(f.calls.watch, 1);
   f.w.time = 1;
   await C.review(f.w, S, f.runtime); assert.equal(f.calls.watch, 2, "CV threshold crossing is material even without a new packet");
@@ -1104,7 +1105,7 @@ for (const path of ["ordinary", "ordinary-tactical"])
 // G2 (C2 match 9beeee72): an evade-on-fire burn ended with no live drives; resuming the saved station hold failed
 // STATION_THRUST inside applyReview and ended the match transition for both players.
 function stationEvasion({ S: model = S } = {}) {
-  const w = S.create(1573, 12, { rulesVersion: 19, budget: 300 });
+  const w = S.create(1573, 12, { rulesVersion: 21, budget: 300 });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.speed = 0; plan.ships = plan.ships.slice(0, 1);
@@ -1212,7 +1213,7 @@ test("G2: a recorded decision that fails validation at deferred application is d
 // G8's own b-perspective replay: the relief hull's two drives were already gone by 393.75.
 // This reproduces its saved waypoint/orbit and return boundary, not the enemy fire or the whole game.
 function reliefEvasion(timeout = 240, count = 1) {
-  const w = S.create(58331, 3777327990, { rulesVersion: 19, budget: 300 });
+  const w = S.create(58331, 3777327990, { rulesVersion: 21, budget: 300 });
   require("./helpers/historical-gravity.cjs")(w);
   w.turnReport = { startTime: 300, endTime: 397.25, sides: Object.fromEntries(["a", "b"].map(side =>
     [side, { counts: {}, ships: {}, notices: [], omittedNotices: 0 }])) };

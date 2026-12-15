@@ -26,12 +26,12 @@ function hullActions(patch) {
   if (flight) { const { mode: action, ...args } = flight; actions.push({ action, ...args }); }
   if (flightPreset) {
     const { kind, ...args } = flightPreset;
-    actions.push({ action: kind === "evasive" ? "evasive-preset" : kind, ...args });
+    actions.push({ action: kind, ...args });
   }
   if (systems) for (const [kind, settings] of Object.entries(systems)) actions.push({ action: kind === "laser" ? "fire" : kind, settings });
   if (moduleMissions) for (const mission of missionRows(moduleMissions)) actions.push({ action: "module", mission });
   if (resetModuleMissions) actions.push({ action: "reset-module-kind", kinds: resetModuleMissions });
-  if (briefing !== undefined) actions.push({ action: "brief", briefing });
+  if (briefing !== undefined) actions.push({ action: "captain", program: { briefing } });
   for (const fields of messages || []) actions.push({ action: "message", ...fields });
   for (const fields of separations || []) actions.push({ action: "separate", ...programSource(fields) });
   for (const [key, setting] of Object.entries(other)) actions.push({ action: key.replace(/[A-Z]/g, c => "-" + c.toLowerCase()), setting });
@@ -83,8 +83,8 @@ async function gameProgram(tools, { snapshotId, draftId, ships, briefing, preset
     return readTools().edit_program.call({ ...binding, hulls: ships,
       program: programSource({ ...program, ...(briefing === undefined ? {} : { briefing }), ...(presets.length ? { presets } : {}) }) });
   }
-  const actions = briefing === undefined ? [] : [{ action: "brief", briefing }];
-  for (const preset of presets) actions.push({ action: "preset", ...preset });
+  const actions = [{ action: "captain", program: { ...(briefing === undefined ? {} : { briefing }),
+    ...(presets.length ? { presets } : {}) } }];
   return tools.orders.call({ ...binding, stage: true, changes: [{ hulls: ships, actions }] });
 }
 async function gameSeal(tools, args) {

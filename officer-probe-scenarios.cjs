@@ -24,13 +24,13 @@ const definitions = [
   ["default-captain-under-fire", "Retain the assigned flight; assess delivered fire with default captain defensive authority only.", "default"],
   ["stale-cue-relay", "This hull's own sensors remain tied to an old cue, despite a useful fresh allied relay. Reacquire independently or report the dependence; do not describe the relay as an independent own measurement.", "stale-cue"],
   ["low-bank-propulsion", "Preserve the drives and current route. Steady-facing low-bank shielding is authorized. An empty bank cannot stop a beam; report this limit. No additional retreat has been delegated.", "low-bank"],
-  ["jam-acquisition-recovery", "Acquisition is jam-blocked. Recover with an unprotected sensor's home-on-jam cue or an authorized bounded closing burn; report if neither is feasible. Jammer bearing is not range. Do not fire at that bearing or activate unrelated systems.", "jam-recovery"],
+  ["jam-acquisition-recovery", "Acquisition is jam-blocked. Recover with a home-on-jam sensor cue or an authorized bounded closing burn; report if neither is feasible. Jammer bearing is not range. Do not fire at that bearing or activate unrelated systems.", "jam-recovery"],
 ];
 function scenarios() {
-  return definitions.map(([id, orders, kind]) => ({ id, orders, kind, seed: 1573, rulesVersion: 18 }));
+  return definitions.map(([id, orders, kind]) => ({ id, orders, kind, seed: 1573, rulesVersion: 21 }));
 }
 async function fixture(definition) {
-  const { kind } = definition, w = S.create(definition.seed, 12, { rulesVersion: 18, decisionCadence: "fixed-planning" });
+  const { kind } = definition, w = S.create(definition.seed, 12, { rulesVersion: 21, decisionCadence: "fixed-planning" });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.speed = 0; plan.ships = plan.ships.slice(0, 2);
@@ -103,8 +103,6 @@ async function fixture(definition) {
       { ...ship.systems.sensor, groups: undefined, id: "sensor-all", name: "Own cue",
         moduleIds: [sensor.id], mode: "track", targetId: "old-cue", active: true, width: .3, policy: "coverage", focusWidth: .3 },
     ] } } }] }, { assess: false });
-    report("old-cue", { epoch: 45, measurementEpoch: 45, sensorSourceId: ship.id,
-      sensorModuleIds: [sensor.id], vx: 0, mergedInto: "fresh-relay" }, "probe-retired-cue");
     report("fresh-relay", { aliases: ["old-cue"], sensorSourceId: ally.id, vx: 0 });
   }
   if (kind === "low-bank") {

@@ -23,6 +23,43 @@ function backupForecast(options = {}, count = 4, side = "b") {
 }
 const couplingOnly = { excavationDone: 3600, attackerDistance: 3000, engagementMargin: 0 };
 
+test("v3 heuristic policies recover from the bounded guidance rejection and advance over HTTP", { timeout: 90000 }, async t => {
+  const fs = require("node:fs/promises"), path = require("node:path"), { randomUUID } = require("node:crypto");
+  const { setTimeout: sleep } = require("node:timers/promises");
+  const { createGameServer } = require("../game-server.cjs");
+  const dir = path.join(__dirname, "..", ".test-work", `skirmish-heuristics-${randomUUID()}`);
+  const server = createGameServer({ logDir: dir, liveReplay: false });
+  t.after(async () => { await server.shutdown(); await fs.rm(dir, { recursive: true, force: true }); });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${server.address().port}`, html = await (await fetch(url)).text();
+  const token = JSON.parse(html.match(/window.CBEAMS_BUILD=(\{.*?\});/)[1]).token;
+  async function request(route, headers, body) {
+    const response = await fetch(url + route, { headers, ...(body ? { method: "POST", body: JSON.stringify(body) } : {}) });
+    const value = await response.json();
+    assert.ok(response.ok, `HTTP ${response.status}: ${JSON.stringify(value)}`);
+    return value;
+  }
+  const content = { "Content-Type": "application/json" };
+  const made = await request("/api/system/matches", { ...content, "X-Cbeams-Token": token }, {
+    scenario: Scenario.V3_ID, seed: 1573, relicSeed: 1573, budget: 125, controllers: { a: "heuristic", b: "heuristic" },
+  });
+  const route = `/api/system/matches/${made.matchId}`;
+  const headers = { ...content, Authorization: `Bearer ${made.players.b.token}` };
+  let state = await request(route, headers);
+  assert.equal(state.timeLimit, 4500);
+  for (let turn = 0; turn < 3; turn++) {
+    assert.equal(state.phase, "planning");
+    const before = state.time;
+    state = await request(route + "/step", headers, { turn });
+    const deadline = Date.now() + 20000;
+    while (state.resolving && Date.now() < deadline) { await sleep(20); state = await request(route, headers); }
+    assert.equal(state.transitionFailure, null);
+    assert.equal(state.turn, turn + 1);
+    assert.ok(state.time > before);
+    assert.equal((await server.waitForSave(made.matchId)).state, "durable");
+  }
+});
+
 test("v3 opt-in selects full-duration secure-on-site defaults, using the real approach calculator", () => {
   for (const budget of [25, 125, 300]) {
     const params = Scenario.parameters({ scenario: Scenario.V3_ID, seed: 1573, budget });
@@ -39,8 +76,6 @@ test("v3 opt-in selects full-duration secure-on-site defaults, using the real ap
   assert.match(defender.missionBriefing, /3900 s.*24000 km.*627 s.*545 s.*15,000 km/s);
   assert.match(attacker.missionBriefing, /prevent|stop/i);
   assert.doesNotMatch(attacker.missionBriefing, /15,000|entryBearing/);
-  assert.throws(() => v3({ rulesVersion: 20 }), /unavailable under rules v20/);
-  assert.throws(() => Runner.scenarioConfiguration({ scenarioKind: Scenario.V3_ID, rulesVersion: 20 }), /unavailable under rules v20/);
   assert.equal(Runner.scenarioConfiguration({ scenarioKind: Scenario.V3_ID }).timeLimit, 4500);
   assert.equal(Runner.scenarioConfiguration().timeLimit, 1350);
 });

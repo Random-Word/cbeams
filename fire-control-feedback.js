@@ -22,8 +22,8 @@ const newLedger = () => ({ pulsesEmitted: 0, firstFireAt: null, lastFireAt: null
 const evidenceOnly = new Set(["ranged-track-required", "stale-track", "target-layer"]);
 const rank = (pulses, eligible, withheld) => pulses > 0 ? 2 : eligible > 0 ||
   Object.keys(withheld || {}).some(reason => withheld[reason] > 0 && !evidenceOnly.has(reason)) ? 1 : 0;
-function begin(w) {
-  for (const ship of w.ships) {
+function begin(w, side) {
+  for (const ship of w.ships) if (!side || ship.side === side) {
     ship.fireControl = { startTime: w.time, endTime: w.time, targets: [], omittedEvaluations: 0 };
   }
 }
@@ -123,7 +123,7 @@ function accept(w, ship, counters, origin = 0, at = w.time) {
   }
   ship.fireControlBaseline = { source, targets: copy(counters.targets), omittedEvaluations: counters.omittedEvaluations,
     pulsesEmitted: counters.pulsesEmitted ?? null, ...(counters.modules ? { modules: copy(counters.modules) } : {}) };
-  const sideReport = w.turnReport?.sides[ship.side];
+  const sideReport = w.planningSchedule?.[ship.side]?.execution?.report ?? w.turnReport?.sides[ship.side];
   if (sideReport && (report.targets.length || report.pulsesEmitted)) {
     const ownReport = sideReport.ships[ship.id] ||= { counts: {}, firstAt: w.time, lastAt: w.time };
     ownReport.fireControl = copy(report);
@@ -175,7 +175,7 @@ function playerReport(w, ship) {
   });
   const modules = Object.fromEntries(Object.entries(report?.modules || {}).map(([id, m]) => [id, {
     pulsesEmitted: m.pulsesEmitted, lastFireAt: m.lastFireAt, nextFire: Math.max(w.time, m.nextFire) }]));
-  return { startTime: w.turnReport?.startTime ?? w.time, endTime: w.time,
+  return { startTime: report?.startTime ?? w.turnReport?.startTime ?? w.time, endTime: w.time,
     pulsesEmitted: report?.pulsesEmitted || targets.reduce((n, t) => n + t.pulsesEmitted, 0), targets, modules,
     moduleTargetCoverage: "module-target-emissions-v1", evaluationCoverage: "operator-only" };
 }

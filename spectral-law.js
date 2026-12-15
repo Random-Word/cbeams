@@ -1,8 +1,8 @@
 // Rules v18 module spectral signatures ("discrete-kind-v1"): one shared,
 // dependency-free law used by the physical lanes, evidence projection,
 // command validation and captain conditions. Every module emits only in its
-// kind's band; concealment/projection are receiver-cone transforms of a real
-// return. Readouts are measured band SNRs, never hidden module truth.
+// kind's band. Deceivers transform real returns or radiate a separate passive
+// wavefront. Readouts are measured band SNRs, never hidden module truth.
 (function (root, factory) {
   "use strict";
   const api = factory();
@@ -25,7 +25,8 @@
     id: "discrete-kind-v1", version: 1, bands: BAND_COUNT,
     coldSignature: .05, concealGain: 24, projectionGain: .3,
     presenceThreshold: 3, calibrationError: .15, weakMargin: 1.5,
-    maxTaskBands: 3, bandMemorySeconds: 60, defaultConceal: Object.freeze(["deceiver"]),
+    maxTaskBands: 7, automaticAllocation: true, bandMemorySeconds: 60, defaultConceal: Object.freeze(["deceiver"]),
+    defaultProject: Object.freeze(["drive", "laser"]), projectOffset: .15, displacementCap: .35,
     // Active returns add an unconcealable, spectrum-free reflection per unit
     // cross-section: a standard 1.2-radius hull (Σσ = 1.44) reflects .3.
     reflection: .3 / 1.44,
@@ -42,18 +43,18 @@
     // standard hull to lock near laser reach (~1,800 km).
     activeReference: 150,
     // Receiver jam rejection: residual jam noise J saturates at this multiple
-    // of the thermal floor, so close range burns through (passive ranges
-    // ÷√(1+15) = 4, round-trip active ranges ÷(1+15)^¼ = 2)
+    // of the thermal floor, so close range burns through
     // instead of a self-screening jammer being a perfect cloak.
-    jamCeiling: 15,
+    jamCeiling: 120,
     // Home-on-jam: a jammer's own jam is signal for its passive bearing, which
     // tightens with that return's SNR up to √homeOnJamCap (8×) better than the
     // threshold bearing. It never yields range.
     homeOnJamCap: 64,
+    homeOnActiveCap: 64,
     activity: ACTIVITY,
   });
   function bandOf(kind) { return Object.hasOwn(KIND_BAND, kind) ? KIND_BAND[kind] : -1; }
-  function emissionBand(kind) { return kind === "warhead" ? BAND.warhead : BAND.laser; }
+  function emissionBand(kind) { return kind === "warhead" ? BAND.warhead : kind === "breach-spool" ? BAND.drive : BAND.laser; }
   // Highest steady amplitude a band can show without hidden activity: the cap
   // for projected bands. Capture and warhead are capped at the cold level: a
   // Hull band projection cannot reproduce capture activity or a detonation.
@@ -64,21 +65,55 @@
   // One deceiver task contributes n·G_d·w_d to each listed band, w_d = 1/|bands|.
   function taskLoad(count, width, pairs) { return pairs > 0 ? count * gain(width) / pairs : 0; }
   const ALLOCATIONS = Object.freeze(["manual", "cloak-vessel", "hide-identity"]);
+  const EFFECTS = Object.freeze(["none", "conceal", "displace", "jam", "project"]);
   const IDENTITY = (1 << BAND.warhead) | (1 << BAND.capture) | (1 << BAND.laser) | (1 << BAND.shield);
   const TASKABLE = (1 << BAND.quantumEndpoint) - 1;
   function automatic(task) { return task.allocation === "cloak-vessel" || task.allocation === "hide-identity"; }
-  function allocationIssue(task, law = LAW) {
+  function allocationIssue(task) {
     if (task.allocation === undefined) return null;
-    if (!law.automaticAllocation) return ["allocation", "Allocation requires rules v21; omit allocation for the manual default."];
     if (!ALLOCATIONS.includes(task.allocation)) return ["allocation", `Choose ${ALLOCATIONS.join(", ")}.`];
     if (task.effect !== "conceal") return ["allocation", "Allocation requires effect:'conceal'; omit allocation for other effects."];
     if (automatic(task)) {
-      if (task.signalTargetId != null && task.signalTargetId !== "self")
-        return ["signalTargetId", "Automatic allocation is self-only; set signalTargetId:'self'."];
       for (const key of ["concealBands", "projectBands"]) if (task[key] != null)
         return [key, "Automatic allocation cannot use manual lists; clear both lists with null in the same patch."];
     }
     return null;
+  }
+  function deceptionIssue(task, law = LAW) {
+    const allocation = allocationIssue(task);
+    if (allocation) return allocation;
+    const { effect, bearingOffset, concealBands, projectBands } = task;
+    if (bearingOffset !== undefined) {
+      if (!Number.isFinite(bearingOffset) || Math.abs(bearingOffset) > .5 || effect === "project" && Math.abs(bearingOffset) < .01)
+        return ["bearingOffset", effect === "project" ?
+          "Project needs a finite offset with magnitude .01–.5 radians." : "Displace needs a finite offset from −.5 to .5 radians."];
+    }
+    if (effect === "project") {
+      if (task.mode !== "fixed" && task.mode !== "track") return ["mode", "Project needs fixed or track pointing."];
+      if (task.mode === "track" && !task.targetId) return ["targetId", "Choose a delivered or public pointing target for track mode."];
+      if (concealBands != null) return ["concealBands", "Project cannot conceal bands."];
+      if (projectBands != null && (!Array.isArray(projectBands) || !projectBands.length ||
+          projectBands.length > law.maxTaskBands || new Set(projectBands).size !== projectBands.length ||
+          projectBands.some(kind => bandOf(kind) < 0 || kind === "quantum-endpoint")))
+        return ["projectBands", "Project needs 1–7 distinct taskable module bands."];
+    } else if (effect !== "conceal" && (concealBands != null || projectBands != null))
+      return [concealBands != null ? "concealBands" : "projectBands", "Band lists require conceal or project."];
+    return null;
+  }
+  function signalTarget(task, self) {
+    return task.signalTargetId === "self" ? self : task.signalTargetId ?? task.targetId ?? self;
+  }
+  function selfRadiating(task) { return task.effect === "jam" || task.effect === "project"; }
+  function displacementAt(count, deceiverWidth, sensorWidth, requested, base = .075, law = LAW) {
+    const capability = Math.min(law.displacementCap, base * Math.sqrt(count * gain(deceiverWidth) / Math.sqrt(gain(sensorWidth))));
+    return requested === undefined ? capability : Math.sign(requested) * Math.min(Math.abs(requested), capability);
+  }
+  function taskDisplacement(task, sensorWidth, base, law = LAW) {
+    const count = task.groupCount ?? task.count;
+    return count > 0 ? displacementAt(count, task.width, sensorWidth, task.bearingOffset, base, law) * task.count / count : 0;
+  }
+  function displacementBias(bias = 0, law = LAW) {
+    return Math.max(-law.displacementCap, Math.min(law.displacementCap, bias));
   }
   function overlapFraction(heading, width, emitterHeading, emitterWidth) {
     if (emitterWidth >= TAU) return 1;
@@ -129,15 +164,16 @@
   const matchesCone = (a, b) => a.width === b.width && (a.width >= TAU || (a.heading - b.heading) % TAU === 0);
   // Own-source publication: cache the input lanes, never a receiver or a range.
   // A published load vector is immutable by ownership and shared by cohort spans.
-  function allocateGroups(work, bands, sensors, groups, self, sensorPower, law) {
+  function allocateGroups(work, bands, sensors, groups, self, sensorPower, law, length = groups.length) {
     let next = 0;
-    for (let i = 0; i < groups.length; i++) {
+    for (let i = 0; i < length; i++) {
       const task = groups[i];
-      if (!automatic(task) || task.effect !== "conceal" || !(task.count > 0)) continue;
+      if (!automatic(task) || task.effect !== "conceal" || !(task.count > 0) || signalTarget(task, self) !== self) continue;
       let first = i, count = 0;
-      for (let j = 0; j < groups.length; j++) {
+      for (let j = 0; j < length; j++) {
         const peer = groups[j];
-        if (peer.effect === "conceal" && peer.count > 0 && peer.allocation === task.allocation && matchesCone(peer, task)) {
+        if (peer.effect === "conceal" && peer.count > 0 && peer.allocation === task.allocation &&
+            signalTarget(peer, self) === self && matchesCone(peer, task)) {
           if (j < first) first = j;
           count += peer.count;
         }
@@ -154,9 +190,10 @@
           amplitude[BAND.sensor] += (sensor.count ?? 1) * activeEmission(sensor.width, sensorPower) *
             overlapFraction(task.heading, task.width, sensor.heading, sensor.width);
       }
-      for (const peer of groups) {
+      for (let j = 0; j < length; j++) {
+        const peer = groups[j];
         if (peer.effect !== "conceal" || !(peer.count > 0) || automatic(peer) || !matchesCone(peer, task) ||
-            !(peer.signalTargetId === "self" || peer.targetId === self && peer.signalTargetId === undefined)) continue;
+            signalTarget(peer, self) !== self) continue;
         const concealed = peer.concealBands ?? law.defaultConceal;
         const load = taskLoad(peer.count, peer.width, concealed.length + (peer.projectBands?.length ?? 0));
         for (const band of concealed) manual[bandOf(band)] += load;
@@ -177,6 +214,50 @@
         row.amplitude.set(amplitude); row.manual.set(manual); row.budget = budget; row.preset = task.allocation;
       }
       task.autoLoads = row.loads; task.autoShare = 1 / count;
+    }
+  }
+  function cloakSource() {
+    return { bands: new Float64Array(BAND_COUNT), work: workspace(), tasks: [], taskCount: 0, groups: [], groupCount: 0,
+      sensors: [], reserveThrough: -Infinity };
+  }
+  function stageCloakGroups(source, groups) {
+    source.groupCount = groups.length;
+    for (let i = 0; i < groups.length; i++) {
+      const task = groups[i], row = source.groups[i] ||= {};
+      row.effect = task.effect; row.allocation = task.allocation; row.count = task.count;
+      row.heading = task.heading; row.width = task.width; row.targetId = signalTarget(task, source.id);
+      row.concealBands = task.concealBands; row.projectBands = task.projectBands;
+      row.autoLoads = undefined; row.autoShare = undefined;
+    }
+  }
+  // Pool by protected hull before allocating a matching cone's budget. Only
+  // these source-time rows may own the immutable load vectors sent into history.
+  function allocateSources(sources, sensorPower, law, boundary = -Infinity, reservation = 0, captureEmission) {
+    for (const source of sources.values()) source.taskCount = source.automaticCount = 0;
+    for (const source of sources.values()) {
+      for (let i = 0; i < source.groupCount; i++) {
+        const group = source.groups[i];
+        if (group.effect !== "conceal" || !(group.count > 0)) continue;
+        group.autoLoads = undefined; group.autoShare = undefined;
+        if (!source.alive) continue;
+        const target = sources.get(group.targetId);
+        if (!target?.alive || source.side !== target.side || source.layer !== target.layer) continue;
+        target.tasks[target.taskCount++] = group;
+        if (automatic(group)) target.automaticCount++;
+      }
+    }
+    for (const target of sources.values()) {
+      const count = target.automaticCount;
+      if (!count) continue;
+      if (boundary > target.reserveThrough) {
+        reserveLoads(target.work, count * (reservation + 2 * target.modules.length + 4), count);
+        target.reserveThrough = boundary;
+      }
+      const coldCapture = target.bands[BAND.capture];
+      if (captureEmission && coldCapture > 0) for (const m of target.modules)
+        if (m.type === "capture" && m.hp > 0) target.bands[BAND.capture] += captureEmission(m.id);
+      allocateGroups(target.work, target.bands, target.sensors, target.tasks, target.id, sensorPower, law, target.taskCount);
+      target.bands[BAND.capture] = coldCapture;
     }
   }
   function transmission(load, sensorWidth, law = LAW) {
@@ -387,16 +468,21 @@
   }
   // Same decayed confidence plus the measurement epoch that supplies it, so a
   // caller can bound evidence age without treating a later miss as fresh.
-  function bandEvidence(bands, kind, now = null, law = LAW) {
+  function decayedBandConfidence(value, epoch, now, memory) {
+    const age = now - epoch;
+    return Number.isFinite(value) && age >= 0 && age <= memory ? value * (1 - age / memory) : 0;
+  }
+  function bandEvidence(bands, kind, now = null, law = LAW, out = {}) {
     const v = bands?.[kind];
-    if (!v || !Number.isFinite(v.confidence)) return { confidence: 0, epoch: null };
-    if (now === null) return { confidence: v.confidence, epoch: v.epoch };
-    const decay = (value, epoch) => {
-      const age = now - epoch;
-      return Number.isFinite(value) && age >= 0 && age <= law.bandMemorySeconds ? value * (1 - age / law.bandMemorySeconds) : 0;
-    };
-    const latest = decay(confidence(v.snr, law), v.epoch), present = decay(v.presentConfidence, v.presentEpoch);
-    return present > latest ? { confidence: present, epoch: v.presentEpoch } : { confidence: latest, epoch: latest > 0 ? v.epoch : null };
+    if (!v || !Number.isFinite(v.confidence)) { out.confidence = 0; out.epoch = null; }
+    else if (now === null) { out.confidence = v.confidence; out.epoch = v.epoch; }
+    else {
+      const memory = law.bandMemorySeconds, latest = decayedBandConfidence(confidence(v.snr, law), v.epoch, now, memory),
+        present = decayedBandConfidence(v.presentConfidence, v.presentEpoch, now, memory);
+      out.confidence = present > latest ? present : latest;
+      out.epoch = present > latest ? v.presentEpoch : latest > 0 ? v.epoch : null;
+    }
+    return out;
   }
   // Receiver-aperture deception field for one protected hull. Conceal tasks
   // load their listed bands (power split by band count); T_b and p_b are
@@ -411,7 +497,7 @@
     return target;
   }
   function addConcealTask(target, task, law = LAW) {
-    if (!law.automaticAllocation || !automatic(task))
+    if (!automatic(task))
       return addTask(target, task.count, task.width, task.concealBands, task.projectBands, law);
     if (task.autoLoads) {
       const loads = target.conceal ||= new Float64Array(BAND_COUNT);
@@ -447,6 +533,10 @@
     ray.extra = target.P; ray.extraScale = inverseRange2;
     return target.projected * inverseRange2;
   }
+  function phantomRay(band, load, inverseRange2, law = LAW) {
+    const power = load * law.projectionGain;
+    return (band === BAND.capture || band === BAND.warhead ? Math.min(law.coldSignature, power) : power) * inverseRange2;
+  }
   function scaleRay(ray, factor) {
     ray.power *= factor;
     if (ray.band !== undefined) { ray.bandPower *= factor; if (ray.extra) ray.extraScale *= factor; }
@@ -475,10 +565,12 @@
       throw new Error(`A deception task may list at most ${law.maxTaskBands} bands in total; power splits across them.`);
     return { concealBands: conceal, projectBands: project };
   }
-  return { BANDS, BAND_COUNT, BAND, KIND_BAND, ACTIVITY, LAW, bandOf, emissionBand, activeLevel, gain, taskLoad,
+  return { BANDS, BAND_COUNT, BAND, KIND_BAND, ACTIVITY, LAW, EFFECTS, bandOf, emissionBand, activeLevel, gain, taskLoad,
     transmission, projection, expectedSNR, noiseSigma, phi, confidence, presenceProbability, jamNoise, jammedRadius, classificationRange,
     jamAt, jamEmission, jamWeight, otherJam, illumination, echo, moduleCrossSection, hullCrossSection, activeEmission, activeK4, activeRange, jammedActiveRadius,
     foolRange, convincingRange, bandNormal, stringSeed, readout, readoutMeter, spectrumEvidence, validSpectrum, fuseBands, validBands,
-    bandConfidence, bandEvidence, taskBands, ALLOCATIONS, automatic, allocationIssue, overlapFraction, allocateInto, workspace, reserveLoads, allocateGroups,
-    round3, fieldTarget, addTask, addConcealTask, finishTarget, emitRay, projectRay, scaleRay, accumulate };
+    bandConfidence, bandEvidence, taskBands, ALLOCATIONS, automatic, allocationIssue, deceptionIssue, signalTarget, selfRadiating,
+    displacementAt, taskDisplacement, displacementBias, overlapFraction, allocateInto, workspace, reserveLoads, allocateGroups,
+    cloakSource, stageCloakGroups, allocateSources,
+    round3, fieldTarget, addTask, addConcealTask, finishTarget, emitRay, projectRay, phantomRay, scaleRay, accumulate };
 });

@@ -1,8 +1,8 @@
 (function (root, factory) {
-  const api = factory();
+  const api = factory(typeof module === "object" && module.exports ? require("./module-physics.js") : root.ModulePhysics);
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.PatternSchema = api;
-})(globalThis, function () {
+})(globalThis, function (Physics) {
   "use strict";
   const FORMAT = "cbeams.pattern/1", MAX_BYTES = 64 * 1024, KIT_MODULE_LIMIT = 64;
   const KINDS = ["drive", "sensor", "laser", "shield", "deceiver", "capture", "warhead"];
@@ -22,7 +22,7 @@
   const text = maxLength => ({ type: "string", minLength: 1, maxLength, pattern: "\\S" });
   const bool = { type: "boolean" }, key = def("Key"), label = def("Label");
   const time = num(5, 86400), dwell = num(5, 600), km = num(-100000, 100000);
-  const angle = num(-Math.PI, Math.PI), width = num(.05, 2 * Math.PI);
+  const angle = num(-Math.PI, Math.PI), width = num(.05, Physics.MAX_ARC_INPUT);
   const band = en(...KINDS, "quantum-endpoint");
   const fixed = tag("fixed", { angleRad: angle });
   const baseAim = union(fixed, tag("auto"), tag("off"));
@@ -198,6 +198,7 @@
     if (system === "flight") return { system, fields: [{ key: "flight", permission: "flight", value:
       template.kind === "coast" ? { mode: "coast" } :
         { mode: "burn", heading: template.headingRad, power: template.power, duration: template.seconds } }] };
+    settings = Physics.normalizeArcSettings(settings);
     const fields = [];
     const put = (key, value, permission = key, behavior = "set", implicit = false) => {
       const impliedBy = implicit ? implicitGrants[`${system}.${key}`] : undefined;
@@ -255,7 +256,7 @@
         throw issue(`${at}.aim.kind`, w.aim.kind, "static aim", "Move dynamic aim into a named doctrine.");
       if (w.schedule && w.schedule.phase >= w.schedule.period)
         throw issue(`${at}.schedule.phase`, w.schedule.phase, { below: w.schedule.period }, "Use a phase within this period.");
-      if (w.focusWidth > w.width)
+      if (Physics.normalizeArcWidth(w.focusWidth) > Physics.normalizeArcWidth(w.width))
         throw issue(`${at}.focusWidth`, w.focusWidth, { max: w.width }, "Keep the focus arc inside the planned sensor arc.");
       if (w.system === "shield" && ((w.strategy === "cycle") !== !!w.schedule))
         throw issue(at, w.strategy, "cycle and schedule together", "Supply both cycle and its schedule, or omit both.");
@@ -267,7 +268,7 @@
         const count = (w.concealBands?.length ?? 0) + (w.projectBands?.length ?? 0);
         if (w.effect !== "conceal" || !w.concealBands || !w.projectBands || count < 1 || count > 7 ||
             w.concealBands.some(kind => w.projectBands.includes(kind)))
-          throw issue(at, { effect: w.effect ?? null, count }, "conceal with 1–7 distinct bands across both lists (1–3 on v20)",
+          throw issue(at, { effect: w.effect ?? null, count }, "conceal with 1–7 distinct bands across both lists",
             "Set effect:'conceal' and choose both lists without concealing and projecting the same band.");
       }
     };

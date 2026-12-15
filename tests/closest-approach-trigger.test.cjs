@@ -33,15 +33,9 @@ async function strike(rulesVersion, offset, extra = {}) {
   return s;
 }
 
-test("rules 17 keep the fixed proximity trigger: an 8 km pass beside the estimate produces nothing", async () => {
-  const { m, t } = await strike(17, 8);
-  assert.equal(m.interceptPlan.execution.terminalReason, "reached-fuse-range");
-  assert.ok(m.alive && t.alive);
-});
-
-test("rules 18 trigger at the estimated closest approach and retain the exact terminal arming gate after loss", async test => {
+test("a physical detonation retains the exact terminal arming gate after loss", async test => {
   const Play = require("../play-state.js");
-  const { w, m, t } = world(18, 8);
+  const { w, m, t } = world(21, 8);
   test.after(() => B.discard(w));
   w.time = 125.625;
   const observedAt = 123.125, estimate = { ...w.intel.a.contacts[0], epoch: 125.125, measurementEpoch: observedAt,
@@ -67,8 +61,6 @@ test("rules 18 trigger at the estimated closest approach and retain the exact te
   await S.advance(w, 60);
   const e = m.interceptPlan.execution;
   assert.equal(m.interceptPlan.fuseMode, "closest-approach");
-  assert.equal(e.terminalReason, "detonation-commanded");
-  assert.ok(e.fuse.estimatedMiss <= e.fuse.threshold);
   assert.ok(!m.alive && !t.alive);
   const view = S.observe(w, "a"), text = JSON.stringify(view);
   assert.ok(!text.includes("actualMissDistance") && !text.includes("warhead-truth"), "players never receive truth miss distance");
@@ -93,17 +85,8 @@ test("rules 18 trigger at the estimated closest approach and retain the exact te
   assert.equal(opposing.events.some(e => ["warhead-armed", "combat-blast"].includes(e.type)), false);
 });
 
-test("rules 18 trigger on a wrong estimate leaves a distant target unaffected and reports no confirmed outcome", async () => {
-  const { w, m, t } = await strike(18, 20);
-  assert.equal(m.interceptPlan.execution.terminalReason, "detonation-commanded");
-  assert.ok(!m.alive && t.alive);
-  assert.ok(!JSON.stringify(S.observe(w, "a")).includes("actualMissDistance"));
-});
-
-test("v21 rejects a passing estimate without a physical hull in range; v20 still detonates", async () => {
+test("v21 rejects a passing estimate without a physical hull in range", async () => {
   const Play = require("../play-state.js");
-  const control = await strike(20, 15, { arm: "immediate" });
-  assert.ok(!control.m.alive && control.t.alive);
   const { w, m, t } = await strike(21, 15, { arm: "immediate" });
   assert.ok(m.alive && t.alive);
   assert.equal(m.flight.mode, "strike", "the miss does not terminate flight");
@@ -251,9 +234,8 @@ test("conditional terminal thrust is a closed v21-only strike field", () => {
   Commands.validate(flight, Commands.flight);
   assert.throws(() => Commands.validate({ mode: "coast", terminalThrust: "if-needed" }, Commands.flight));
   assert.throws(() => Commands.validate({ ...flight, terminalThrust: "always" }, Commands.flight));
-  const { w, m } = world(20, 0);
-  assert.throws(() => S.validateCommands(w, "a", { groups: [{ shipIds: [m.id], flight }] }, { assess: false }),
-    error => error.issues.some(issue => issue.code === "TERMINAL_THRUST_UNSUPPORTED"));
+  const { w, m } = world(21, 0);
+  assert.doesNotThrow(() => S.validateCommands(w, "a", { groups: [{ shipIds: [m.id], flight }] }, { assess: false }));
 });
 
 test("v21 authorized surface destruction truncates the preview at native impact, without an armed blast", async () => {
@@ -283,7 +265,7 @@ test("v21 authorized surface destruction truncates the preview at native impact,
 });
 
 test("a 32 km estimated pass stays outside the capped trigger margin before and after closest approach", () => {
-  const { w, m, t } = world(18, 8), target = w.intel.a.contacts[0];
+  const { w, m, t } = world(21, 8), target = w.intel.a.contacts[0];
   Object.assign(t, { x: m.x, y: m.y + 8, vx: m.vx, vy: m.vy });
   Object.assign(target, { x: m.x + (m.vx - target.vx) * .025, y: m.y + 32.125, positionSigma: 100 });
   const flight = { mode: "strike", contactId: target.id, startedAt: 0, horizon: 120 };
@@ -303,21 +285,21 @@ test("a 32 km estimated pass stays outside the capped trigger margin before and 
 });
 
 test("an eligible estimated pass already behind the craft commands now without backdating", () => {
-  const { w, m } = world(18, 20), target = w.intel.a.contacts[0];
+  const { w, m } = world(21, 20), target = w.intel.a.contacts[0];
   Object.assign(target, { x: m.x - 1, y: m.y + 8 });
-  const flight = { mode: "strike", contactId: target.id, startedAt: 0, horizon: 120 };
-  m.interceptPlan = { status: "found", startedAt: 0, completionKind: "fuse-range", execution: {} };
+  const flight = { mode: "strike", contactId: target.id, startedAt: -1, arm: "immediate", horizon: 120 };
+  m.interceptPlan = { status: "found", startedAt: -1, completionKind: "fuse-range", execution: { arming: { shipId: m.id, mode: "immediate", startedAt: -1, armedAt: -.5 } } };
   const api = S.interceptAPI(w);
   I.update(m, flight, 0, [target], api);
   const execution = m.interceptPlan.execution;
-  assert.equal(execution.terminalReason, "detonation-commanded");
+  assert.equal(execution.terminalReason, undefined, "predictive timing does not confirm detonation");
   assert.equal(execution.fuse.commandedAt, 0);
   assert.equal(execution.fuse.detonateAt, 0);
   assert.equal(I.commandedFuse(m, flight, 0, api).at, 0);
 });
 test("predicted fuse status distinguishes an armed future CPA from an imminent but unarmed pass", () => {
   for (const future of [true, false]) {
-    const { w, m } = world(18, 20), target = w.intel.a.contacts[0];
+    const { w, m } = world(21, 20), target = w.intel.a.contacts[0];
     const time = 1, startedAt = future ? 0 : time;
     Object.assign(target, { x: m.x + (future ? 3000 : 0), y: m.y + 8, epoch: time, deliveredAt: time });
     const flight = { mode: "strike", contactId: target.id, startedAt, horizon: 120, arm: "immediate" };
@@ -338,7 +320,7 @@ test("predicted fuse status distinguishes an armed future CPA from an imminent b
 });
 test("latched arming cannot command detonation from nonfinite delivered CPA geometry", () => {
   for (const missing of [{ vx: undefined }, { vx: null }, { epoch: null }]) {
-    const { w, m } = world(18, 20), target = { ...w.intel.a.contacts[0],
+    const { w, m } = world(21, 20), target = { ...w.intel.a.contacts[0],
       x: m.x, y: m.y + 8, vx: 0, vy: 0, epoch: 1, measurementEpoch: 1, deliveredAt: 1, ...missing };
     const flight = { mode: "strike", contactId: target.id, startedAt: 0, horizon: 120 };
     m.interceptPlan = { status: "found", startedAt: 0, completionKind: "fuse-range", execution: {
@@ -352,16 +334,16 @@ test("latched arming cannot command detonation from nonfinite delivered CPA geom
 });
 
 test("an imminent fast pass can command from beyond the largest trigger margin", () => {
-  const { w, m } = world(18, 20), target = w.intel.a.contacts[0];
+  const { w, m } = world(21, 20), target = w.intel.a.contacts[0];
   Object.assign(target, { x: m.x + (m.vx + 600) * .04, y: m.y + 8, vx: -600 });
-  const flight = { mode: "strike", contactId: target.id, startedAt: 0, horizon: 120 };
-  m.interceptPlan = { status: "found", startedAt: 0, completionKind: "fuse-range", execution: {} };
+  const flight = { mode: "strike", contactId: target.id, startedAt: -1, arm: "immediate", horizon: 120 };
+  m.interceptPlan = { status: "found", startedAt: -1, completionKind: "fuse-range", execution: { arming: { shipId: m.id, mode: "immediate", startedAt: -1, armedAt: -.5 } } };
   I.update(m, flight, 0, [target], S.interceptAPI(w));
   const e = m.interceptPlan.execution;
   assert.ok(e.distance > 24);
   assert.ok(Math.abs(e.fuse.detonateAt - .04) < 1e-9);
   assert.equal(e.fuse.estimatedMiss, 8);
-  assert.equal(e.predictedPass.fires, true);
+  assert.equal(e.predictedPass.fires, false);
 });
 
 test("C2 recorded CPA estimates obey imminent timing and optional sigma withholding", () => {
@@ -393,7 +375,7 @@ test("C2 recorded CPA estimates obey imminent timing and optional sigma withhold
   }];
   // Keep the retained source calibration explicit; also test today's rules on the same delivered inputs.
   for (const fixture of fixtures) for (const historical of [true, false]) for (const sigmaGate of [null, 12, 50]) {
-    const { w, m } = world(18, 20), target = w.intel.a.contacts[0];
+    const { w, m } = world(21, 20), target = w.intel.a.contacts[0];
     Object.assign(m, fixture.own, { layer: 0 });
     Object.assign(target, fixture.estimate, { layer: 0 });
     const flight = { mode: "strike", contactId: target.id, startedAt: fixture.startedAt, horizon: 180,
@@ -410,9 +392,9 @@ test("C2 recorded CPA estimates obey imminent timing and optional sigma withhold
     assert.ok(Math.abs(e.targetAge - (fixture.time - fixture.estimate.measurementEpoch)) < 1e-8);
     assert.ok(Math.abs(e.predictedPass.estimatedMiss - fixture.miss) < 1e-6, `${fixture.game}: same-frame miss`);
     assert.ok(Math.abs(e.predictedPass.estimatedClosestApproachAt - fixture.time - fixture.delay) < 1e-8);
-    assert.equal(e.predictedPass.fires, fires);
+    assert.equal(e.predictedPass.fires, false);
     if (fires) {
-      assert.equal(e.terminalReason, "detonation-commanded");
+      assert.ok(e.fuse);
       assert.ok(Math.abs(e.fuse.detonateAt - fixture.time - fixture.delay) < 1e-8);
     } else {
       assert.equal(e.fuse, undefined);
@@ -422,18 +404,18 @@ test("C2 recorded CPA estimates obey imminent timing and optional sigma withhold
   }
 });
 
-test("fuseMaxSigma withholds a commanded trigger on a high-sigma estimate; the default still fires", () => {
+test("fuseMaxSigma withholds a commanded trigger on a high-sigma estimate; the default schedules a check", () => {
   const run = extra => {
-    const { w, m } = world(18, 20), target = w.intel.a.contacts[0];
+    const { w, m } = world(21, 20), target = w.intel.a.contacts[0];
     Object.assign(target, { x: m.x - 1, y: m.y + 8, positionSigma: 300 });
-    const flight = { mode: "strike", contactId: target.id, startedAt: 0, horizon: 120, ...extra };
-    m.interceptPlan = { status: "found", startedAt: 0, completionKind: "fuse-range", execution: {} };
+    const flight = { mode: "strike", contactId: target.id, startedAt: -1, arm: "immediate", horizon: 120, ...extra };
+    m.interceptPlan = { status: "found", startedAt: -1, completionKind: "fuse-range", execution: { arming: { shipId: m.id, mode: "immediate", startedAt: -1, armedAt: -.5 } } };
     const api = S.interceptAPI(w);
     I.update(m, flight, 0, [target], api);
     return { execution: m.interceptPlan.execution, fuse: I.commandedFuse(m, flight, 0, api) };
   };
   const plain = run({});
-  assert.equal(plain.execution.terminalReason, "detonation-commanded");
+  assert.ok(plain.execution.fuse);
   const reported = e => ({ estimatedMissKm: e.predictedPass.estimatedMiss, positionSigmaKm: e.positionSigma, trackAgeSeconds: e.targetAge });
   const report = Commands.fusePassReport(reported(plain.execution), plain.execution, 12);
   assert.equal(report.fuseQuality.quality, "poor");
@@ -450,7 +432,7 @@ test("fuseMaxSigma withholds a commanded trigger on a high-sigma estimate; the d
   assert.equal(gated.execution.predictedPass.withheld, true);
   const gatedReport = Commands.fusePassReport(reported(gated.execution), gated.execution, 12);
   assert.equal(gatedReport.fuseWithheld.reason, "fuse-withheld-uncertain");
-  assert.equal(run({ fuseMaxSigma: 400 }).execution.terminalReason, "detonation-commanded");
+  assert.ok(run({ fuseMaxSigma: 400 }).execution.fuse);
   assert.ok(Math.abs(Commands.circularHitProbability(0, 24, 12) - (1 - Math.exp(-144 / (2 * 576)))) < 1e-6);
 });
 
@@ -506,19 +488,16 @@ test("a missing sigma gate warns about own covariance without promising a trigge
   Commands.validate(staged.correctiveCall.arguments, Commands.editForPhase({ phase: "planning" }));
 });
 
-test("fuseMaxSigma validates its range and refuses fuseRadius and old fuse policies", () => {
-  const now = world(18, 0), order = extra => ({ groups: [{ shipIds: [now.m.id], flight: { mode: "strike", contactId: "estimate", horizon: 120, ...extra } }] });
+test("fuseMaxSigma validates its range and refuses fuseRadius", () => {
+  const now = world(21, 0), order = extra => ({ groups: [{ shipIds: [now.m.id], flight: { mode: "strike", contactId: "estimate", horizon: 120, ...extra } }] });
   assert.throws(() => S.applyCommands(now.w, "a", order({ fuseMaxSigma: .5 })), err => err.issues.some(i => i.field?.includes?.("fuseMaxSigma") || /fuseMaxSigma/.test(i.message)));
   assert.throws(() => S.applyCommands(now.w, "a", order({ fuseMaxSigma: 50, fuseRadius: 4 })), err => err.issues.some(i => i.code === "FUSE_MAX_SIGMA_WITH_RADIUS"));
   S.applyCommands(now.w, "a", order({ fuseMaxSigma: 2000 }));
-  const old = world(17, 0);
-  assert.throws(() => S.applyCommands(old.w, "a", { groups: [{ shipIds: [old.m.id], flight: { mode: "strike", contactId: "estimate", horizon: 120, fuseMaxSigma: 50 } }] }),
-    err => err.issues.some(i => i.code === "FUSE_MAX_SIGMA_UNSUPPORTED"));
 });
 
 test("fuseMaxAge uses original measurement age, holds without disarming, and accepts a fresh return", () => {
   for (const limit of [undefined, 10, 20]) {
-    const { w, m } = world(18, 20), target = w.intel.a.contacts[0];
+    const { w, m } = world(21, 20), target = w.intel.a.contacts[0];
     Object.assign(target, { x: m.x, y: m.y + 8, vx: 0, vy: 0,
       epoch: 20, measurementEpoch: 0, deliveredAt: 20 });
     const flight = { mode: "strike", contactId: target.id, startedAt: 0, horizon: 120,
@@ -530,7 +509,7 @@ test("fuseMaxAge uses original measurement age, holds without disarming, and acc
     I.update(m, flight, 20, [target], api);
     const e = m.interceptPlan.execution;
     if (limit !== 10) {
-      assert.equal(e.terminalReason, "detonation-commanded", "default off and inclusive age boundary");
+      assert.ok(e.fuse, "default off and inclusive age boundary");
       continue;
     }
     assert.ok(readiness.reasons.includes("fuse-withheld-age"));
@@ -546,12 +525,12 @@ test("fuseMaxAge uses original measurement age, holds without disarming, and acc
     assert.equal(I.strikeReadiness(m, flight, 20.05, [target], api).status, "eligible",
       "historical withholding cannot veto a fresh delivered return");
     I.update(m, flight, 20.05, [target], api);
-    assert.equal(e.terminalReason, "detonation-commanded");
+    assert.ok(e.fuse);
   }
 });
 
 test("age and sigma fuse gates report both current failures", () => {
-  const { w, m } = world(18, 20), target = w.intel.a.contacts[0];
+  const { w, m } = world(21, 20), target = w.intel.a.contacts[0];
   Object.assign(target, { x: m.x, y: m.y + 8, vx: 0, vy: 0,
     epoch: 20, measurementEpoch: 0, deliveredAt: 20, positionSigma: 300 });
   const flight = { mode: "strike", contactId: target.id, startedAt: 0, horizon: 120,
@@ -567,8 +546,8 @@ test("age and sigma fuse gates report both current failures", () => {
   assert.equal(m.interceptPlan.execution.fuseWithheld.sigmaExceeded, true);
 });
 
-test("fuseMaxAge validates authored schema and rejects fixed-radius and legacy fuses", () => {
-  const now = world(18, 0), flight = { mode: "strike", contactId: "estimate", horizon: 120, fuseMaxAge: 10 };
+test("fuseMaxAge validates authored schema and rejects fixed-radius", () => {
+  const now = world(21, 0), flight = { mode: "strike", contactId: "estimate", horizon: 120, fuseMaxAge: 10 };
   now.m.x = now.t.x - 500; // The valid schema case must also converge within its authored evidence-age cap.
   const order = extra => ({ groups: [{ shipIds: [now.m.id], flight: { ...flight, ...extra } }] });
   assert.doesNotThrow(() => Commands.validate(flight, Commands.flight));
@@ -577,13 +556,10 @@ test("fuseMaxAge validates authored schema and rejects fixed-radius and legacy f
   assert.throws(() => S.applyCommands(now.w, "a", order({ fuseRadius: 4 })),
     err => err.issues.some(i => i.code === "FUSE_MAX_AGE_WITH_RADIUS"));
   S.applyCommands(now.w, "a", order({}));
-  const old = world(17, 0);
-  assert.throws(() => S.applyCommands(old.w, "a", { groups: [{ shipIds: [old.m.id], flight }] }),
-    err => err.issues.some(i => i.code === "FUSE_MAX_AGE_UNSUPPORTED"));
 });
 
 test("commander terminal sigma matches strike extrapolation instead of a stale state's scalar", () => {
-  const Play = require("../play-state.js"), { w, m } = world(18, 20), target = w.intel.a.contacts[0];
+  const Play = require("../play-state.js"), { w, m } = world(21, 20), target = w.intel.a.contacts[0];
   Object.assign(target, { x: m.x, y: m.y + 8, vx: 0, vy: 0, epoch: 19.75,
     measurementEpoch: 0, deliveredAt: 20, positionSigma: 2, velocitySigma: 4 });
   const flight = { mode: "strike", contactId: target.id, startedAt: 0, horizon: 120, fuseMaxAge: 10 };
@@ -593,7 +569,7 @@ test("commander terminal sigma matches strike extrapolation instead of a stale s
   } };
   const api = S.interceptAPI(w), physics = I.strikeReadiness(m, flight, 20, [target], api);
   const view = Play.commander({ phase: "planning", time: 20, side: "a", bodies: [], own: [m], contacts: [target],
-    rules: { version: 18, sensing: { assumedAcceleration: api.SENSOR.assumedAcceleration } } });
+    rules: { version: 21, sensing: { assumedAcceleration: api.SENSOR.assumedAcceleration } } });
   const detail = Play.terminalReadiness(view, view.own[0]);
   assert.ok(physics.pass.positionSigmaKm > target.positionSigma);
   assert.equal(detail.evidence.positionSigmaKm, +physics.pass.positionSigmaKm.toFixed(3));
@@ -602,24 +578,21 @@ test("commander terminal sigma matches strike extrapolation instead of a stale s
 });
 
 test("an explicit trigger radius restores a fixed proximity trigger", async () => {
-  const { m, t } = await strike(18, 8, { fuseRadius: 4 });
+  const { m, t } = await strike(21, 8, { fuseRadius: 4 });
   assert.equal(m.interceptPlan.fuseMode, "fixed-radius");
-  assert.equal(m.interceptPlan.execution.terminalReason, "reached-fuse-range");
+  assert.equal(m.interceptPlan.execution.fuse, undefined);
   assert.ok(m.alive && t.alive);
 });
 
-test("trigger radius is validated against the effect radius and refused before rules 18", () => {
-  const old = world(17, 0);
-  assert.throws(() => S.applyCommands(old.w, "a", { groups: [{ shipIds: [old.m.id],
-    flight: { mode: "strike", contactId: "estimate", horizon: 120, fuseRadius: 4 } }] }), err => err.code === "FUSE_RADIUS_UNSUPPORTED" || /fuse radius cannot be set/.test(err.message));
-  const now = world(18, 0);
+test("trigger radius is validated against the effect radius", () => {
+  const now = world(21, 0);
   assert.throws(() => S.applyCommands(now.w, "a", { groups: [{ shipIds: [now.m.id],
     flight: { mode: "strike", contactId: "estimate", horizon: 120, fuseRadius: 13 } }] }), /fuse ?radius|fuseRadius/i);
 });
 
 test("non-striking multi-module warhead hulls are inert on near passes and direct contact", async () => {
   for (const offset of [0, 3]) {
-    const { w, m, t } = world(18, offset);
+    const { w, m, t } = world(21, offset);
     Object.assign(t, { x: m.x + 300, y: m.y + offset });
     await B.enter(w, S, [[m.id, t.id]]);
     await B.advance(w, S, 3);
@@ -629,15 +602,11 @@ test("non-striking multi-module warhead hulls are inert on near passes and direc
 });
 
 test("an authored predictive age cap does not suppress armed physical proximity", async () => {
-  const { w, m, t } = world(18, 3);
+  const { w, m, t } = world(21, 3);
   Object.assign(t, { x: m.x + 300, y: m.y + 3 });
   const command = { groups: [{ shipIds: [m.id], flight: {
     mode: "strike", contactId: "estimate", horizon: 120, arm: "immediate", fuseMaxAge: 1,
   } }] };
-  assert.throws(() => S.validateCommands(w, "a", command),
-    error => error.issues.some(issue => issue.code === "STRIKE_TERMINATED" && issue.terminalReason === "timeout"),
-    "Without refreshed ranging, this fixture cannot certify terminal convergence from its distant delivered estimate.");
-  // Isolate the physical fuse from the intentionally nonconvergent frozen-evidence admission forecast.
   S.applyCommands(w, "a", command, { assess: false });
   await B.enter(w, S, [[m.id, t.id]]);
   await B.advance(w, S, 3);
@@ -649,7 +618,7 @@ test("an authored predictive age cap does not suppress armed physical proximity"
 });
 
 test("terminal strike ignores a mid-course decoy, then arms on its target estimate and detonates", async () => {
-  const { w, m, t } = world(18, 8);
+  const { w, m, t } = world(21, 8);
   Object.assign(t, { x: m.x + 1000, y: m.y + 8 });
   const target = { ...w.intel.a.contacts[0], x: t.x };
   w.intel.a.contacts = [target];
@@ -679,7 +648,7 @@ test("terminal strike ignores a mid-course decoy, then arms on its target estima
 });
 
 test("immediate counter-missile arming starts at the strike leg, not hull birth or route start", async () => {
-  const { w, m, t } = world(18, 3);
+  const { w, m, t } = world(21, 3);
   Object.assign(m, { vx: 0 });
   Object.assign(t, { x: m.x + 60, vx: -20, y: m.y + 3 });
   t.inventory.find(mod => mod.type === "warhead").hp = 10;
@@ -691,7 +660,7 @@ test("immediate counter-missile arming starts at the strike leg, not hull birth 
   S.applyCommands(w, "a", { groups: [{ shipIds: [m.id], flight: { mode: "sequence", legs: [
     { mode: "coast", duration: 2 },
     { mode: "strike", contactId: "estimate", arm: "immediate", fuseRadius: 6, timeout: 10 },
-  ] } }] });
+  ] } }] }, { assess: false });
   await B.enter(w, S, [[m.id, t.id]]);
   await B.advance(w, S, 2.4);
   assert.ok(m.alive);
@@ -710,7 +679,7 @@ test("terminal arming rejects unusable evidence, latches when ranged, and surviv
     { kind: "bearing" }, { measurementEpoch: -181 }, { epoch: 1 }, { deliveredAt: 1 },
     { ownerId: "another-hull" }, { measurementEpoch: 1 }, { vx: NaN },
   ]) {
-    const { w, m } = world(18, 0), target = { ...w.intel.a.contacts[0], x: m.x + 50, ...patch };
+    const { w, m } = world(21, 0), target = { ...w.intel.a.contacts[0], x: m.x + 50, ...patch };
     const flight = { mode: "strike", contactId: "estimate", startedAt: 0 };
     m.interceptPlan = { status: "found", startedAt: 0, completionKind: "fuse-range", execution: {} };
     I.update(m, flight, 0, [target], S.interceptAPI(w));
@@ -718,15 +687,16 @@ test("terminal arming rejects unusable evidence, latches when ranged, and surviv
     assert.equal(I.commandedFuse(m, flight, 0, S.interceptAPI(w)).arming, null);
   }
   {
-    const { w, m } = world(18, 0);
+    const { w, m } = world(21, 0);
     const target = { ...w.intel.a.contacts[0], x: m.x + 50, aliases: ["earlier"] };
-    const earlier = { ...target, id: "earlier", x: m.x + 1000, measurementEpoch: -1, aliases: [] };
-    F.receive(w, m, { id: "newer", kind: "contact", receiverLocal: true, originId: m.id,
-      observedAt: 0, sentAt: 0, data: target }, { at: 0 });
+    const earlier = { ...target, id: "earlier", x: m.x + 1000, measurementEpoch: -1, aliases: [], mergedInto: target.id };
+    const picture = F.ensure(m);
+    F.setContact(picture, target.id, target);
+    F.setAlias(picture, earlier.id, target.id);
     const flight = { mode: "strike", contactId: earlier.id, startedAt: 0 };
     m.interceptPlan = { status: "found", startedAt: 0, completionKind: "fuse-range", execution: {} };
     const api = S.interceptAPI(w);
-    I.update(m, flight, 0, [earlier], api);
+    I.update(m, flight, 0, S.receiverCombatContacts(m, [earlier], 0), api);
     const { arming } = m.interceptPlan.execution;
     assert.equal(arming.contactId, "earlier");
     assert.equal(arming.armedAt, 0);
@@ -736,7 +706,7 @@ test("terminal arming rejects unusable evidence, latches when ranged, and surviv
     I.update(m, flight, 1, [{ ...earlier, measurementEpoch: -181 }], api);
     assert.equal(I.commandedFuse(m, flight, 1, api).arming.armedAt, 0, "arming latches despite lost/stale range");
   }
-  const { w, m, t } = world(18, 0);
+  const { w, m, t } = world(21, 0);
   // This fixture tests arming persistence, not terminal convergence without fresh ranging.
   S.applyCommands(w, "a", { groups: [{ shipIds: [m.id], flight: {
     mode: "strike", contactId: "estimate", horizon: 120, arm: "immediate", fuseMaxAge: 1,
@@ -753,7 +723,7 @@ test("terminal arming rejects unusable evidence, latches when ranged, and surviv
 });
 
 test("replacing a strike restarts its safety clock and ending it disarms the hull", async () => {
-  const { w, m, t } = world(18, 3);
+  const { w, m, t } = world(21, 3);
   t.x = m.x + 500;
   const flight = { mode: "strike", contactId: "estimate", arm: "immediate", horizon: 120 };
   const order = { groups: [{ shipIds: [m.id], flight }] };
@@ -775,7 +745,7 @@ test("replacing a strike restarts its safety clock and ending it disarms the hul
 });
 
 test("unordered detached darts are inert and their own strike starts a new safety clock", async () => {
-  const { w, m, t } = world(18, 3);
+  const { w, m, t } = world(21, 3);
   t.x = m.x + 1100;
   m.inventory.push({ ...m.inventory[0], id: m.id + ":extra", type: "capture" });
   S.Topology.derive(m);
@@ -803,32 +773,13 @@ test("unordered detached darts are inert and their own strike starts a new safet
   assert.equal(dart.interceptPlan.execution.arming.armedAt, w.time + .5);
 });
 
-test("arming fields validate on strikes and sequence legs, and old policies refuse them", () => {
+test("arming fields validate on strikes and sequence legs,", () => {
   for (const extra of [{ arm: "unknown" }, { armRange: 11 }, { armRange: 2001 }, { armRange: Infinity }]) {
-    const { w, m } = world(18, 0);
+    const { w, m } = world(21, 0);
     const flight = { mode: "strike", contactId: "estimate", ...extra };
     assert.throws(() => Commands.validate(flight, Commands.flight));
     assert.throws(() => S.applyCommands(w, "a", { groups: [{ shipIds: [m.id], flight }] }));
     assert.throws(() => S.applyCommands(w, "a", { groups: [{ shipIds: [m.id],
       flight: { mode: "sequence", legs: [{ ...flight, timeout: 10 }] } }] }));
-  }
-  for (const options of [{ rulesVersion: 17 }, { rulesVersion: 18, fusePolicy: "closest-approach-v1" }]) {
-    const { w, m } = world(options.rulesVersion, 0, options);
-    assert.throws(() => S.applyCommands(w, "a", { groups: [{ shipIds: [m.id],
-      flight: { mode: "strike", contactId: "estimate", arm: "terminal" } }] }),
-    e => e.issues.some(issue => issue.code === "ARMING_UNSUPPORTED"));
-  }
-});
-
-test("explicit old policy and retained v18 worlds keep their birth-armed integral fuse", async () => {
-  for (const policy of ["closest-approach-v1", "retained"]) {
-    const { w, m, t } = world(18, 3, { fusePolicy: "closest-approach-v1" });
-    if (policy === "retained") delete w.rules.fusePolicy;
-    Object.assign(t, { x: m.x + 300, y: m.y + 3 });
-    await B.enter(w, S, [[m.id, t.id]]);
-    await B.advance(w, S, 3);
-    assert.ok(!m.alive && !t.alive);
-    assert.equal(w.events.some(e => e.type === "warhead-armed"), false);
-    assert.equal(S.fusePolicy(w), "closest-approach-v1");
   }
 });

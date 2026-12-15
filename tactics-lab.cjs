@@ -277,7 +277,7 @@ async function verify(dir, index) {
     scope: "Exact regenerated commands and combat outcome metrics, not a whole-world state proof or gameplay recovery." };
 }
 const example = { version: 1, id: "shield-test", hypothesis: "Narrow shields survive focused fire better.",
-  seeds: [1573, 73129, 27319], case: { rulesVersion: 19, duration: 60, geometry: { range: 1200 },
+  seeds: [1573, 73129, 27319], case: { rulesVersion: 21, duration: 60, geometry: { range: 1200 },
     sides: { a: { fleet: [{ modules: { drive: 4, sensor: 2, laser: 2, shield: 2 },
       systems: { sensor: { mode: "fixed", heading: 0, width: .7 }, shield: { strategy: "sync-open", width: 1.2 } } }] },
     b: { fleet: [{ modules: { drive: 4, sensor: 2, laser: 2, shield: 2 },

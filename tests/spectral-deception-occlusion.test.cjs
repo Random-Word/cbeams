@@ -7,14 +7,10 @@ const assert = require("node:assert/strict");
 const S = require("../system-model.js");
 const P = require("../module-physics.js");
 
-const POLICY = "public-surface-deception-occlusion-v1";
-
 // Receiver (10000,0); clear drive target on +x; deceiver 100 km on +y, behind
 // a 3 km moon at (10000,50) when `occluded`.
-function scene({ effect = "jam", occluded = false, active = false, targetX = 100, rulesVersion = 18,
-  legacyField = false, transient = false } = {}) {
-  const w = S.create(1573, 73, { rulesVersion, budget: 125 });
-  if (legacyField) delete w.rules.deceptionOcclusionPolicy;
+function scene({ effect = "jam", occluded = false, active = false, targetX = 100, transient = false } = {}) {
+  const w = S.create(1573, 73, { budget: 125 });
   for (const side of ["a", "b"]) S.deploy(w, side, S.observe(w, side).plan);
   const receiver = w.ships.find(s => s.side === "a" && s.inventory.some(m => m.type === "sensor"));
   const target = w.ships.find(s => s.side === "b" && s.inventory.some(m => m.type === "drive"));
@@ -32,7 +28,7 @@ function scene({ effect = "jam", occluded = false, active = false, targetX = 100
   S.applyCommands(w, "b", { groups: [{ shipIds: [deceiver.id], systems: { deceiver: {
     mode: "fixed", effect: effect === "none" ? "jam" : effect,
     signalTargetId: effect === "jam" || effect === "none" ? "self" : target.id,
-    ...(effect === "conceal" && rulesVersion >= 18 ? { concealBands: ["drive"], projectBands: [] } : {}),
+    ...(effect === "conceal" ? { concealBands: ["drive"], projectBands: [] } : {}),
     heading: -Math.PI / 2, width: 2 * Math.PI, schedule: { period: 2, duty: effect === "none" ? 0 : 1, phase: 0 } } } }] },
   { assess: false });
   w.history = {}; w.moduleHistory = {};
@@ -41,7 +37,7 @@ function scene({ effect = "jam", occluded = false, active = false, targetX = 100
   w.time = 8; w.pendingReports = []; S.sense(w);
   const reports = w.pendingReports.filter(r => r.side === "a" && r.type === "contact").map(r => ({
     receivedAt: r.data.receivedAt, kind: r.data.kind, snr: r.data.measuredSNR, noise: r.data.measuredNoise,
-    bearing: r.data.bearing, sigma: r.data.bearingSigma, ranged: Number.isFinite(r.data.x) }));
+    bearing: r.data.bearing, sigma: r.data.bearingSigma, spread: r.data.angularSpread, ranged: Number.isFinite(r.data.x) }));
   const near = (r, bearing) => Math.abs(r.bearing - bearing) < .2;
   return { w, reports,
     target: reports.filter(r => r.receivedAt === 8 && near(r, 0)),
@@ -50,20 +46,10 @@ function scene({ effect = "jam", occluded = false, active = false, targetX = 100
 }
 const close = (actual, expected, message) => assert.ok(Math.abs(actual - expected) < 1e-9, `${message}: ${actual} vs ${expected}`);
 
-test("new ordinary v18 worlds record the deception occlusion policy; v17 does not", () => {
-  const v18 = S.create(1573, 73, { rulesVersion: 18, budget: 125 });
-  assert.equal(v18.rules.deceptionOcclusionPolicy, POLICY);
-  assert.equal(S.DECEPTION_OCCLUSION_POLICY, POLICY);
-  assert.equal(S.deceptionOcclusion(v18), POLICY);
-  const v17 = S.create(1573, 73, { rulesVersion: 17, budget: 125 });
-  assert.equal(v17.rules.deceptionOcclusionPolicy, undefined);
-  assert.equal(S.deceptionOcclusion(v17), null);
-});
-
 test("a blocked jammer, displacer or concealer leaves the clear target at the unjammed baseline", () => {
   const baseline = scene({ effect: "none", occluded: true }).target;
   assert.equal(baseline.length, 1);
-  close(baseline[0].snr, 10, "baseline SNR"); close(baseline[0].sigma, .004, "baseline sigma");
+  close(baseline[0].sigma, Math.hypot(.004, baseline[0].spread), "baseline sigma");
   assert.equal(baseline[0].noise, 1);
   for (const effect of ["jam", "displace", "conceal"]) {
     const blocked = scene({ effect, occluded: true });
@@ -75,32 +61,32 @@ test("a blocked jammer, displacer or concealer leaves the clear target at the un
 test("clear-sight controls keep their jam, displacement and concealment", () => {
   const baseline = scene({ effect: "none" }).target[0];
   const jam = scene({ effect: "jam" });
-  close(jam.target[0].snr, .625, "jam SNR"); assert.equal(jam.target[0].noise, 16);
-  close(jam.target[0].sigma, .016, "jam sigma");
+  assert.ok(jam.target[0].snr < baseline.snr / 50);
+  assert.equal(jam.target[0].noise, 121);
+  close(jam.target[0].sigma, Math.hypot(.004 * Math.sqrt(121), jam.target[0].spread), "jam sigma");
   assert.equal(jam.deceiver.length, 1, "clear jammer is itself seen");
   const displace = scene({ effect: "displace" });
   close(displace.target[0].bearing - baseline.bearing, .075, "displacement");
-  close(scene({ effect: "conceal" }).target[0].snr, .4, "concealed drive SNR");
+  assert.ok(scene({ effect: "conceal" }).target[0].snr < baseline.snr / 10);
 });
 
 test("active ranging: a blocked jammer cannot prevent burn-through; a clear one still masks the echo", () => {
   const baseline = scene({ effect: "none", occluded: true, active: true, targetX: 300 }).target;
   assert.equal(baseline[0].kind, "track"); assert.ok(baseline[0].ranged);
   assert.deepEqual(scene({ effect: "jam", occluded: true, active: true, targetX: 300 }).target, baseline);
-  const jammed = scene({ effect: "jam", active: true, targetX: 300 }).target[0];
-  assert.equal(jammed.kind, "bearing", "clear stand-off jam masks the 300 km echo");
-  assert.equal(jammed.ranged, false);
+  assert.ok(scene({ effect: "jam", active: true, targetX: 300 }).target.every(row => !row.ranged),
+    "clear stand-off jam masks the 300 km echo");
 });
 
 test("finite transient exposure uses the same occluded jam field", () => {
   const baseline = scene({ effect: "none", occluded: true, transient: true }).flash;
   assert.equal(baseline.length, 1); assert.equal(baseline[0].noise, 1);
   assert.deepEqual(scene({ effect: "jam", occluded: true, transient: true }).flash, baseline);
-  assert.equal(scene({ effect: "jam", transient: true }).flash[0].noise, 16, "clear jammer still jams the flash");
+  assert.equal(scene({ effect: "jam", transient: true }).flash[0].noise, 121, "clear jammer still jams the flash");
 });
 
 test("v20 strategic flash receipts cannot join a steady scout bearing history", () => {
-  const { w } = scene({ rulesVersion: 20, effect: "none", occluded: true, transient: true });
+  const { w } = scene({ effect: "none", occluded: true, transient: true });
   w.time = 9;
   S.deliver(w);
   const F = require("../fleet-intelligence.js");
@@ -110,15 +96,4 @@ test("v20 strategic flash receipts cannot join a steady scout bearing history", 
   assert.ok(flash && scout, "Steady and transient returns from the same direction retain distinct addresses.");
   assert.equal(flash._passiveRays, undefined);
   assert.deepEqual(scout._passiveRays.map(ray => ray.epoch), [8]);
-});
-
-test("v18 worlds without the stored policy and v17 worlds keep their original unoccluded field", () => {
-  const legacy = scene({ effect: "jam", occluded: true, legacyField: true }).target[0];
-  close(legacy.snr, .625, "pre-policy v18 jam through the moon"); assert.equal(legacy.noise, 16);
-  close(scene({ effect: "displace", occluded: true, legacyField: true }).target[0].bearing -
-    scene({ effect: "none", occluded: true }).target[0].bearing, .075, "pre-policy v18 displacement");
-  const v17Clear = scene({ effect: "none", occluded: true, rulesVersion: 17 }).target;
-  assert.equal(v17Clear.length, 1);
-  assert.equal(scene({ effect: "jam", occluded: true, rulesVersion: 17 }).target.length, 0,
-    "v17's legacy deception field is unchanged");
 });

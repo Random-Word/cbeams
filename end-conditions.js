@@ -1,12 +1,16 @@
 "use strict";
 const Public = require("./relic-casualties.js");
 const { createEphemeris } = require("./celestial-ephemeris.js");
-const { sweptCircle } = require("./orbital-kinematics.js");
+const { outboundCoast } = require("./orbital-kinematics.js");
 const { secureSkirmish } = require("./ordinary-rules.js");
+const { FOLD_SPACE_ID, FOLD_TRANSIT_REFS, MISSILE_DEFENSE_ID, MISSILE_ATTACK_ID, combatThreatDrill } = require("./tutorial-scenario.js");
+const { blastRadius } = require("./ordinary-parameters.js");
 const sides = ["a", "b"], ephemerides = new WeakMap();
 const objectives = world => world.relics || [world.relic];
 const operational = module => module.hp > 0 &&
   (module.type !== "drive" || module.burnedOutAt === undefined);
+const hasLiveWeapon = ship => ship.alive &&
+  ship.inventory.some(m => (m.type === "laser" || m.type === "warhead" || m.type === "missile") && operational(m));
 
 function capabilities(world) {
   const result = { a: { drive: false, capture: false, weapon: false },
@@ -25,67 +29,11 @@ function ephemeris(bodies) {
   if (!value) { value = createEphemeris(bodies); ephemerides.set(bodies, value); }
   return value;
 }
-function coast(physics, state, time, dt) {
-  const derivative = (s, at) => {
-    const g = physics.gravity(s, at);
-    return { x: s.vx, y: s.vy, vx: g.x, vy: g.y };
-  };
-  const add = (s, d, h) => Object.fromEntries(["x", "y", "vx", "vy"].map(k => [k, s[k] + h * d[k]]));
-  const a = derivative(state, time), b = derivative(add(state, a, dt / 2), time + dt / 2),
-    c = derivative(add(state, b, dt / 2), time + dt / 2), d = derivative(add(state, c, dt), time + dt);
-  const next = Object.fromEntries(["x", "y", "vx", "vy"].map(k =>
-    [k, state[k] + dt / 6 * (a[k] + 2 * b[k] + 2 * c[k] + d[k])]));
-  const speed = Math.hypot(next.vx, next.vy);
-  if (speed > 600) { next.vx *= 600 / speed; next.vy *= 600 / speed; }
-  return next;
-}
 // Only public ephemerides and zero thrust enter this forecast. Unknown numerical
 // coverage preserves play; failure to prove escape is not proof of an impact.
 function ballisticEscape(world, state, at = world.time) {
   if ((state.layer ?? 0) !== 0 || !["x", "y", "vx", "vy"].every(k => Number.isFinite(state[k]))) return false;
-  const bodies = world.bodies, physics = ephemeris(bodies), radius = state.radius || 0;
-  const edge = world.rules?.outerRadius ?? 4000000;
-  const unbound = (p, time) => {
-    let potential = 0;
-    for (const body of bodies) {
-      const q = physics.pose(body.id, time);
-      const distance = Math.hypot(p.x - q.x, p.y - q.y);
-      if (distance <= body.radius + radius) return false;
-      potential += body.mu / distance;
-    }
-    return p.x * p.vx + p.y * p.vy > 0 && (p.vx ** 2 + p.vy ** 2) / 2 >= potential;
-  };
-  if (!unbound(state, at)) return false;
-  let pose = state, time = at;
-  for (let step = 0; step < 65536; step++) {
-    if (Math.hypot(pose.x, pose.y) >= edge) return true;
-    let dt = Math.min(60, Math.max(.001, (edge - Math.hypot(pose.x, pose.y)) /
-      Math.max(.001, Math.hypot(pose.vx, pose.vy))));
-    for (const body of bodies) {
-      const q = physics.pose(body.id, time), distance = Math.hypot(pose.x - q.x, pose.y - q.y);
-      const speed = Math.hypot(pose.vx - q.vx, pose.vy - q.vy);
-      dt = Math.min(dt, .05 * distance / Math.max(.001, speed),
-        body.mu > 0 ? .05 * Math.sqrt(distance ** 3 / body.mu) : Infinity);
-    }
-    if (!(dt > 0) || time + dt === time) return true;
-    let next;
-    for (;;) {
-      const full = coast(physics, pose, time, dt), middle = coast(physics, pose, time, dt / 2);
-      next = coast(physics, middle, time + dt / 2, dt / 2);
-      if (Math.hypot(next.x - full.x, next.y - full.y) <= .001 || dt <= .00001) break;
-      dt /= 2;
-    }
-    for (const body of bodies) {
-      const before = physics.pose(body.id, time), after = physics.pose(body.id, time + dt), surface = body.radius + radius;
-      if (sweptCircle(pose, next, before, after, Math.max(0, surface - .001)) !== null) return false;
-      if (sweptCircle(pose, next, before, after, surface + .001) !== null) return true;
-    }
-    pose = next; time += dt;
-    // Moving-body gravity has no conserved global orbital energy. A future
-    // sign change is unresolved here; adjudicate again at the actual epoch.
-    if (!unbound(pose, time)) return true;
-  }
-  return true;
+  return outboundCoast(world.bodies, ephemeris(world.bodies), state, at, world.rules?.outerRadius ?? 4000000) !== false;
 }
 function escapingCargo(world, side, at = world.time, context = {}) {
   for (const relic of objectives(world)) {
@@ -120,16 +68,60 @@ function finish(world, costs, at, reason, winner, message, ships = world.ships) 
   world.events.push({ type: reason, time: at, winner, message, score, materielDestroyed: material, ranking });
   return true;
 }
+function finishFoldDrill(world, costs) {
+  if (world.phase === "planning" && FOLD_TRANSIT_REFS.every(ref => world.foldTransitMilestones?.includes(ref)))
+    return finish(world, costs, world.time, "drill-fold-space-complete", "a", "Fold space drill complete.");
+  return false;
+}
+function salvoThreat(missile, bastion) {
+  if (missile.inventory.some(m => m.type === "drive" && operational(m))) return true;
+  const dx = missile.x - bastion.x, dy = missile.y - bastion.y;
+  return Math.hypot(dx, dy) <= blastRadius + (bastion.radius ?? 0) ||
+    dx * (missile.vx - bastion.vx) + dy * (missile.vy - bastion.vy) < 0;
+}
 function adjudicate(world, costs, at = world.time, context = {}) {
   if (world.phase === "deployment" || world.phase === "complete") return false;
   const caps = capabilities(context.ships ? { ships: context.ships } : world);
   const end = (reason, winner, message) => finish(world, costs, at, reason, winner, message, context.ships);
-  // The opt-in combat laboratory has no relic objective. Hardware, damage and
-  // sensing still use the ordinary engine; only its stopping condition differs.
-  if (world.combatLab === "tactics-lab-v1") {
+  // Neither practice arena has relic objectives; ordinary capture-capability
+  // adjudication would stop the match before its first tactical exercise.
+  if (world.combatLab === "tactics-lab-v1" || world.tutorialDrill) {
     const ships = context.ships || world.ships;
-    if (at >= world.rules.timeLimit || sides.some(side =>
-      !ships.some(ship => ship.side === side && ship.alive && ship.inventory.some(m => m.hp > 0))))
+    const operationalHull = ship => ship.alive && ship.inventory.some(m => m.hp > 0);
+    const survives = side => ships.some(ship => ship.side === side && operationalHull(ship));
+    const aSurvives = survives("a"), bSurvives = survives("b");
+    const peaceful = world.tutorialDrill === "drill-nav-regroup-v1" || world.tutorialDrill === FOLD_SPACE_ID;
+    const fleetDestroyed = !aSurvives || !bSurvives && !peaceful;
+    if (world.tutorialDrill) {
+      if (combatThreatDrill(world.tutorialDrill)) {
+        const aArmed = ships.some(ship => ship.side === "a" && hasLiveWeapon(ship));
+        const bArmed = ships.some(ship => ship.side === "b" && hasLiveWeapon(ship));
+        if (!aArmed && !bArmed)
+          return end("drill-stalemate", "draw", "Neither side has operational weapons remaining.");
+        if (!bArmed && aSurvives)
+          return end("drill-threat-neutralized", "a", "Opposing combat threat neutralized. No armed enemy hulls remain.");
+        if (!aArmed && bArmed)
+          return end("drill-weapons-lost", "b", "Training fleet lost all operational weapons.");
+      }
+      const liveWarhead = ship => ship.alive && ship.inventory.some(m => m.type === "warhead" && operational(m));
+      if (world.tutorialDrill === MISSILE_DEFENSE_ID) {
+        const bastion = ships.find(ship => ship.id === "a-training-1");
+        if (!bastion || !operationalHull(bastion))
+          return end("drill-bastion-lost", "b", "Bastion was lost. Keep it alive through the salvo.");
+        if (!ships.some(ship => ship.side === "b" && liveWarhead(ship) && salvoThreat(ship, bastion)))
+          return end("drill-salvo-defeated", "a", "Bastion survived. The incoming salvo is no longer a threat.");
+      }
+      if (world.tutorialDrill === MISSILE_ATTACK_ID && bSurvives && !ships.some(ship => ship.side === "a" && liveWarhead(ship)))
+        return end("drill-strike-spent", "b", "Bulwark survived. The attack has no live warheads.");
+      if (world.tutorialDrill === "drill-blockade-v1") {
+        const courier = ships.find(ship => ship.id === "a-training-1");
+        if (courier && (!operationalHull(courier) || courier.inventory.some(m => m.hp < m.maxHp)))
+          return end("drill-courier-damaged", "b", "Courier took damage. Cross the rally line intact.");
+      }
+      if (fleetDestroyed) return end("drill-fleet-destroyed", aSurvives ? "a" : bSurvives ? "b" : "draw", "A training fleet was destroyed.");
+      const limit = Public.timeLimit(world);
+      if (limit !== null && at >= limit) return end("drill-time-limit", undefined, "The simulation time limit was reached.");
+    } else if (fleetDestroyed || at >= world.rules.timeLimit)
       return end("combat-lab-ended", undefined, "Combat laboratory horizon or fleet destruction reached.");
     return false;
   }
@@ -168,4 +160,4 @@ function adjudicate(world, costs, at = world.time, context = {}) {
     return end("no-relics-remaining", undefined, "No recoverable relics or cargo in flight remain.");
   return false;
 }
-module.exports = { operational, capabilities, ballisticEscape, escapingCargo, recoverImpact, adjudicate };
+module.exports = { operational, capabilities, ballisticEscape, escapingCargo, recoverImpact, adjudicate, finishFoldDrill };

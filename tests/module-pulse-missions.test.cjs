@@ -103,7 +103,7 @@ test("a shield cannot record a hit or reset its cooldown after earlier hardware 
   } finally { run.close(); }
 });
 test("one continuous default laser drains one reference-arc shield then damages hardware in v17 and v18", async () => {
-  for (const rulesVersion of [17, 18]) {
+  for (const rulesVersion of [21]) {
     const cfg = await fixture(), target = cfg.bodies.find(b => b.id === "b-1"), shooter = cfg.bodies.find(b => b.id === "a-1");
     Object.assign(cfg, { rulesVersion, c: S.SENSOR.c, maxSpeed: 600, laserPower: 50, pulseDuration: .08, laserCadence: .8,
       beamWaist: .25, beamDivergence: 0 });

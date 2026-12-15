@@ -40,7 +40,12 @@ test("captain defaults inspect to own hull, rejects board and exposes only autho
   p.standingOrders = { ...p.standingOrders, authority: { flightModes: [], systems: ["shield"], amendOrders: false } };
   const { tools } = O.toolsFor(p, { tools: {} });
   assert.equal((await tools.inspect.call({ kind: "ship" })).data.id, p.own.id);
-  assert.ok(!tools.inspect.inputSchema.properties.kind.enum.includes("board"));
+  const facets = (await tools.inspect.call({ kind: "rules", facet: "facets" })).data;
+  for (const kind of ["board", "wakes", "squadron"]) {
+    assert.ok(!tools.inspect.inputSchema.properties.kind.enum.includes(kind));
+    assert.ok(!Object.hasOwn(facets, kind));
+    await assert.rejects(tools.inspect.call({ kind }), error => error.correctiveCall.arguments.kind === "ship");
+  }
   assert.ok(!tools.open_program_editor);
   await assert.rejects(tools.stage_actions.call({ changes: [{ action: "burn", heading: 0, power: .1, duration: 10 }] }),
     error => error.issues[0].allowedValues.includes("shield") && !error.issues[0].allowedValues.includes("burn"));
@@ -66,7 +71,8 @@ test("stale validated drafts never advertise valid/sealable state; idle hulls pr
   assert.notEqual(P.snapshot(v), P.snapshot(P.commander({ ...o, turn: 2 })));
 });
 test("payload warnings point to the exact receiver-local risk rather than the board", () => {
-  const warning = P.incomingPayloadWarning([{ contactId: "local", receiverId: "own", exposed: [], evidence: { warhead: { state: "weak" } } }]);
+  const warning = P.incomingPayloadWarning([{ contactId: "local", receiverId: "own",
+    exposed: [{ shipId: "own", tcaSeconds: 30, closestApproachKm: 5 }], evidence: { warhead: { state: "weak" } } }]);
   assert.deepEqual(warning.inspect, { tool: "inspect", kind: "contact", id: "local", shipId: "own", facet: "payload-risk" });
 });
 test("captain forecasts name actual stage/submit tools and preserve exact raw forecast access", () => {

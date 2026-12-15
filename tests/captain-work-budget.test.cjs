@@ -6,7 +6,7 @@ const { createWorkBudget } = require("../officer-work-budget.cjs");
 const { shipStage } = require("./helpers/order-tool-input.cjs");
 const counts = (choiceRequests = 0, conversations = 0, toolCalls = 0) => ({ choiceRequests, conversations, toolCalls });
 function world({ aShips = 1, bShips = 1 } = {}) {
-  const w = S.create(1573, 12, { rulesVersion: 19 });
+  const w = S.create(1573, 12, { rulesVersion: 21 });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.ships = plan.ships.slice(0, side === "a" ? aShips : bShips); plan.speed = 0;
@@ -149,6 +149,7 @@ test("zero configured model quotas preserve deterministic core responses, pendin
   initial.time = 1; initial.ships[0].inventory[0].hp -= .1; await C.review(initial, S, replay);
   initial.time = 2; initial.ships[0].inventory[0].hp -= .1; await C.review(initial, S, replay);
   initial.time = 600; await C.review(initial, S, replay);
+  S.observe(initial, "b");
   assert.deepEqual(S.clone(initial), S.clone(w));
 });
 

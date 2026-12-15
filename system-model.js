@@ -7,6 +7,7 @@ const MutualAid = require("./captain-mutual-aid-core.cjs");
 const PlayStateCore = require("./play-state-core.js");
 const Skirmish = require("./skirmish-scenario.js");
 const StrikePlans = require("./pattern-strike.js");
+const Squadrons = require("./squadron-engine.js").create(require("./captain-doctrine.cjs"));
 const Topology = require("./module-topology.js");
 
 const hostHooks = { system: null, captains: Captains };
@@ -19,6 +20,7 @@ const systemApi = SystemCore.createSystemCore({
   PlayState: wiredPlayState,
   Skirmish,
   StrikePlans,
+  Squadrons,
 });
 hostHooks.system = systemApi;
 SystemCore.bindSystem(systemApi);

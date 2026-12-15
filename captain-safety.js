@@ -33,7 +33,8 @@ function check(packet, orders, { own = packet.own, minHorizon = 0, restoreFlight
   const flights = [remaining || orders.flight || own.flight, ...(orders.separations || []).map(s => s.orders?.flight || orders.flight || own.flight)];
   const legs = flights.flatMap(f => f.mode === "sequence" ? f.legs : [f]);
   const S = activeSystem();
-  if (S.Space.layer(own) !== 0 && !legs.some(l => ["translate", "crash-translate"].includes(l.mode) && l.toLayer === 0)) return;
+  if (S.Space.layer(own) !== 0 && !legs.some(l => ["translate", "crash-translate"].includes(l.mode) && l.toLayer === 0 ||
+      l.mode === "breach-intercept" && (l.toLayer ?? 0) === 0)) return;
   const projection = projectedWorld ?? planningWorld(packet, own, restoreFlightState), side = projection.ships[0].side;
   const w = restoreFlightState ? { ...projection, forecastContinuationId: own.id } : projection;
   const { flight: _, ...otherOrders } = orders;
@@ -254,11 +255,11 @@ function flightExposure(packet, { mode, own = packet.own, flight, orders = { fli
     ...(!restoreFlightState ? { flight } : {}), horizon: horizon(remaining || flight) }) : null);
   const proof = capture ? captureReadiness(path, objective.bodyId) : null;
   if (capture && proof.status !== "validated") {
-    const final = path?.captureApproach?.final;
+    const { final, continuity } = proof;
     throw Object.assign(new Error("Body clearance does not establish a capture-eligible return."),
       { code: "CAPTAIN_CAPTURE_RETURN", bindingReason: "capture-return-geometry-not-established",
         issues: [{ code: "CAPTURE_RETURN_GEOMETRY", field: "return.captureGeometry", bodyId: objective.bodyId,
-          ...(final ? { residual: { final: clone(final), continuity: clone(path.captureApproach.continuity ?? null) } } : {}),
+          ...(final ? { residual: { final, continuity } } : {}),
           actual: proof.regainedAt, limit: "capture geometry regained without later loss through forecast end" }] });
   }
   return { path, proof };
@@ -271,7 +272,7 @@ function returnPlan(packet, { own = packet.own, saved, validate = () => {}, auth
   const legs = fresh.mode === "sequence" ? fresh.legs : [fresh];
   const objective = legs.find(l => l.bodyId && ["capture", "rendezvous", "orbit", "station"].includes(l.mode));
   const friendly = legs.at(-1)?.mode === "rendezvous" && legs.at(-1).shipId;
-  if (objective && !legs.some(l => ["translate", "crash-translate", "strike"].includes(l.mode)))
+  if (objective && !legs.some(l => ["translate", "crash-translate", "breach-intercept", "strike"].includes(l.mode)))
     candidates.push({ variant: "orbit-then-objective", requires: ["sequence", "orbit"], flight: { mode: "sequence", legs: [
       { mode: "orbit", bodyId: objective.bodyId, timeout: 600 },
       ...clone(legs.slice(legs.indexOf(objective))).map(l => ({ ...l, timeout: l.timeout ?? 85800 / legs.length }))] } });
@@ -497,7 +498,7 @@ function evasionPlan(packet, { heading, duration = 60, power = 1, own = packet.o
       if (clearances.some(c => !Number.isFinite(c))) reject("minClearanceKm", null, limits.minClearanceKm, "clearance-coverage-unavailable");
       const clearance = clearances.length ? Math.min(...clearances) : null;
       if (clearance !== null && clearance < limits.minClearanceKm) reject("minClearanceKm", clearance, limits.minClearanceKm);
-      return { status: "admitted", policy: "bounded-evade-return-v1", limits: clone(limits),
+      return { status: "admitted", policy: "bounded-evade-return-v1", limits: { ...limits },
         actual: { awaySeconds: cost.awaySeconds, maxDisplacementUpperKm: displacement, peakHeat: heat,
           minClearanceKm: clearance, through: end },
         basis: "Deviation from the undisturbed saved route until forecast return, conservatively bounded across native sample spans. " +
@@ -592,7 +593,7 @@ function withdrawalPlan(packet, flight, spec, { validate = () => {}, admit = () 
             if (!Number.isFinite(actual)) reject(field, null, limits[field], "objective-cost-unavailable");
             if (actual > limits[field] + 1e-8) reject(field, actual, limits[field]);
           }
-          if (bounded) candidate.admission = { status: "within-delegated-forecast-budget", limits: clone(limits),
+          if (bounded) candidate.admission = { status: "within-delegated-forecast-budget", limits: { ...limits },
             meaning: "Upper-bound own pause, coupling reset and lost contest attendance; future opposing progress/occupation unknown. Damage or failed guidance can invalidate the admitted return." };
           admit(candidate);
         } });
@@ -637,7 +638,7 @@ function payloadEvasionPlan(packet, response, { heading, own = packet.own, valid
         if (objective.objectiveDelaySecondsUpperBound > budget.maxObjectiveDelaySeconds)
           reject("maxObjectiveDelaySeconds", objective.objectiveDelaySecondsUpperBound, budget.maxObjectiveDelaySeconds);
       }
-      candidate.admission = { status: "within-delegated-forecast-budget", limits: clone(budget),
+      candidate.admission = { status: "within-delegated-forecast-budget", limits: { ...budget },
         ...(Object.keys(CaptainSchema.returnLimits(c.return)).length ?
           { returnLimits: CaptainSchema.returnLimits(c.return) } : {}),
         meaning: "Admission limits, not a guarantee after damage, new threats or failed guidance; returns recheck current physics." };

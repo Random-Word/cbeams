@@ -3,7 +3,6 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
-const os = require("node:os");
 const path = require("node:path");
 const Lint = require("../tools/lint-hot-paths.cjs");
 const Snap = require("../json-snapshot.js");
@@ -42,8 +41,11 @@ test("Tier-1 hot-module rule bans all JSON and structuredClone forms across .js 
   for (const code of cases) {
     for (const file of ["system-model.js", "new-physics-kernel.js", "replay-sampling.cjs", "captain-mutual-aid.cjs"]) {
       const findings = Lint.lintSource(code, file);
-      assert.ok(findings.some(f => f.rule === "hot-no-json-or-clone"),
-        `expected hot-no-json-or-clone for ${file}: ${code}`);
+      const finding = findings.find(f => f.rule === "hot-no-json-or-clone");
+      assert.ok(finding, `expected hot-no-json-or-clone for ${file}: ${code}`);
+      assert.match(finding.message, /deep cloning dominated numerical kernels in two failed engine rewrites/i);
+      assert.match(finding.message, /owned or frozen records.*caller-owned scratch.*shallow projection.*escape boundary/);
+      assert.doesNotMatch(finding.message, /json-snapshot\.js|cloneJSON/);
     }
   }
   // Safe mentions in comments, strings, or non-global property names must not false-positive.
@@ -54,6 +56,36 @@ test("Tier-1 hot-module rule bans all JSON and structuredClone forms across .js 
   for (const code of allowed) {
     assert.deepEqual(Lint.lintSource(code, "combat-model.js"), []);
   }
+});
+
+test("Tier-1 rejects deep snapshots regardless of local clone helper names", () => {
+  const cases = [
+    "const { cloneJSON } = require('./json-snapshot.js'); cloneJSON(input);",
+    "const { cloneJSON: clone } = require('./json-snapshot.js'); clone(input);",
+    "const { cloneJSON: copy } = require('./json-snapshot'); copy(input);",
+    "function f(input) { return copy(input); } const { cloneJSON: copy } = require('./json-snapshot.js');",
+    "const snapshot = require('./json-snapshot.js'); snapshot['cloneJSONWork']?.(input);",
+    "const copy = require('./json-snapshot.js').cloneJSON; const duplicate = copy; duplicate(input);",
+    "require('./json-snapshot.js').cloneJSONWork(input);",
+    "const snap = require('./json-snapshot.js'); let copy; ({ cloneJSON: copy } = snap); copy(input);",
+    "import { cloneJSONWork as copy } from './json-snapshot.js'; copy(input);",
+    "const { cloneJSON: copy } = require('./json-snapshot.js'); copy.call(null, input);",
+  ];
+  for (const code of cases) {
+    for (const file of ["combat-model.js", "system-validation.js", "new-kernel.js", "replay-sampling.cjs"]) {
+      const findings = Lint.lintSource(code, file).filter(f => f.rule === "hot-no-deep-clone");
+      assert.equal(findings.length, 1, `${file}: ${code}`);
+      assert.match(findings[0].message, /traverses and allocates.*shallow projection/);
+    }
+    assert.ok(!Lint.lintSource(code, "game.js").some(f => f.rule === "hot-no-deep-clone"));
+  }
+  const scoped = "const { cloneJSON: copy } = require('./json-snapshot.js');\n" +
+    "function recentEvents(event) { return copy(event); }\n" +
+    "function numericTick(event) { return copy(event); }\n" +
+    "function scoped(copy, event) { return copy(event); }\n" +
+    "function unrelated(other, event) { return other.cloneJSON(event); }";
+  assert.deepEqual(Lint.lintSource(scoped, "replay-sampling.cjs")
+    .filter(f => f.rule === "hot-no-deep-clone").map(f => f.line), [3]);
 });
 
 test("Tier-2 rule bans JSON.parse(JSON.stringify(...)) repo-wide including single-hop vars/wrappers while respecting lexical scope", () => {
@@ -283,7 +315,8 @@ test("Tier-7/8/9/10/11/12 rules catch cycles, layer violations, unlayered module
 
   // Synthetic mini-repo testing cycle, layer-boundary, unlayered-module, missing-local-import (including extensionless .cjs),
   // ctx-binding-complete (missing prop, nested-return non-export, eager read), html-missing-script, html-script-order, and build-manifest-complete.
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cbeams-lint-"));
+  const tmp = path.join(__dirname, "..", ".test-work", `lint-${crypto.randomUUID()}`);
+  fs.mkdirSync(tmp, { recursive: true });
   try {
     fs.writeFileSync(path.join(tmp, "officer-watch-budget.cjs"), "module.exports = { ok: 1 };\n");
     fs.writeFileSync(path.join(tmp, "combat-helpers.js"), "(function(root, f){ const api = f(); if (typeof module === 'object' && module.exports) module.exports = api; else root.Helpers = api; })(globalThis, function(){ return { h: 1 }; });\n");

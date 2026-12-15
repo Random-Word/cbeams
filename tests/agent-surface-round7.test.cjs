@@ -53,6 +53,47 @@ test("invalidation ends a hull or module capture route but does not erase anothe
   { baseline: P.semanticSnapshot(later(1, [onModule])) }), null);
 });
 
+test("pickup hands off the objective route to the current outward burn and completed outward coast", () => {
+  const slot = { id: "capture", type: "capture", hp: 10, cargo: false };
+  const carrier = hull("a-1", { layer: 0, x: 3950000, vx: 100, vy: 0,
+    flight: { mode: "sequence", legs: [{ mode: "capture", bodyId: "site" },
+      { mode: "burn", duration: 600, power: 1, heading: 0 }, { mode: "coast" }] },
+    inventory: [slot, { id: "drive", type: "drive", hp: 10 }] });
+  const burning = { ...carrier, inventory: [{ ...slot, cargo: true }, carrier.inventory[1]],
+    flightProgress: { index: 1, status: "running", startedAt: 1100 } };
+  const before = P.semanticSnapshot(later(1, [carrier])), depart = later(2, [burning]);
+  assert.equal(P.materialReview(depart, { baseline: before }), null);
+  const coasting = { ...burning, flightProgress: { index: 2, status: "complete", startedAt: 1700 } };
+  assert.equal(P.materialReview(later(3, [coasting]), { baseline: P.semanticSnapshot(depart) }), null);
+  const stalled = later(3, [{ ...coasting, vx: 0 }]);
+  assert.deepEqual(P.materialReview(stalled, { baseline: P.semanticSnapshot(depart) })?.changes,
+    [{ change: "last objective route lost" }]);
+  const path = { id: carrier.id, points: [{ time: 1200, x: 3950000, y: 0, layer: 0, legIndex: 1, mode: "burn" }],
+    extraction: { time: 1580 } };
+  const coordination = P.coordinationSummary(depart, { paths: [path], end: 1800 });
+  const [route] = P.previewSummary({ previewId: "departure", forecast: { coordinationSummary: coordination } }).decisionRoutes;
+  assert.deepEqual(route.activeLeg, { legIndex: 1, mode: "burn", loaded: true });
+  assert.equal(route.goal, "burn");
+  assert.equal(route.departure.boundaryCrossingAt, 1580);
+  assert.deepEqual(route.completedCaptureLegs, [{ legIndex: 0, targetId: "site" }]);
+  const inspected = P.hullDecisionReport(depart, burning, {}, {}, path, coordination.rows[0]);
+  assert.equal(inspected.target.requestedId, null);
+  assert.equal(inspected.flightClock.forecastGoalAt, 1580);
+});
+
+test("reflex gaps are announced once until the set of unprepared hulls changes", async () => {
+  const history = new SnapshotHistory({ scope: { side: "a" }, evolve: P.updatePlanningMemory });
+  const publish = view => history.publish(P.semanticSnapshot(view), context => P.decisionTurnBrief(view, context));
+  const a = hull("a-1"), b = hull("a-2", { inventory: [{ id: "shield", type: "shield", hp: 10 }] });
+  const groups = brief => [brief.decisionBrief.mustSee, ...brief.decisionBrief.exceptions]
+    .filter(w => w?.code === "NO_PREPARED_REFLEXES").flatMap(w => w.shipIds).sort();
+  assert.deepEqual(groups(await publish(later(0, [a, b]))), [a.id, b.id]);
+  assert.deepEqual(groups(await publish(later(1, [a, b]))), []);
+  const covered = { ...a, captain: { program: { responses: [{ id: "watch" }] } } };
+  assert.deepEqual(groups(await publish(later(2, [covered, b]))), [b.id]);
+  assert.deepEqual(groups(await publish(later(3, [a, b]))), [a.id, b.id]);
+});
+
 test("first received fire is material even while a possible payload already threatens the same hull", () => {
   const ship = hull("a-1"), observation = (turn, shot) => {
     const time = turn * 600;
@@ -71,10 +112,11 @@ test("first received fire is material even while a possible payload already thre
 test("empty escape is not an objective route and a boundary-coincident failure is consumed once", () => {
   const failure = { index: 0, status: "failed", failure: { time: 1200 } };
   const slot = { id: "capture", type: "capture", hp: 10, cargo: false };
-  const empty = hull("a-1", { layer: 0, inventory: [slot], flight: { mode: "sequence", legs: [{ mode: "escape" }] } });
+  const drive = { id: "drive", type: "drive", hp: 10 };
+  const empty = hull("a-1", { layer: 0, inventory: [drive, slot], flight: { mode: "sequence", legs: [{ mode: "escape" }] } });
   assert.equal(P.materialReview(later(2, [{ ...empty, flightProgress: failure }]), {
     baseline: P.semanticSnapshot(later(1, [empty])) }), null);
-  const carrier = { ...empty, inventory: [{ ...slot, cargo: true }] };
+  const carrier = { ...empty, inventory: [drive, { ...slot, cargo: true }] };
   const failed = { ...carrier, flightProgress: failure }, first = later(2, [failed]);
   const review = P.materialReview(first, { baseline: P.semanticSnapshot(later(1, [carrier])) });
   assert.deepEqual(review.changes, [{ change: "last objective route lost" }]);

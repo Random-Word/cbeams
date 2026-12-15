@@ -131,7 +131,7 @@
     return { from, to: { x: hull.x + dx * f, y: hull.y + dy * f }, gap };
   }
   function dockCallout({ anchor, width, height, viewport, obstacles = [], segments = [], nearSegments = [],
-    points = [], hulls = [], cycle = 0, direction, preferred, separation }) {
+    points = [], hulls = [], cycle = 0, direction, preferred, separation, avoidOverlap = false }) {
     const gap = separation ?? (hulls.length ? 40 : 30), hullRects = hulls.map(p => selectionHullRect(p));
     const anchorInside = anchor.x >= 0 && anchor.x <= viewport.width && anchor.y >= 0 && anchor.y <= viewport.height;
     const clamp = p => ({ x: Math.max(8, Math.min(viewport.width - width - 8, p.x)),
@@ -150,11 +150,13 @@
       clamp({ x: r.left - width - 14, y: anchor.y - height / 2 }),
       clamp({ x: r.left - width - 14, y: r.top - height - 14 }),
       clamp({ x: r.right + 14, y: anchor.y - height / 2 }));
-    const hullClear = p => !hullRects.some(r => overlap(r, { left: p.x, right: p.x + width, top: p.y, bottom: p.y + height }));
-    if (preferred || !positions.some(hullClear)) {
+    const intersects = (p, r) => overlap(r, { left: p.x, right: p.x + width, top: p.y, bottom: p.y + height });
+    const hullClear = p => !hullRects.some(r => intersects(p, r));
+    const obstructed = p => obstacles.some(r => intersects(p, r));
+    if (preferred || !positions.some(p => hullClear(p) && (!avoidOverlap || !obstructed(p)))) {
       const xs = new Set([8, viewport.width - width - 8, preferred?.x ?? anchor.x - width / 2]),
         ys = new Set([76, viewport.height - height - 12, preferred?.y ?? anchor.y - height / 2]);
-      for (const r of hullRects) {
+      for (const r of avoidOverlap ? [...hullRects, ...obstacles] : hullRects) {
         xs.add(r.left - width - 1); xs.add(r.right + 1);
         ys.add(r.top - height - 1); ys.add(r.bottom + 1);
       }
@@ -175,10 +177,11 @@
             Math.hypot(Math.max(r.left - anchor.x, anchor.x - r.right, 0), Math.max(r.top - anchor.y, anchor.y - r.bottom, 0)) +
             (direction ? Math.max(0, (p.x + width / 2 - anchor.x) * direction.x + (p.y + height / 2 - anchor.y) * direction.y) : 0)) };
     }).sort((a, b) => a.score - b.score || a.index - b.index);
-    const eligible = candidates.filter(p => p.hullClear);
-    const localClear = hulls.length && !preferred && anchorInside && !cycle ? eligible.filter(p => p.distance <= Math.max(80, gap * 1.5) && p.clear) : [];
+    const unobstructed = avoidOverlap && candidates.some(p => p.hullClear && !p.area);
+    const eligible = candidates.filter(p => p.hullClear && (!unobstructed || !p.area));
+    const localClear = hulls.length && !preferred && anchorInside ? eligible.filter(p => p.distance <= Math.max(80, gap * 1.5) && p.clear) : [];
     const localWide = localClear.length ? localClear :
-      (hulls.length && !preferred && anchorInside && !cycle ? eligible.filter(p => p.distance <= Math.max(240, gap * 3.5) && !p.area && !p.nearby) : []);
+      (hulls.length && !preferred && anchorInside ? eligible.filter(p => p.distance <= Math.max(240, gap * 3.5) && !p.area && !p.nearby) : []);
     const local = localWide.length ? localWide :
       (hulls.length && !preferred ? eligible.filter(p => p.distance <= Math.max(80, gap * 1.5)) : []);
     const near = local.length ? local : eligible, protectedClear = near.filter(p => !p.nearby);
@@ -187,11 +190,16 @@
       choices.filter(p => p.x + width <= anchor.x - 36 || p.x >= anchor.x + 36) : [];
     const pool = sideCandidates.length ? sideCandidates : choices, clear = pool.filter(p => p.clear),
       available = clear.length ? clear : pool;
+    if (cycle && available.length === 1) available.push(...eligible.filter(p => p.clear && p !== available[0]));
     if (!available.length) return null;
     return available[((cycle % available.length) + available.length) % available.length];
   }
   const glyphs = {
     patterns: ["Patterns", "#8ce7ff", "M4 13L9 10V16Z M10 13H14 M16 6H21V10H16Z M16 16H21V20H16Z M14 13L16 8 M14 13L16 18"],
+    squadron: ["Squadrons", "", "M12 2L21 7V17L12 22L3 17V7Z M12 7V12L7 16 M12 12L17 16"],
+    "squadron-leader": ["Squadron leader", "", "M12 2L15 9L22 9L16.5 14L18.5 21L12 17L5.5 21L7.5 14L2 9L9 9Z"],
+    "squadron-edit": ["Edit squadron", "", "M15 5L19 9M4 20L5 15L17.5 2.5L21.5 6.5L9 19Z"],
+    "squadron-dissolve": ["Dissolve squadron", "", "M8 3L3 6V12L8 15L13 12V6Z M16 9L21 12V18L16 21L11 18 M19 3L5 21"],
     formation: ["Coordinated approach", "#00e5ff", "M4 17L4 13L7 15Z M10 8L10 4L13 6Z M16 17L16 13L19 15Z M5 11L11 2L17 11"],
     "formation-line": ["Line abreast", "#00e5ff", "M3 16L3 10L6 13Z M10 16L10 10L13 13Z M17 16L17 10L20 13Z M3 6L20 6"],
     "formation-column": ["Column", "#00e5ff", "M10 7L10 1L13 4Z M10 15L10 9L13 12Z M10 23L10 17L13 20Z"],
@@ -199,6 +207,7 @@
     "formation-custom": ["Custom slots", "#00e5ff", "M2 20L2 4 M2 20L20 20 M7 12L11 12L11 16L7 16Z M14 4L18 4L18 8L14 8Z M15 18L19 18L19 22L15 22Z"],
     drive: ["Drive", "#d7e9ed", "M7 5L20 12L7 19L11 12Z M5 9L3 9 M5 15L3 15", "Thrust. Each drive adds rated force and, like every module, unit mass; acceleration is total drive force over total module mass."],
     sensor: ["Sensor", "#69daca", "M5 19L5 5 M5 19L19 19 M5 14A5 5 0 0 1 10 19 M5 9A10 10 0 0 1 15 19 M5 4A15 15 0 0 1 20 19", "Directional observation. Narrower arcs concentrate sensitivity; active sensing can measure range."],
+    "sensor-listen": ["Passive sensor", "", "M3 15c5-7 13-7 18 0 M13 16a1 1 0 1 1-2 0 1 1 0 1 1 2 0"],
     laser: ["Laser", "#efa17c", "M2 19L7 14L10 17L5 22Z M9 15L21 3 M16 4L17 7 M20 8L23 9", "Light-speed fire, aimed using delivered contact estimates. Your raised shield can block outgoing shots."],
     shield: ["Shield", "#8cadf0", "M5 4Q12 0 19 4L18 13Q16 18 12 21Q8 18 6 13Z", "Directional deflection: capacity 130, recharge 12/s after 30 s without hits per module. A narrow protected arc is stronger; blasts bypass shields."],
     deceiver: ["Deceiver", "#ce91c8", "M2 9L6 5L10 9 M14 9L18 5L22 9 M2 16L6 12L10 16 M14 16L18 12L22 16", "Conceal, displace or jam. Aim toward the observers you intend to deceive."],
@@ -206,11 +215,21 @@
     capture: ["Capture", "#baabed", "M9 3L3 9L3 15L9 21 M15 3L21 9L21 15L15 21 M8 12L12 8L16 12L12 16Z", "One relic slot. Use a public starting site or independently surveyed site, subject to your own contradictory evidence. Excavate in low orbit for <span data-rule='excavationDwell'>3600</span> s, then sustain <span data-rule='captureDwell'>300</span> s final coupling. Loose cargo pickup takes 20 s."],
     "quantum-endpoint": ["Quantum endpoint", "#b0bec9", "M9 12A4 4 0 1 1 1 12A4 4 0 1 1 9 12 M23 12A4 4 0 1 1 15 12A4 4 0 1 1 23 12 M9 12L15 12", "Legacy tactical link hardware. A quantum link requires paid endpoints at both ends."],
     fit: ["Fit view", "", "M9 3L3 3L3 9 M15 3L21 3L21 9 M3 15L3 21L9 21 M21 15L21 21L15 21"],
+    search: ["Quick-find", "", "M15 10A5 5 0 1 1 5 10A5 5 0 1 1 15 10 M14 14L21 21"],
+    overview: ["Strategic overview", "", "M4 12A8 8 0 1 0 20 12A8 8 0 1 0 4 12 M5 16L11 10L15 13L21 5 M10 4H13 M13 20H15"],
+    labels: ["Labels", "", "M3 5H21 M12 5V20 M8 20H16 M3 5V8 M21 5V8"],
+    uncertainty: ["Uncertainty", "", "M17 12A5 5 0 1 1 7 12A5 5 0 1 1 17 12 M12 2V4 M12 20V22 M2 12H4 M20 12H22"],
     resetEntry: ["Reset fleet entry", "", "M3 4H21 M12 4V20 M7 15L12 20L17 15 M5 10H7 M17 10H19"],
     focus: ["Focus selection", "", "M12 1L12 6 M12 18L12 23 M1 12L6 12 M18 12L23 12 M18 12A6 6 0 1 1 6 12A6 6 0 1 1 18 12"],
     follow: ["Follow selection", "", "M4 10A8 8 0 1 1 7 19 M4 4L4 10L10 10 M12 9L15 12L12 15L9 12Z"],
     coast: ["Coast", "", "M3 12L7 12 M10 12L14 12 M17 12L21 12 M18 9L21 12L18 15"],
     "hold-reserve": ["Hold idle hulls in reserve", "#53ffa8", "M4 4L4 20L20 20L20 4 M7 11L11 15L18 7"],
+    "continue-orders": ["Continue remaining", "", "M4 5L12 12L4 19Z M13 5L21 12L13 19Z"],
+    "turn-log": ["Turn log", "", "M5 3H15L20 8V21H5Z M15 3V8H20 M8 11H16 M8 15H16 M8 18H13"],
+    bell: ["Wake rules", "", "M5 17H19L17 14V9A5 5 0 0 0 7 9V14Z M10 20Q12 23 14 20"],
+    "order-status": ["Planning status", "", "M12 2L22 12L12 22L2 12Z M12 7V12 M12 16V17"],
+    "orders-ready": ["All ships addressed", "", "M5 12L10 17L19 7"],
+    "roster-chevron": ["List all ships awaiting orders", "", "M6 9L12 15L18 9"],
     burn: ["Burn", "", "M4 19L18 5 M10 5L18 5L18 13 M3 13L7 17"],
     rendezvous: ["Rendezvous / orbit", "", "M20 12A8 8 0 1 1 12 4 M15 2L21 4L18 9 M14 12A2 2 0 1 1 10 12A2 2 0 1 1 14 12"],
     escape: ["Extract", "", "M12 3A9 9 0 1 0 21 12 M12 12L22 2 M16 2L22 2L22 8"],
@@ -235,14 +254,17 @@
     pause: ["Pause", "", "M7 4L7 20 M17 4L17 20"],
     previous: ["Previous decision", "", "M21 4L9 12L21 20Z M4 4L4 20"],
     next: ["Skip to result", "", "M3 4L15 12L3 20Z M20 4L20 20"],
+    disclose: ["Expand layer list", "", "M9 6L15 12L9 18"],
     plus: ["Zoom in", "", "M12 4L12 20 M4 12L20 12"],
     minus: ["Zoom out", "", "M4 12L20 12"],
     waypoint: ["Waypoint", "", "M12 3L21 12L12 21L3 12Z M9 12L15 12 M12 9L12 15"],
     menu: ["Menu", "", "M4 6L20 6 M4 12L20 12 M4 18L20 18"],
     close: ["Cancel", "", "M5 5L19 19 M5 19L19 5"],
+    check: ["Confirmed", "", "M4 12L9 17L20 6"],
     sequence: ["Plot flight sequence", "", "M2 18L8 6L15 16L22 4 M5 6L11 6 M12 16L18 16 M19 4L23 4"],
+    exitPlot: ["Exit sequence editing", "", "M13 5H4V19H13 M9 12H21 M17 8L21 12L17 16"],
     translate: ["Translate through gateway", "", "M3 12L21 12 M16 7L21 12L16 17 M8 4L8 20", "Arm a public adjacent-layer gateway. Crossing its 2000 km local aperture translates position, not velocity. Gates do not activate just because you approach them."],
-    "crash-translate": ["Emergency crash translation", "", "M12 3L22 21L2 21Z M12 8L12 14 M12 17L12 18", "Explicit emergency jump to an adjacent layer at the corresponding position. Destroys half the live drives, rounded up in module-ID order. Can strand the ship. The relic carrier cannot translate by any means."],
+    "crash-translate": ["Emergency crash translation", "", "M12 3L22 21L2 21Z M12 8L12 14 M12 17L12 18", "Coast for a 10-second spool detectable in both layers, then jump to the corresponding position. Destroys half the live drives, rounded up in module-ID order. Can strand the ship. Relic carriers cannot translate."],
     emergency: ["Emergency power", "#ffbd69", "M13 2L5 14L11 14L9 22L19 9L13 9L15 2Z", "1.5× rated drive thrust while engaged. Each drive heats while overdriven and cools at or below rated thrust; hot drives can burn out (destroyed). Plotted heat and burnout risk assume no burnout occurs. Brighter drive emission."],
     terminal: ["Strike · emergency power", "#ffbd69", "M12 2L12 7 M12 17L12 22 M2 12L7 12 M17 12L22 12 M17 12A5 5 0 1 1 7 12A5 5 0 1 1 17 12 M13 8L10 12.5L12.5 12.5L11 16", "Explicit terminal homing on emergency power against a chosen delivered ranged contact. Requires live warhead hardware; estimated fuse range is not a confirmed hit."],
     evasive: ["Evasive manoeuvre", "#ffbd69", "M3 20L7 14L5 11L10 7L8 4L12 2 M14 20L18 14L16 11L21 7", "Seeded lateral jinks perpendicular to your velocity, unpredictable to opposing trackers, on emergency power by default."],
@@ -438,30 +460,53 @@
     }
     return { ships, selectedId: target?.id || (source && ships.includes(source) ? source.id : ships[0]?.id || null) };
   }
+  function latestFrame(update) {
+    let frame = 0, latest;
+    return {
+      move(event) {
+        latest = event;
+        if (!frame) frame = requestAnimationFrame(() => { frame = 0; const event = latest; latest = null; update(event); });
+      },
+      cancel() { cancelAnimationFrame(frame); frame = 0; latest = null; },
+    };
+  }
   function moduleGesture(element, handlers) {
       let drag = null;
+      const motion = latestFrame(event => handlers.move?.(event));
       element.addEventListener("pointerdown", event => {
         const bubble = event.target.closest("[data-module-id]");
-        if (!bubble || bubble.disabled) return;
-        drag = { id: bubble.dataset.moduleId, x: event.clientX, y: event.clientY, moved: false };
+        if (drag || !bubble || bubble.disabled || event.button !== 0) return;
+        drag = { pointer: event.pointerId, bubble, id: bubble.dataset.moduleId, x: event.clientX, y: event.clientY, moved: false };
         bubble.setPointerCapture(event.pointerId);
       });
       element.addEventListener("pointermove", event => {
-        if (!drag) return;
-        if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 6) drag.moved = true;
-        if (drag.moved) { handlers.pick(drag.id); handlers.move?.(event); }
+        if (drag?.pointer !== event.pointerId) return;
+        if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 6) {
+          drag.moved = true; handlers.pick(drag.id);
+        }
+        if (drag.moved) motion.move(event);
       });
       element.addEventListener("pointerup", event => {
-        if (!drag) return;
-        if (drag.moved) handlers.drop(event); else handlers.select(drag.id);
+        if (drag?.pointer !== event.pointerId) return;
+        const { moved, id } = drag;
         drag = null;
+        motion.cancel();
+        if (moved) handlers.drop(event); else handlers.select(id);
       });
-      element.addEventListener("pointercancel", () => { drag = null; handlers.cancel(); });
+      function cancel() {
+        const active = drag;
+        drag = null;
+        motion.cancel();
+        if (active?.bubble.hasPointerCapture(active.pointer)) active.bubble.releasePointerCapture(active.pointer);
+        handlers.cancel();
+      }
+      for (const type of ["pointercancel", "lostpointercapture"])
+        element.addEventListener(type, event => { if (drag?.pointer === event.pointerId) cancel(); });
       element.addEventListener("keydown", event => {
-        const id = event.target.closest("[data-module-id]")?.dataset.moduleId;
-        if (event.code === "Space" && id) { event.preventDefault(); handlers.select(id); handlers.pick(id); }
-        if (event.key === "Enter") { event.preventDefault(); handlers.drop(); }
-        if (event.key === "Escape") { event.preventDefault(); handlers.cancel(); }
+        const bubble = event.target.closest("[data-module-id]");
+        if (event.code === "Space" && bubble && !bubble.disabled) { event.preventDefault(); handlers.pick(bubble.dataset.moduleId); }
+        if (event.key === "Enter") { event.preventDefault(); handlers.drop(event); }
+        if (event.key === "Escape") { event.preventDefault(); cancel(); }
       });
     }
   function crossesSurface(a, b, bodies, layer) {
@@ -604,6 +649,7 @@
     function strikeEditor() {
       const pane = document.createElement("section");
       pane.className = "pattern-callout strike-editor";
+      pane.dataset.hudObstacle = "";
       pane.setAttribute("popover", "manual");
       pane.setAttribute("aria-label", "Strike plan");
       pane.innerHTML = `
@@ -952,6 +998,7 @@
     const massOf = type => options.physics?.()?.[type]?.mass;
     function purchaseTip(type, cost, ship) {
       const mass = massOf(type);
+      if (!ship && model.pickUnassigned) return `Pick up ${glyphs[type][0]} · ${points(cost)}. Click a ship to fit it, or drag it onto the ship.`;
       return `Add ${glyphs[type][0]} to ${ship?.name || "a new ship"} · ${points(cost)}${mass === undefined ? "" : ` · mass ${mass}`}${
         kitDeltaTip(type, ship?.modules || {}, options.physics?.(), model.costs, emergency, unit)}`;
     }
@@ -970,6 +1017,11 @@
     const targetId = b => b.hasAttribute("data-refund") ? "refund" : b.dataset.vessel || null;
     function preview(action, target, point, keyboardAnchor) {
       if (live) return true;
+      const cached = point && !keyboardAnchor && drag?.preview;
+      if (cached && cached.target === target) {
+        placePointerPreview(cached, point);
+        return cached.affordable;
+      }
       const spent = model.ships.reduce((n, s) => n + Object.entries(s.modules).reduce((m, [k, v]) => m + (model.costs[k] || 0) * v, 0), 0);
       const delta = action.kind === "add" ? model.costs[action.type] : target === "refund" ? -(model.costs[action.type] || 0) : 0;
       const total = spent + delta, limit = options.budget?.() ?? 75;
@@ -995,20 +1047,43 @@
           status.style.left = `${position.left}px`;
           status.style.top = `${position.top}px`;
         } else if (point) {
-          status.style.left = `${Math.max(8, Math.min(innerWidth - status.offsetWidth - 8, point.clientX + 16))}px`;
-          status.style.top = `${Math.max(8, Math.min(innerHeight - status.offsetHeight - 8, point.clientY + 18))}px`;
+          const fitted = { status, target, width: status.offsetWidth, height: status.offsetHeight, affordable: total <= limit };
+          if (drag) drag.preview = fitted;
+          placePointerPreview(fitted, point);
         }
         status.classList.toggle("budgetBad", total > limit);
       }
       return total <= limit;
     }
-    function targetAt(e) {
-      const el = document.elementFromPoint(e.clientX, e.clientY);
+    function placePointerPreview({ status, width, height }, point) {
+      status.style.left = `${Math.max(8, Math.min(innerWidth - width - 8, point.clientX + 16))}px`;
+      status.style.top = `${Math.max(8, Math.min(innerHeight - height - 8, point.clientY + 18))}px`;
+    }
+    function targetAt(el) {
       if (!el || !root.contains(el)) return options.emptyDrop?.(el) ? null : undefined;
       if (el.closest("[data-refund]")) return "refund";
       const cluster = el.closest("[data-cluster]");
       if (cluster) return cluster.dataset.cluster;
       return el.closest("[data-new-ship]") ? null : undefined;
+    }
+    let bundleSource, bundleDrag, bundle = new Set();
+    function paintBundle() {
+      if (!live) return;
+      for (const chip of root.querySelectorAll("[data-physical-id]"))
+        chip.setAttribute("aria-pressed", String(bundle.has(chip.dataset.physicalId) || chip.hasAttribute("data-picked-up")));
+    }
+    function toggleBundle(button) {
+      if (bundleSource !== button.dataset.source) { bundle.clear(); bundleSource = button.dataset.source; }
+      const id = button.dataset.physicalId;
+      if (bundle.has(id)) bundle.delete(id); else bundle.add(id);
+      paintBundle();
+      pickupStatus.textContent = `${bundle.size} modules selected. Space to pick up or drag a selected module.`;
+    }
+    function pickupAction(button) {
+      const { vessel, palette, module, source, index, physicalId } = button.dataset;
+      const ids = live && bundle.has(physicalId) ? [...bundle] : physicalId ? [physicalId] : null;
+      return { kind: vessel ? "merge" : palette ? "add" : "move", type: module || palette, source: vessel || source,
+        index: Number(index || 1), ...(ids && { moduleIds: ids }) };
     }
     function submit(action, step) {
       if (model.disabled) return;
@@ -1018,6 +1093,7 @@
         if (reason) { cancelPickup(); pickupStatus.textContent = reason; return; }
       }
       cancelPickup();
+      if (live) { bundle.clear(); paintBundle(); }
       announce("");
       if (options.change(action) !== false) {
         const cancellation = pickupStatus.textContent;
@@ -1026,7 +1102,7 @@
           shipButton(action.target)?.focus({ preventScroll: true });
           announce([cancellation, `${source} merged into ${target}.`, !live && `${undoShortcut()} to undo.`].filter(Boolean).join(" "));
         } else {
-          const label = glyphs[action.type]?.[0];
+          const label = action.moduleIds?.length > 1 ? `${action.moduleIds.length} modules` : glyphs[action.type]?.[0];
           if (step) {
             const field = kitField(model.selectedId), button = field?.closest(".kit-stepper").querySelector(`[data-kit-step="${step}"]`);
             (button?.getAttribute("aria-disabled") === "true" || !button ? field || shipButton(model.selectedId) : button)?.focus({ preventScroll: true });
@@ -1044,11 +1120,17 @@
       }
     }
     function cancelPickup(restore = false) {
-      const source = root.querySelector("[aria-pressed=true]");
+      const source = root.querySelector("[data-picked-up]");
       picked = null;
       root.querySelector("[data-cancel-transfer]").hidden = true;
-      root.querySelectorAll("[aria-pressed]").forEach(b => b.removeAttribute("aria-pressed"));
+      if (source) {
+        delete source.dataset.pickedUp;
+        if (live && source.dataset.vessel)
+          source.setAttribute("aria-pressed", String(!!model.ships.find(s => s.id === source.dataset.vessel)?.selected));
+        else source.removeAttribute("aria-pressed");
+      }
       root.classList.remove("carrying"); delete root.dataset.carry;
+      paintBundle();
       root.querySelectorAll(".drop-target").forEach(el => el.classList.remove("drop-target"));
       const status = root.querySelector("[data-drop-preview]"); if (status) status.textContent = "";
       if (restore) { source?.focus({ preventScroll: true }); pickupStatus.textContent = "Move cancelled."; }
@@ -1062,17 +1144,19 @@
         pickupStatus.textContent = "Unmount this reserve before merging.";
         return;
       }
-      picked = { kind: button.dataset.vessel ? "merge" : button.dataset.palette ? "add" : "move", type: button.dataset.module || button.dataset.palette,
-        source: button.dataset.vessel || button.dataset.source, index: Number(button.dataset.index || 1) };
+      picked = pickupAction(button);
       root.classList.add("carrying"); root.dataset.carry = picked.kind;
       document.dispatchEvent(new Event("tactical-dismiss-tooltip"));
+      button.dataset.pickedUp = "";
       button.setAttribute("aria-pressed", "true");
       root.querySelector("[data-cancel-transfer]").hidden = false;
       const label = model.ships.find(s => s.id === picked.source)?.name;
-      pickupStatus.textContent = `${picked.kind === "merge" ? label : glyphs[picked.type]?.[0]} picked up. Tab or arrows select a destination; Enter drops; Escape cancels.`;
+      pickupStatus.textContent = `${picked.kind === "merge" ? label : picked.moduleIds?.length > 1 ?
+        `${picked.moduleIds.length} modules` : glyphs[picked.type]?.[0]} picked up. Tab or arrows select a destination; Enter drops; Escape cancels.`;
       if (picked.kind === "merge") shipButton(picked.source)?.focus({ preventScroll: true });
     }
     function render(next) {
+      if (live && model?.selectedId !== next.selectedId) bundle.clear();
       const focus = root.contains(document.activeElement) ? { ...document.activeElement.dataset } : null;
       const scrollTop = root.querySelector(".assembly-field")?.scrollTop || 0;
       const key = JSON.stringify(next.ships.map(s => [s.id, s.modules]));
@@ -1096,16 +1180,16 @@
       const disabled = next.disabled ? rail ? ' aria-disabled="true"' : " disabled" : "";
       const tip = text => escape(rail && next.disabled ? (next.disabledReasons || ["Unavailable for the current game state."]).join(" ") : text);
       root.innerHTML = live ? `${next.ships.map(s => `<section class="ship-cluster ${s.draft ? "regroup-draft" : ""}" data-cluster="${escape(s.id)}" title="${escape(s.description || "")}" aria-label="${escape(s.name)} modules" aria-description="${escape(s.description || "")}">
-        <div class="cluster-heading"><button type="button" data-vessel="${escape(s.id)}" aria-label="Merge ${escape(s.name)}" title="Drag this handle onto an eligible ship to stage physical docking; Space picks up."${next.disabled || s.disabled ? " disabled" : ""}>${icon("assembly")}<span>${escape(s.name)}</span>${icon(next.disabled ? "lock" : s.draft ? "draft" : "fleet")}</button></div>
+        <div class="cluster-heading"><button type="button" data-vessel="${escape(s.id)}" aria-label="Select ${escape(s.name)}" aria-pressed="${!!s.selected}" title="Click or Enter to select. Drag or press Space to pick up the hull for merging."${next.disabled || s.disabled ? " disabled" : ""}>${icon("assembly")}<span>${escape(s.name)}</span>${icon(next.disabled ? "lock" : s.draft ? "draft" : "fleet")}</button></div>
         ${s.readiness ? `<small class="regroup-readiness">${escape(s.readiness)}</small>` : ""}
         <div class="cluster-modules">${s.inventory.map((m, i) => moduleBubble(m.type, { label: `${s.name}: ${m.type} ${i + 1}${m.hp <= 0 ? " (destroyed)" : ""}`, cargo: m.cargo,
           destroyed: m.hp <= 0, damaged: m.hp > 0 && m.hp < m.maxHp,
           title: `${m.id} · HP ${m.hp}/${m.maxHp}${m.hp <= 0 ? " · DESTROYED" : ""}${m.cargo ? " · CARGO" : ""} · drag or Space to pick up`,
           attrs: `data-module="${escape(m.type)}" data-source="${escape(s.id)}" data-index="${i + 1}" data-physical-id="${escape(m.id)}"${next.disabled || s.disabled ? " disabled" : ""}` })).join("")}</div>
         ${s.link ? `<button type="button" class="regroup-link ready" data-regroup-link="${escape(s.id)}" title="${escape(s.link)}">${escape(s.link)}</button>` : ""}</section>`).join("")}
-        <button type="button" class="new-cluster" data-new-ship aria-label="Split to new ship" title="Separate a proper subset at the same pose and velocity; child coasts."${next.disabled ? " disabled" : ""}>${icon("separate")}<span>Split</span></button>
+        <button type="button" class="new-cluster" data-new-ship aria-label="Split to new hull" title="Drop a module here to start a new hull at the same pose and velocity."${next.disabled ? " disabled" : ""}>${icon("separate")}<span>Split</span></button>
         <button type="button" class="icon-button" data-cancel-transfer hidden aria-label="Cancel module move">${icon("close")}</button>
-        ` : `<div class="module-palette" aria-label="Module palette">${moduleKinds(Object.keys(next.costs)).map(type => {
+        ` : `<div class="module-palette" data-hud-obstacle aria-label="Module palette">${moduleKinds(Object.keys(next.costs)).map(type => {
           const route = purchaseRoute(type, selected);
           return modulePaletteItem(type, next.costs[type], { tip: next.disabled && rail ? (next.disabledReasons || ["Unavailable for the current game state."]).join(" ") : route.tip,
             attrs: `data-palette="${type}" data-tip-anchor=".module-palette" data-tip-placement="side" data-tip-avoid=".mapTools,.map-tools,#status,.ship-rail .assembly-field,.ship-rail .expanded .cluster-modules,#fleetCard .instrument-heading,#deployment .instrument-heading"${disabled || (route.disabled ? ` aria-disabled="true" aria-description="${escape(route.tip)}"` : "")}` });
@@ -1123,7 +1207,7 @@
           const stepAttrs = kind ? `data-source="${escape(s.id)}" data-kind="${kind}"` : "";
           const minusReason = next.disabled ? next.disabledReasons?.join(" ") : !n ? "No modules of this kind to refund." : "";
           const plusReason = next.disabled ? next.disabledReasons?.join(" ") : cap;
-          return `<section class="ship-cluster ${(next.selectedIds || [next.selectedId]).includes(s.id) ? "chosen" : ""}" data-cluster="${escape(s.id)}"${rail ? ` style="--token-size:${Math.min(32, Math.max(24, 24 + (Math.sqrt(stats.count) - 2) * 5)).toFixed(1)}px"` : ""}>
+          return `<section class="ship-cluster ${(next.selectedIds || [next.selectedId]).includes(s.id) ? "chosen" : ""}" data-cluster="${escape(s.id)}"${rail ? ` style="--token-size:${Math.min(32, Math.max(24, 24 + (Math.sqrt(stats.count) - 2) * 5)).toFixed(1)}px"` : spatial ? " data-hud-obstacle" : ""}>
           <div class="cluster-heading"><button type="button" data-vessel="${escape(s.id)}" ${rail ? `aria-expanded="false" aria-description="Select for modules. Drag a module to Split or empty map space; Space picks up and Enter drops. Drag this ship token onto another to merge. Drag the linked map glyph to move its arrival group.${stats.acceleration > 0 ? ` Rated acceleration ${stats.acceleration.toFixed(2)} ${unit}${emergency(stats.acceleration)}.` : ""}${s.laneWarning ? " " + escape(s.laneWarning.message + " " + s.laneWarning.recovery) : ""}" aria-label="${escape(s.name)}; ${Object.entries(s.modules).filter(([, n]) => n).map(([k, n]) => `${n} ${escape(glyphs[k]?.[0] || k)}`).join(", ")}${
             stats.acceleration === null ? "" : `; ${stats.acceleration.toFixed(2)} ${unit}`}" tabindex="${s.id === (next.selectedId || next.ships[0]?.id) ? 0 : -1}"${disabled} data-tip="${tip(`${s.name}${stats.acceleration === 0 ? " · No thrust" : ""}`)}"${stats.acceleration === 0 || next.disabled ? "" : " data-tip-truncated"} data-tip-anchor=".cluster-heading" data-tip-placement="side" data-tip-rail data-tip-avoid="${railTipClearance}"` : `data-tip="Select ${escape(s.name)} · Drag to merge"`}>${rail ? compositionGlyph(s.modules) : icon("assembly")}${rail ? `<b class="ship-module-count">${stats.count}</b>` : ""}<span class="ship-caption">${numbered ? `<span class="ship-name has-number"><span class="name-prefix">${escape(numbered[1])}</span> <span>${numbered[2]}</span></span>` : `<span class="ship-name">${escape(s.name)}</span>`}${
             rail && stats.acceleration !== null ? `<small class="ship-acceleration${stats.acceleration === 0 ? " no-thrust" : ""}">${stats.acceleration === 0 ? "NO THRUST" : `${stats.acceleration.toFixed(2)}<span class="accel-unit"> ${unit}</span>`}</small>` : ""}${
@@ -1131,7 +1215,7 @@
           ${rail ? `<small class="ship-badges">${s.arrivalGroup && next.arrivalGroups?.length > 1 ? `<b>${escape(s.arrivalGroup)}</b>` : ""}<span>${stats.cost} pt</span></small>` :
             showKit ? "" : `<small class="cluster-cost">${stats.cost} pts</small>`}
           <button type="button" class="remove" data-remove="${escape(s.id)}" aria-label="Remove ${escape(s.name)}" data-tip="${tip("Refund hull")}"${rail ? ' tabindex="-1"' : ""}${disabled}>${icon("trash")}</button></div>
-          <div class="cluster-modules">${rail ? `<strong class="kit-ship-name">${escape(s.name)}</strong>` : ""}${moduleKinds(Object.keys(s.modules)).flatMap(type => Array.from({ length: s.modules[type] }, (_, i) =>
+          <div class="cluster-modules"${rail ? " data-hud-obstacle" : ""}>${rail ? `<strong class="kit-ship-name">${escape(s.name)}</strong>` : ""}${moduleKinds(Object.keys(s.modules)).flatMap(type => Array.from({ length: s.modules[type] }, (_, i) =>
             moduleBubble(type, { label: `${s.name}: ${glyphs[type][0]} ${i + 1}`,
               tip: next.disabled && rail ? (next.disabledReasons || ["Unavailable for the current game state."]).join(" ") :
                 `${glyphs[type][0]}${massOf(type) === undefined ? "" : ` · mass ${massOf(type)}`} · drag to move; Space to pick up with keyboard`,
@@ -1160,8 +1244,9 @@
         root.querySelector("[data-cancel-transfer]").hidden = false;
         const source = picked.kind === "merge" ? shipButton(picked.source) : picked.kind === "add" ? root.querySelector(`[data-palette="${picked.type}"]`) :
           [...root.querySelectorAll("[data-module]")].find(b => b.dataset.source === picked.source && b.dataset.module === picked.type && Number(b.dataset.index) === picked.index);
-        source?.setAttribute("aria-pressed", "true");
+        if (source) { source.dataset.pickedUp = ""; source.setAttribute("aria-pressed", "true"); }
       }
+      paintBundle();
       const fieldEdit = selected && kitField(selected.id);
       const countEdit = fieldEdit && countEdits.get(countKey(selected.id, fieldEdit.dataset.kind));
       if (countEdit) {
@@ -1188,6 +1273,7 @@
     function packRail() {
       const field = rail && root.querySelector(".assembly-field");
       if (!field) return false;
+      if (options.packedRail) { field.classList.add("packed"); return true; }
       field.classList.remove("packed");
       if (field.scrollHeight <= field.clientHeight + 1) return false;
       field.classList.add("packed");
@@ -1197,7 +1283,12 @@
     root.addEventListener("click", e => {
       if (boxClick && performance.now() - boxClick.time < 800 && Math.hypot(e.clientX - boxClick.x, e.clientY - boxClick.y) < 35) { boxClick = null; return; }
       if (suppressClick) { suppressClick = false; return; }
-      const button = e.target.closest("button"); if (!button || model.disabled) return;
+      const button = e.target.closest("button");
+      if (!button && live && !picked && !model.disabled) {
+        const heading = e.target.closest("[data-cluster]")?.querySelector("[data-vessel]");
+        if (heading && !heading.disabled) options.select(heading.dataset.vessel, e);
+      }
+      if (!button || model.disabled) return;
       if (button.hasAttribute("data-group-arrivals")) options.group?.();
       else if (button.hasAttribute("data-detach-arrival")) options.detach?.();
       else if (button.hasAttribute("data-reset-arrivals")) options.resetArrivals?.();
@@ -1209,6 +1300,9 @@
         if (route.blocked) {
           pickupStatus.textContent = route.tip;
           document.dispatchEvent(new CustomEvent("instrument-tooltip-show", { detail: button }));
+        } else if (!model.selectedId && model.pickUnassigned) {
+          cancelPickup();
+          pick(button);
         } else
           submit({ kind: "add", type: button.dataset.palette, target: model.selectedId });
       }
@@ -1220,6 +1314,7 @@
           { kind: "refund", type, source: ship.id, index: ship.modules[type] }, button.dataset.kitStep);
       }
       else if (button.dataset.vessel) { pinned = button.dataset.vessel; options.select(button.dataset.vessel, e); }
+      else if (live && button.dataset.physicalId && e.shiftKey && !picked) toggleBundle(button);
       else if (button.dataset.module) {
         activeKit = { ship: button.dataset.source, kind: button.dataset.module };
         pinned = button.dataset.source;
@@ -1267,8 +1362,18 @@
         editCount(e.target, true, e.key === "Escape");
         return;
       }
+      if (live && e.key === "Escape" && bundleDrag) {
+        e.preventDefault(); e.stopPropagation();
+        motion.cancel();
+        const { box, button, id } = bundleDrag;
+        bundleDrag = null;
+        box?.remove();
+        if (button.hasPointerCapture(id)) button.releasePointerCapture(id);
+        return;
+      }
       if ((spatial || live) && e.key === "Escape" && drag) {
         e.preventDefault(); e.stopPropagation();
+        motion.cancel();
         drag.box?.remove();
         if (drag.cluster) {
           positions.set(drag.action.source, drag.startPosition);
@@ -1278,6 +1383,9 @@
         ghost?.remove(); ghost = null; drag = null; cancelPickup(); return;
       }
       if (e.key === "Escape" && picked) { e.preventDefault(); e.stopPropagation(); cancelPickup(true); return; }
+      if (live && e.key === "Escape" && bundle.size) {
+        e.preventDefault(); e.stopPropagation(); bundle.clear(); paintBundle(); return;
+      }
       if (picked && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Tab", "Enter"].includes(e.key)) {
         e.preventDefault(); e.stopPropagation();
         const list = targets();
@@ -1302,12 +1410,14 @@
       }
       const button = e.target.closest("[data-module], [data-palette], [data-vessel]");
       if (!button || button.disabled || button.getAttribute("aria-disabled") === "true" || model.disabled || ![" ", "Enter"].includes(e.key) ||
-        (!live && e.key === "Enter")) return;
+        (e.key === "Enter" && (!live || button.dataset.vessel))) return;
       e.preventDefault(); e.stopPropagation();
+      if (live && !picked && button.dataset.physicalId && e.shiftKey && e.key === " ") { toggleBundle(button); return; }
       if (picked) cancelPickup(true);
       else pick(button);
     });
     root.addEventListener("pointerdown", e => {
+      if (drag || bundleDrag) return;
       if (spatial && !model.disabled && e.button === 0 && e.target.matches(".assembly-field")) {
         root.tabIndex = -1; root.focus({ preventScroll: true });
         const box = document.createElement("div"); box.className = "assembly-selection-box"; root.append(box);
@@ -1316,27 +1426,51 @@
       }
       const button = e.target.closest("[data-module], [data-palette], [data-vessel]");
       if (!button || button.disabled || model.disabled || e.button !== 0) return;
+      if (live && e.shiftKey && button.dataset.physicalId) {
+        bundleDrag = { button, x: e.clientX, y: e.clientY, id: e.pointerId };
+        button.setPointerCapture(e.pointerId);
+        return;
+      }
       drag = { x: e.clientX, y: e.clientY, id: e.pointerId, button,
-        action: button.dataset.vessel ? { kind: "merge", source: button.dataset.vessel } :
-          { kind: button.dataset.source ? "move" : "add", source: button.dataset.source, type: button.dataset.module || button.dataset.palette, index: Number(button.dataset.index || 1) } };
+        action: pickupAction(button) };
       if (spatial || live) { root.classList.add("carrying"); root.dataset.carry = drag.action.kind; }
       if (spatial && button.dataset.vessel && !rail) {
         drag.cluster = button.closest("[data-cluster]");
         drag.startPosition = positions.get(button.dataset.vessel) || { x: 0, y: 0 };
       }
     });
+    const motion = latestFrame(paintMove);
     root.addEventListener("pointermove", e => {
-      if (!drag || e.pointerId !== drag.id) return;
-      if (drag.box) {
-        Object.assign(drag.box.style, { left: `${Math.min(e.clientX, drag.x)}px`, top: `${Math.min(e.clientY, drag.y)}px`,
-          width: `${Math.abs(e.clientX - drag.x)}px`, height: `${Math.abs(e.clientY - drag.y)}px` }); return;
+      if (bundleDrag?.id === e.pointerId) {
+        if (!bundleDrag.box && Math.hypot(e.clientX - bundleDrag.x, e.clientY - bundleDrag.y) >= 7) {
+          bundleDrag.box = document.createElement("div");
+          bundleDrag.box.className = "assembly-selection-box";
+          document.body.append(bundleDrag.box);
+          document.dispatchEvent(new Event("tactical-dismiss-tooltip"));
+        }
+        if (bundleDrag.box) motion.move(e);
+        return;
       }
+      if (!drag || e.pointerId !== drag.id) return;
+      if (drag.box) { motion.move(e); return; }
       if (!ghost && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 7) return;
       e.preventDefault();
       if (!ghost) {
         root.setPointerCapture(e.pointerId); root.classList.add("carrying"); ghost = makeModuleGhost(drag.action.type);
+        root.querySelectorAll(".drop-target").forEach(el => el.classList.remove("drop-target"));
         document.dispatchEvent(new Event("tactical-dismiss-tooltip"));
       }
+      motion.move(e);
+    });
+    function paintMove(e) {
+      const active = bundleDrag?.id === e.pointerId ? bundleDrag : drag;
+      if (!active || active.id !== e.pointerId) return;
+      if (active.box) {
+        Object.assign(active.box.style, { left: `${Math.min(e.clientX, active.x)}px`, top: `${Math.min(e.clientY, active.y)}px`,
+          width: `${Math.abs(e.clientX - active.x)}px`, height: `${Math.abs(e.clientY - active.y)}px` });
+        return;
+      }
+      if (!ghost) return;
       ghost.style.left = e.clientX + "px"; ghost.style.top = e.clientY + "px";
       if (spatial && drag.cluster) {
         const old = positions.get(drag.action.source) || { x: 0, y: 0 };
@@ -1348,18 +1482,45 @@
         drag.x = e.clientX; drag.y = e.clientY; positions.set(drag.action.source, drag.position);
         return;
       }
-      root.querySelectorAll(".drop-target").forEach(el => el.classList.remove("drop-target"));
-      const target = document.elementFromPoint(e.clientX, e.clientY)?.closest(spatial ? "[data-cluster], [data-refund], .new-cluster, .assembly-field" : "[data-cluster], [data-refund], .new-cluster");
-      const id = targetAt(e), mergeEligible = drag.action.kind !== "merge" ||
+      const pointed = document.elementFromPoint(e.clientX, e.clientY);
+      const target = pointed?.closest(spatial ? "[data-cluster], [data-refund], .new-cluster, .assembly-field" : "[data-cluster], [data-refund], .new-cluster");
+      const id = targetAt(pointed), mergeEligible = drag.action.kind !== "merge" ||
         id && id !== "refund" && id !== drag.action.source && !model.ships.find(s => s.id === id)?.carrierId;
       const eligible = mergeEligible && (drag.action.kind !== "add" ||
         id !== "refund" && !purchaseDestinationReason(drag.action.type, id));
-      if (target && root.contains(target) && eligible) target.classList.add("drop-target");
+      const highlighted = target && root.contains(target) && eligible ? target : null;
+      if (drag.highlighted !== highlighted) {
+        drag.highlighted?.classList.remove("drop-target");
+        highlighted?.classList.add("drop-target");
+        drag.highlighted = highlighted;
+      }
       if (spatial && id !== undefined && eligible) preview(drag.action, id, e);
-      else if (spatial) root.querySelector("[data-drop-preview]").textContent = "";
-    });
+      else if (drag.preview) { drag.preview.status.textContent = ""; drag.preview = null; }
+    }
     function end(e) {
-      if (!drag) return;
+      if (bundleDrag?.id === e.pointerId) {
+        motion.cancel();
+        if (e.type === "pointerup" && bundleDrag.box) paintMove(e);
+        const { button, box } = bundleDrag;
+        bundleDrag = null;
+        if (!box) return;
+        const r = box.getBoundingClientRect();
+        box.remove();
+        if (e.type === "pointercancel") return;
+        if (bundleSource !== button.dataset.source) { bundle.clear(); bundleSource = button.dataset.source; }
+        for (const chip of button.closest("[data-cluster]").querySelectorAll("[data-physical-id]")) {
+          const q = chip.getBoundingClientRect();
+          if (q.left <= r.right && q.right >= r.left && q.top <= r.bottom && q.bottom >= r.top)
+            bundle.add(chip.dataset.physicalId);
+        }
+        paintBundle();
+        pickupStatus.textContent = `${bundle.size} modules selected. Space to pick up or drag a selected module.`;
+        boxClick = { x: e.clientX, y: e.clientY, time: performance.now() };
+        return;
+      }
+      if (drag?.id !== e.pointerId) return;
+      motion.cancel();
+      if (e.type === "pointerup" && (drag.box || drag.cluster && ghost)) paintMove(e);
       if (drag.box) {
         const r = drag.box.getBoundingClientRect(), ids = [...root.querySelectorAll("[data-cluster]")].filter(c => {
           const q = c.getBoundingClientRect(); return q.left < r.right && q.right > r.left && q.top < r.bottom && q.bottom > r.top;
@@ -1372,7 +1533,8 @@
       const action = drag.action, moved = !!ghost;
       const movingCluster = drag.cluster;
       const startPosition = drag.startPosition;
-      const spatialTarget = spatial ? targetAt(e) : undefined;
+      const pointed = moved && e.type === "pointerup" && !movingCluster ? document.elementFromPoint(e.clientX, e.clientY) : null;
+      const spatialTarget = spatial ? targetAt(pointed) : undefined;
       if (root.hasPointerCapture(drag.id)) root.releasePointerCapture(drag.id);
       ghost?.remove(); ghost = null; drag = null;
       root.querySelectorAll(".drop-target").forEach(el => el.classList.remove("drop-target"));
@@ -1408,12 +1570,11 @@
         else submit({ ...action, target });
         return;
       }
-      const el = document.elementFromPoint(e.clientX, e.clientY);
-      if (!el || !root.contains(el)) return;
-      const cluster = el.closest("[data-cluster]"), refund = el.closest("[data-refund]");
+      if (!pointed || !root.contains(pointed)) return;
+      const cluster = pointed.closest("[data-cluster]"), refund = pointed.closest("[data-refund]");
       if (refund && action.source && action.kind !== "merge") submit({ ...action, kind: "refund" });
       else if (cluster) submit({ ...action, target: cluster.dataset.cluster });
-      else if (el.closest("[data-new-ship]") && action.kind !== "merge") submit({ ...action, target: null });
+      else if (pointed.closest("[data-new-ship]") && action.kind !== "merge") submit({ ...action, target: null });
     }
     root.addEventListener("pointerup", end); root.addEventListener("pointercancel", end);
     if (spatial) {
@@ -1705,6 +1866,31 @@
     observer.observe(root, { childList: true, subtree: true });
     return observer;
   }
+  function frameRect(rect, pad = 0, viewport = { width: innerWidth, height: innerHeight }, margin = pad) {
+    const left = Math.max(margin, rect.left - pad), top = Math.max(margin, rect.top - pad);
+    const right = Math.min(viewport.width - margin, rect.right + pad);
+    const bottom = Math.min(viewport.height - margin, rect.bottom + pad);
+    return { left, top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+  }
+  function hudObstacles(exclude = []) {
+    const pad = 8;
+    return [...document.querySelectorAll("[data-hud-obstacle]")].flatMap(element => {
+      if (exclude.some(el => el && (el === element || el.contains(element))) || getComputedStyle(element).visibility !== "visible") return [];
+      const { left, top, right, bottom, width, height } = element.getBoundingClientRect();
+      return width && height ? [{ element, left: left - pad, top: top - pad, right: right + pad, bottom: bottom + pad,
+        width: width + 2 * pad, height: height + 2 * pad }] : [];
+    });
+  }
+  function safeViewportRect(exclude = [], bounds = { left: 0, top: 0, right: innerWidth, bottom: innerHeight }) {
+    let rect = { left: bounds.left + 16, right: bounds.right - 16, top: bounds.top + 16, bottom: bounds.bottom - 16 };
+    const area = ({ left, top, right, bottom }) => Math.max(0, right - left) * Math.max(0, bottom - top);
+    for (const { left, right, top, bottom } of hudObstacles(exclude)) {
+      if (left >= rect.right || right <= rect.left || top >= rect.bottom || bottom <= rect.top) continue;
+      rect = [{ ...rect, left: right }, { ...rect, right: left }, { ...rect, top: bottom }, { ...rect, bottom: top }]
+        .reduce((a, b) => area(b) > area(a) ? b : a);
+    }
+    return { ...rect, width: Math.max(0, rect.right - rect.left), height: Math.max(0, rect.bottom - rect.top) };
+  }
   function mapInsets(element, panels) {
     const r = element.getBoundingClientRect(), insets = { left: 16, right: 16, top: 64, bottom: 28 };
     for (const panel of panels) {
@@ -1757,7 +1943,181 @@
     return sealed ? { kind: "sealed", dash: [], glyph: "lock" } :
       draft ? { kind: "draft", dash: [5, 5], glyph: "draft" } : { kind: "standing", dash: [], glyph: null };
   }
-  function installHelp() {
+  function commandReference(shortcutKeys) {
+    const dialog = document.createElement("dialog");
+    dialog.className = "instrument-help";
+    dialog.setAttribute("aria-labelledby", "command-reference-title");
+    const defaults = { fit: "F", viewGateway: "H", allLayers: "L", dock: "K", box: "B", burn: "N", clearBurn: "Delete",
+      emergency: "E", terminal: "A", evasive: "X", formation: "Q", regroup: "G", threats: "J", paths: "T",
+      orbits: "O", evidence: "I", spectra: "P", moduleArcs: "M", laserPick: "D", overview: "Z" };
+    const keys = (...labels) => labels.map(label => `<kbd>${label}</kbd>`).join(" ");
+    const binding = id => `<kbd data-help-key="${id}">${defaults[id]}</kbd>`;
+    const list = rows => `<ul class="help-list">${rows.map(([lead, text]) => `<li><strong>${lead}</strong> ${text}</li>`).join("")}</ul>`;
+    const card = (title, body) => `<section class="help-card"><h3>${title}</h3>${body}</section>`;
+    const grid = contents => `<div class="help-grid">${contents.join("")}</div>`;
+    const quickStart = grid([
+      card("Fleet Assembly", list([
+        ["Fit a module.", "Drag it from the palette onto a ship, or click the ship and then the palette module."],
+        ["Build or merge.", "Drag a module to Split or empty space for a new hull. Drag a hull onto another to merge."],
+        ["Refund.", "Drop a module on Trash."],
+        ["Manage a hull.", `Right-click or press ${keys("Shift+F10")} for Rename, Duplicate or Disband.`],
+        ["Undo.", keys("Ctrl/Cmd+Z")],
+      ])),
+      card("Flight & Orders", list([
+        ["Choose a destination.", "With ships selected, right-click a map object for Transit, Orbit, Intercept, Capture or Meet here."],
+        ["Plot flight sequence.", `${binding("burn")} adds or selects a burn. Drag the diamond for timing, the arrow for course and thrust, and the end handle for duration.`],
+        ["Read the plot.", `<span class="help-path" aria-hidden="true"></span> Solid: standing · <span class="help-path is-draft" aria-hidden="true"></span> Dashed: draft · ${icon("lock")} Lock: sealed.`],
+        ["Commit orders.", "Continue keeps standing orders. Review each ship in Planning status before choosing End Turn."],
+      ])),
+      card("Layers & Arrival", list([
+        ...(shortcutKeys?.()?.overview ? [["Strategic overview.", `${binding("overview")} at NOW shows standing routes, reserves and captain changes. Focus a site, formation or hull without issuing orders.`]] : []),
+        ["Switch layers.", `${keys("0")} Normal space (planets, relics, capture) · ${keys("1")} ¼ scale · ${keys("2")} ¹⁄₁₆ scale.`],
+        ["Find your fleet.", `In Relic Run, open the ${keys("▸N")} ship count next to a layer. Select a fleet or hull to frame it.`],
+        ["Peek through a gateway.", `Double-click it or use ${binding("viewGateway")} over a gateway with the map focused.`],
+        ["Set your arrival.", `Drag the entry glyph or the vector tip. Use ${keys("Shift+V")} for precision.`],
+      ])),
+      card("Evidence, Not Truth", `<dl class="help-legend">
+        <div><dt><i class="help-swatch is-own" aria-hidden="true"></i> Cyan / blue</dt><dd>Own fleet</dd></div>
+        <div><dt><i class="help-swatch is-contact" aria-hidden="true"></i> Amber</dt><dd>Delivered contact estimate</dd></div>
+        <div><dt><i class="help-swatch is-relic" aria-hidden="true"></i> Violet</dt><dd>Relic</dd></div>
+        <div><dt><i class="help-swatch is-uncertain" aria-hidden="true"></i> Faint fans / rings</dt><dd>Uncertainty</dd></div>
+      </dl><p>Arcs are schematic, not weapon ranges.</p>`),
+    ]);
+    const shortcuts = (title, rows) => card(title, `<dl class="help-shortcuts">${rows.map(([name, value]) =>
+      `<div><dt>${name}</dt><dd>${value}</dd></div>`).join("")}</dl>`);
+    const shortcutPanel = grid([
+      shortcuts("Camera & Layers", [
+        ...(shortcutKeys?.()?.overview ? [["Strategic overview", binding("overview")]] : []),
+        ["Switch layer", keys("0", "1", "2")], ["Fit selection", binding("fit")], ["Fit whole system", keys("Home")],
+        ...(shortcutKeys?.()?.dock ? [["Include nearby contacts", `${keys("Shift")} + Fit selection`]] : []),
+        ["Expand layer list (Relic Run)", `${keys("Enter")} on Layers disclosure`],
+        ["Zoom in / out", keys("+", "−")], ["Pan map", keys("Arrows")], ["View other side of gateway", binding("viewGateway")],
+        ["Toggle faded layers", binding("allLayers")],
+        ...(shortcutKeys?.()?.dock ? [["Cycle callout docking", binding("dock")]] : []),
+        ["My Ships (Relic Run)", `${keys("▸N")} in Layers`],
+      ]),
+      shortcuts("Selection & Flight", [
+        ["Toggle box selection", binding("box")], ["Add / select burn", binding("burn")],
+        ["Clear burn / remove leg", binding("clearBurn")], ["Toggle emergency power", binding("emergency")],
+        ["Terminal / evasive manoeuvre", `${binding("terminal")} / ${binding("evasive")}`],
+        ["Formation approach", binding("formation")], ["Separate or regroup modules", binding("regroup")],
+        ...(shortcutKeys?.()?.laserPick ? [["Pick laser target", binding("laserPick")]] : []),
+        ...(shortcutKeys?.()?.weapons ? [
+          ["Weapons free / hold", binding("weapons")], ["Open active burn precision", keys("Enter")],
+          ["Rendezvous / Transfer modules / Dock &amp; merge", "Orders… or right-click friendly hull"],
+          ["Snap burn heading", `${keys("Shift")} + drag`], ["Emergency burn thrust", `${keys("Alt")} + drag`],
+          ["Add laser priority", `${keys("Shift")} + target drag`], ["Split stacked arc", `${keys("Alt")} + arc drag or ×N`],
+        ] : []),
+      ]),
+      shortcuts("Overlays & Time", [
+        ["Trajectories / orbits", `${binding("paths")} / ${binding("orbits")}`],
+        ["Evidence / contact spectra", `${binding("evidence")} / ${binding("spectra")}`],
+        ["Selected module arcs", binding("moduleArcs")], ["Cycle delivered threats", binding("threats")],
+        ["All contacts (Tactical lab)", keys("K")], ["Step map time", `${keys("[", "]")} or ${keys(",", ".")}`],
+        ["Return to NOW", keys("End")],
+      ]),
+      shortcuts("Adjutant & Editing", [
+        ["Speak to Adjutant", `Hold ${keys("V")}`], ["Arrival precision", keys("Shift+V")],
+        ["Pick up / drop / cancel", `${keys("Space")} / ${keys("Enter")} / ${keys("Esc")}`],
+        ["Undo / redo assembly", `${keys("Ctrl/Cmd+Z")} / ${keys("Ctrl/Cmd+Shift+Z")}`], ["Open context menu", keys("Shift+F10")],
+      ]),
+    ]) + "<p class='help-rebind'>Rebind in <strong>Menu → Settings</strong> in Relic Run. Map shortcuts require map focus unless the action has its own control.</p>";
+    const modules = grid(Object.entries(glyphs).filter(([, g]) => g[3]).map(([kind, g]) =>
+      `<section class="help-card help-module"><span class="help-badge">${icon(kind)}</span><div><h3>${g[0]}</h3><p>${g[3]}</p></div></section>`));
+    const manual = [
+      ["Arrival & Layers", [
+        ["Public arcs.", "Blue is your 90° arrival arc; red is the opponent’s zone, not its chosen entry. The map rotates your arc west; precision fields use world bearings."],
+        ["Arrival groups.", "One glyph and vector per group; drags move only the highlighted members. Select a member before dragging coincident entries. Split inherits the source group; Detach gives a separate vector; Group selected shares one. Reset to one group is undoable."],
+        ["Arrival limits.", "Each group may enter anywhere in the arc at 0–600 km/s (default 240), inward or tangential. Separate entries or lateral offsets if hulls overlap. A hull with No thrust can deploy but cannot burn."],
+        ["Plan arrival to orbit.", "Right-click a public body. Least time, Least Δv and Quiet rank geometric candidates; Quiet uses a burn-work proxy weighted toward the opposing public arc, not a sensor model. Deploy commits entry only. With real poses, at most three engine forecasts check impacts and goal completion; valid drafts still need Seal."],
+        ["Transit.", "Look through a gate at the same normal-space visual scale without changing selection or orders. Arm the local gate explicitly to cross; 0↔1 and 1↔2 use distinct nodes. Physical ranges, velocity, acceleration and light speed stay local. Historical contacts do not reveal jumps."],
+        ["Map navigation.", "Wheel zooms at the pointer; double-click an object to focus it. Follow preserves zoom until you pan. The layer stack counts own hulls, delivered contacts and adjacent gates. Faded layer geometry never intercepts clicks."],
+      ]],
+      ["Intercepts, Strikes & Combat", [
+        ["Intercept.", "Earliest entrance finishes at weapon-range entry, not terminal impact. An estimate’s relative speed is not propulsive Δv."],
+        ["Strike.", "Requires live warhead hardware and propulsion, even after separation. Guidance follows the receiving hull’s delivered ranged estimate; missing or more than 180-second-old evidence stops guidance and leaves the hull coasting. Retired IDs may resolve to surviving estimates. Ordinary hull collisions do not cause ship-to-ship damage."],
+        ["Read evidence.", "Threat chevrons show the layer and evidence age of delivered ranged estimates. Bearings do not imply range. Each live module emits in its own band: solid glyph means present, dashed means weak; not detected is not absent."],
+        ["Conceal or jam.", "Band chips cycle off, conceal and project (up to seven bands). Observer rings use planned settings and public physics, not measured enemy apertures. Active reflections can reveal a concealed hull. Jam raises the in-cone noise floor; close range can burn through, and the jammer’s own band stays visible."],
+        ["Capture and extraction.", "Capture arcs show your active work; hover or focus for remaining uninterrupted time. The score shows public totals, not opposing work at the site."],
+      ]],
+      ["Regrouping & Rendezvous", [
+        ["Meet here.", "Select at least two powered same-layer hulls. Each approaches and holds at the fixed point; a body anchors it outside the surface. Drag the diamond to replan; Esc cancels the gesture. Precision sets range, speed, timeout and a separate forecast horizon. Pairwise tolerances do not promise docking."],
+        ["Couple first.", "Regroup requires delivered same-layer readiness: ≤1 km and ≤0.1 km/s for 10 continuous seconds. Grey links explain what is missing. Rendezvous and wait, then retry."],
+        ["Transfer, separate or dock.", "Drop a module onto a ready partner to transfer, or onto Split to make a new hull. Drop more modules onto that detachment to build it up, or return them to the parent. Drag a detachment heading onto its parent or a sibling to combine their drafts. Drag a physical hull onto a ready partner to stage Dock."],
+        ["Order detached hulls this turn.", "Click a hull heading or the split-hull switcher to order it. New hulls inherit motion, not the parent’s flight orders. Give each surviving hull new orders, Continue or Hold before sealing. Undo regroup reverses the latest topology edit."],
+        ["Hardware stays with its module.", "Damage, cargo, missions and resources follow hardware. Module status shows numeric HP and cargo; it uses the same draft inventory as the Regroup clusters."],
+        ["Keyboard handling.", `Use ${keys("Space")} to pick up, arrows or Tab to choose a destination, ${keys("Enter")} to drop and ${keys("Esc")} to cancel. Fix count reopens an unfinished assembly count.`],
+      ]],
+      ["Map Time Scrubber", [
+        ["View only.", `Drag the bottom rail or step five minutes with ${keys("[", "]")} or ${keys(",", ".")}; hold Shift for one hour. Return with ${keys("End")} or NOW. These keys and Home are reserved.`],
+        ["Back and forward.", "Past positions come from locally recorded own boundaries; reload or switch match/side to start a new recording. Future views show public ephemerides, own forecasts and conditional constant-velocity contact estimates. Dotted arcs and ghost rings label arrival epochs or unconfirmed forecast ends."],
+        ["Commitment remains live.", "The phase clock, warnings and Seal stay live. Editing returns to NOW. Replay side views orient by earliest available own opening pose; labelled post-match truth keeps neutral orientation."],
+      ]],
+      ["Patterns & Planning Rules", [
+        ["Orders and clocks.", "Every commandable hull needs orders or explicit acknowledgement. Continue remaining preserves missions; Hold idle hulls in reserve marks deliberate reserve without changing flight, systems or clocks. The shorter requested duration wins; delivered encounters or pickups can interrupt."],
+        ["Sequence goals.", "Orbit, capture and intercept advance only when their conditions are met. A timeout stops later legs. Each ship has its own thrust and goal clock. Forecasts assume uncontested capture and no target manoeuvres; preview horizon is separate from turn duration."],
+        ["Prototypes cannot seal.", "Relay, Guard, Stealth intercept, body Flyby and the joint/split branches of Meet here are sketches. Discard or replace them with supported orders. No shared arrival barrier, scheduled dock or future module split is implied."],
+        ["Patterns.", `Use the <a href="strategy-guide.html">Strategy guide</a> for doctrine and pattern planning. Drafts remain editable; normal Seal is still required.`],
+        ["Tactical lab.", "The lab runs eight seconds of recon, pauses for orders, then executes to 120 seconds. Playback reveals events as they occur; Skip to result unlocks the debrief."],
+      ]],
+    ].map(([title, rows]) => `<details class="help-manual"><summary>${title}</summary>${list(rows)}</details>`).join("");
+    const panels = [
+      ["start", "Quick Start", quickStart], ["shortcuts", "Shortcuts", shortcutPanel],
+      ["modules", "Modules & Icons", modules], ["manual", "Field Manual", manual],
+    ];
+    dialog.innerHTML = `
+      <header class="help-header">
+        <h2 id="command-reference-title">COMMAND REFERENCE</h2>
+        <nav aria-label="Reference links"><a href="spec.html">Full spec</a><a href="strategy-guide.html">Strategy guide</a></nav>
+        <form method="dialog"><button class="dialog-close icon-button" aria-label="Close command reference">${icon("close")}</button></form>
+      </header>
+      <div class="help-tabs" role="tablist" aria-label="Command reference sections">${panels.map(([id, name], i) =>
+        `<button type="button" role="tab" id="help-tab-${id}" aria-controls="help-panel-${id}" aria-selected="${i === 0}"
+          tabindex="${i === 0 ? 0 : -1}"${i === 0 ? " autofocus" : ""}>${name}</button>`).join("")}</div>
+      <div class="help-body">${panels.map(([id, , content], i) =>
+        `<div role="tabpanel" id="help-panel-${id}" aria-labelledby="help-tab-${id}" tabindex="0"${i === 0 ? "" : " hidden"}>
+          ${content}</div>`).join("")}</div>`;
+    const tablist = dialog.querySelector(".help-tabs"), body = dialog.querySelector(".help-body");
+    const tabs = [...tablist.children], pages = [...body.children];
+    function select(index) {
+      tabs.forEach((tab, i) => {
+        tab.setAttribute("aria-selected", String(i === index));
+        tab.tabIndex = i === index ? 0 : -1;
+        pages[i].hidden = i !== index;
+      });
+      body.scrollTop = 0;
+    }
+    tablist.addEventListener("click", event => {
+      const index = tabs.indexOf(event.target);
+      if (index >= 0) select(index);
+    });
+    tablist.addEventListener("keydown", event => {
+      const index = tabs.indexOf(event.target), last = tabs.length - 1;
+      if (index < 0) return;
+      const next = { ArrowLeft: index === 0 ? last : index - 1, ArrowRight: index === last ? 0 : index + 1,
+        Home: 0, End: last }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      select(next);
+      tabs[next].focus();
+    });
+    dialog.addEventListener("click", event => {
+      if (event.target !== dialog) return;
+      const box = dialog.getBoundingClientRect();
+      if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) dialog.close();
+    });
+    document.body.append(dialog);
+    return () => {
+      const bindings = shortcutKeys?.();
+      for (const kbd of dialog.querySelectorAll("[data-help-key]")) {
+        const id = kbd.dataset.helpKey, value = bindings?.[id];
+        kbd.textContent = value === "delete" ? "Delete" : value?.toUpperCase() ?? defaults[id];
+      }
+      select(0);
+      dialog.showModal();
+    };
+  }
+  function installHelp(shortcutKeys) {
     document.querySelectorAll("[data-menu-icon]").forEach(el => { el.innerHTML = icon("menu"); el.classList.add("icon-button"); el.dataset.tip = "Menu"; });
     document.querySelectorAll("[data-close-dialog]").forEach(el => {
       if (!el.classList.contains("text-button")) instrumentButton(el, "close", el.getAttribute("aria-label") || "Close");
@@ -1788,7 +2148,7 @@
       current = null; description = null; tooltip.hidden = true;
     }
     function show(el) {
-      if (!el?.isConnected || !el.dataset.tip || !el.getClientRects().length || document.querySelector(".module-ghost") ||
+      if (!el?.isConnected || !el.dataset.tip || el.hasAttribute("data-dragging") || !el.getClientRects().length || document.querySelector(".module-ghost") ||
         el.closest(".ship-rail.carrying") && el.matches("[data-vessel]") || el.matches(".vector-readout[aria-expanded=true]") ||
         el.matches("[data-menu-icon]") && el.parentElement.open) return hide();
       if (el.hasAttribute("data-tip-truncated") && ![...el.querySelectorAll(".ship-name,.name-prefix")]
@@ -1814,7 +2174,13 @@
           y < readout.bottom + 8 && y + tooltip.offsetHeight > readout.top - 8)
           y = readout.top - tooltip.offsetHeight - 8;
       }
-      const avoid = [a, ...(el.dataset.tipAvoid ? [...document.querySelectorAll(el.dataset.tipAvoid)]
+      const mapControl = el.closest("#shipCommandCallout,#planning,#moduleArcHandles,#targetParameter");
+      const avoidsRoute = mapControl && window.__systemUI?.mapRouteClearance?.();
+      const avoid = [a, ...(mapControl ?
+        [...hudObstacles(), ...(window.__systemUI?.mapOverlayObstacles?.(el) ?? []),
+          ...[...document.querySelectorAll(".adjutant-control-ping > span")].filter(tag => tag.checkVisibility({ visibilityProperty: true }))
+            .map(tag => tag.getBoundingClientRect())] : []),
+        ...(el.dataset.tipAvoid ? [...document.querySelectorAll(el.dataset.tipAvoid)]
         .filter(e => e.checkVisibility()).map(e => e.getBoundingClientRect()) : [])];
       const xs = new Set([clampX(x)]), ys = new Set([clampY(y)]);
       for (const p of avoid) {
@@ -1827,6 +2193,7 @@
         const g = placement === "side" ? Math.hypot(Math.max(0, a.left - left - width, left - a.right),
           Math.max(0, a.top - top - height, top - a.bottom)) : 0;
         if (rail && left < rail.right || g > gap || (g === gap && d >= distance) ||
+            avoidsRoute && !avoidsRoute(left, top, width, height) ||
             avoid.some(p => left + width > p.left && left < p.right && top + height > p.top && top < p.bottom)) continue;
         best = { left, top }; distance = d; gap = g;
       }
@@ -1851,38 +2218,11 @@
     for (const type of ["pointerup", "pointercancel"]) document.addEventListener(type, () => { setTimeout(() => { pointerInput = false; }, 0); });
     document.addEventListener("focusout", hide);
     document.addEventListener("keydown", e => { pointerInput = false; if (e.key === "Escape") hide(); }, true);
-    const dialog = document.createElement("dialog"); dialog.className = "instrument-help";
-    dialog.innerHTML = `<form method="dialog"><button class="dialog-close icon-button" aria-label="Close glossary">${icon("close")}</button></form><h2>Command instrument</h2><p>Desktop only: mouse/trackpad and keyboard; minimum viewport 1920×1080.</p>
-      <p>Drag palette modules into a kit or onto Split to form a new ship. Drag a hull token onto another to merge. With a keyboard, Space picks up a module or hull, Tab or arrows cycle valid destinations, Enter drops and Escape cancels. Shift+F10 opens hull actions. Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z undo and redo recent assembly edits. Fix count reopens an unfinished count; Escape clears it. A hull marked No thrust can deploy but cannot burn.</p>
-      <div class="glossary">${Object.entries(glyphs).filter(([, g]) => g[3]).map(([k, g]) => `<div>${icon(k)}<strong>${g[0]}</strong><p>${g[3]}</p></div>`).join("")}</div>
-      <h3>Map navigation</h3><p>Wheel/trackpad zooms at the pointer. Double-click an object to focus it. F fits selection; Home fits the field. + / - zoom; arrows pan when the map has focus. Follow preserves zoom and releases when you pan.</p>
-      <p>Relic Run gateways: double-click to view the other endpoint at the same normal-space visual scale, without changing selection or orders. With the map focused, H views a hovered or selected gateway (configurable in Display &amp; shortcuts); hold V to dictate to Adjutant. Splitting, merging and entry/vector drags preserve your camera. Hover or drag an entry to highlight and name every vessel it moves. Drop a module on Split or empty map space to create a distinct hull sharing its source's entry and velocity, with its own formation offset and later orders; keyboard splitting uses Space on the module, focus Split, Enter. Instrument lists open with Enter, Space or Alt+Down; arrows, Home/End and typing move the active option. Enter selects; Escape cancels and returns focus. Objects lists name gateways by their public layer pair, one-based sector and inner/middle/outer ring, while commands retain their IDs.</p>
-      <p>Relic Run arrival arcs are public: blue is your 90° arc; red is the opposing zone, never their chosen entry. The map rotates to put your arc on the left; engine bearings remain world bearings. Each group has one ship glyph centred on its entry and oriented along its velocity; individual lateral hull offsets are not extra entry markers. The stable ship rail links tokens to visible group entries; cross-layer entry pointers identify their layer. Split hulls inherit their source group; Detach creates a nearby independent group. Group selected shares one vector. Entry and velocity drags affect only highlighted members. For coincident entries, select a member in the rail first, then drag its topmost glyph. Click the annotation or press Shift+V for world-angle precision. Every group independently deploys anywhere inside the full arc at 0–600 km/s (default 240); nonzero velocity must be inward or tangential. Overlapping physical hull placement is rejected: separate entries or lateral offsets. Reset restores one default group; Undo recovers the draft.</p>
-      <p>Relic Run map time is view-only: drag the bottom rail, step five minutes with [ / ] or , / . (Shift: one hour), and use End or NOW to reset. These time keys and Home are reserved and cannot be remapped. Forward shows public ephemerides, own forecast markers and explicitly conditional CV contact estimates. Backward holds only locally recorded own boundary observations; switching match or authenticated side, or reloading, starts a new recording. The phase clock, warnings and commitment remain live. Editing returns to NOW. Dotted body arcs and ghost rings name exact forecast arrival epochs, or explicitly label an unconfirmed forecast end.</p>
-      <p>Hover, focus or click a fixed rail token to reveal its module overlay. Each coloured, module-shaped pip represents one installed module; a bounded square-root diameter and text count show weight. Tokens never move when overlays expand; brief pointer exits have a 250 ms close-intent delay and drags open immediately. Drag palette glyphs onto tokens to buy, onto the new-ship target to create ships, bubbles between tokens to transfer, or to refund. Space picks up; arrows or Tab cycle ships/new ship/refund; Enter drops and Escape cancels. Over-budget purchases block Deploy. Right-click a token or press ContextMenu / Shift+F10 for Rename, Duplicate and Disband. Reset to one group is optional; deployment errors explain corrections without discarding vectors.</p>
-      <p>During deployment, right-click a public body on any layer and choose Plan arrival to orbit. Least time, Least Δv and Quiet rank a bounded public geometric seed search. Quiet uses a velocity-change/burn-work proxy weighted toward the opposing public arc, not hidden sensors or a detection guarantee; the metric tooltip states the search and limitations. Review entry, velocity and first-turn goal-gated transit/orbit legs. PROTOTYPE: the existing preview cannot forecast replacement undeployed poses or seal first-turn orders during deployment. Accept changes the active group's entry and retains the selected ship's draft; Deploy commits entry only. After both sides deploy, at most three ordinary engine forecasts reject impacts (including Cinder), failures and incomplete orbit goals, then rank successful routes using actual forecast arrival/propulsive Δv. These remain editable drafts requiring normal Seal. No successful forecast is not proof of impossibility; discard and plot an alternative. Replay A/B views use the earliest available own opening pose as their leftward orientation anchor; old render chunks do not publish the exact arrival axis. This is labelled; truth remains labelled neutral world orientation. No archive or simulation coordinates change.</p>
-      <h3>Orders</h3><p>Solid paths are standing orders. Bright dashed paths and triangle badges are drafts. Solid paths with a lock at each ship are sealed. Relic Run auto-previews changes; Seal commits the listed ship orders. Continue advances with standing orders when nothing changes. A brief green confirmation is omitted with reduced motion. The phase and delivered interrupt reason sit beside Seal. Unchanged ships retain their missions and clocks. The shorter requested time wins; encounters and pickups can interrupt.</p>
-      <p>Every commandable hull needs new orders or an explicit acknowledgement at each boundary. Continue remaining preserves standing missions; idle continuations show a non-blocking warning with idle duration and hardware on focus/hover. Select the warning to focus affected hulls for tasking, or Hold idle hulls in reserve to acknowledge deliberate reserve for this decision. Hold changes no flight, system setting or mission clock.</p>
-      <p>Selected missions stay in fixed Flight (coast, burn, orbit/rendezvous, intercept, strike, waypoint, sequence), Relic (capture, extract) and Layer (gateway, emergency translation) groups. Unavailable verbs remain focusable; hover or focus lists all reasons. Extracted shows your public extraction count against the target and the opponent's public score. Thin green arcs show only your active excavation/coupling work, with uninterrupted time remaining on hover/focus.</p>
-      <p>Relic Run Intercept / Earliest entrance finishes at weapon-range entry, not terminal impact. Strike requires live warhead hardware and propulsion, including on freshly separated hulls; it follows the receiver's delivered ranged estimate to fuse range, not a confirmed hit. Missing or more than 180-second-old measured evidence stops guidance and leaves the hull coasting with a lost-track diagnostic. Retired relay contact IDs resolve to their surviving estimate. Hulls without warheads cannot strike: ordinary ship–ship collision damage is not modeled.</p>
-      <p>Relic Run target verbs: with ships selected, right-click a gateway, body, delivered contact, friendly ship or empty map position. Keyboard: focus the map on a hovered/selected object and press ContextMenu or Shift+F10; arrows choose, Enter activates, Escape dismisses. The menu names affected and excluded ships. Transit drafts a gateway leg and follows its exit layer so further legs continue there. Orbit has a draggable altitude ring and nearby number box. Relay, Guard, Stealth intercept and body Flyby are violet PROTOTYPE drafts, not executable orders; their visible warning blocks Seal. Undo target verb or Discard removes them; Transit replaces a gateway prototype. Join fleet stages physical docking, not an instant merge.</p>
-      <p>Meet here: select at least two same-layer powered hulls, then choose Meet here at a map point, body, gateway or own ship. The diamond is a fixed point, not an orbit or transit; a body anchors it outside the body's current surface. Each ship independently approaches and holds on arrival. Drag the diamond to replan all approaches; Escape cancels the current drag exactly. Meet conditions / precision sets position, arrival range/speed, goal timeout and a separate forecast horizon. Pairwise bounds are twice each ship's point-relative tolerances; they do not promise docking readiness. Tight conditions may fail the current guidance forecast: inspect residuals, move the point or deliberately relax conditions. Continue together sketches shared burn vectors and separate duration spans; Split here chooses departing whole hulls and draggable branch vectors. These are screen-space PROTOTYPES: there is no shared arrival barrier, formation/follow command, scheduled dock or future module split. They cannot seal. Remove joint/split prototype explicitly to keep only supported approaches. After arrival use ordinary Rendezvous or Regroup for real coupling/module division. Closing keeps drafts; select the diamond or focus the map and press Enter to reopen it.</p>
-      <p>At a planning boundary, select a ship to expose nearby module clusters and readiness links; G (rebindable in Display &amp; shortcuts) focuses regrouping. Transfers require delivered local-fleet readiness: same layer, ≤1 km and ≤0.1 km/s for 10 continuous seconds. Grey links explain failed or unknown coupling; rendezvous and wait before retrying. Drag an exact module bubble onto a ready partner to transfer, or onto Split to separate at the parent pose and velocity (the child coasts). Drag a cluster handle onto a ready partner to stage physical Dock; merging occurs during execution, not at selection. Keyboard: Space picks up a module or handle, arrows/Tab choose a ship or Split, Enter drops, Escape cancels. Dashed triangles mark ordered drafts; Undo regroup reverses the latest edit and normal Seal commits them. Hardware identities, damage, cargo, missions and resources follow modules; grouping purchases nothing. New detached hulls become editable after the next boundary. Multi-ship Merge into lists affected/excluded ships and is disabled unless all sources qualify.</p>
-      <p>In Relic Run, select a ship for nearby commands, then use Plot flight sequence. Right-click a path to insert a burn, or use Add burn / N. Drag the manoeuvre diamond along the path to change its start; drag its arrow to change direction and thrust. Drag the round end handle or use the span slider to set duration independently. Select a leg chip or its readout for numerical precision. Duration edits move later legs. Escape cancels an active gesture; closing the editor keeps the draft.</p>
-      <p>Orbit, capture and intercept legs advance only after achieving their conditions. A timeout stops the sequence rather than executing the next leg from the wrong state. Forecast capture assumes no contest and tracks assume no enemy manoeuvres. For a group, each ship executes the same plan with its own acceleration and goal timing. Preview horizon is not turn duration.</p>
-      <p>Relic Run layers: 0 is normal space (1×); 1 is ¼ scale; 2 is ¹⁄₁₆ scale. Select the layer beside map controls or press 0/1/2 on the map. Bodies, gravity, sites and relic extraction exist only in 0. Gate chevrons show the destination layer. Select a gateway, then explicitly arm translation for a selected ship; selection never issues an order. Distinct 0↔1 and 1↔2 nodes require local transit. Velocity, acceleration, physical ranges and light speed stay local. Historical contacts retain their observation layer; they do not tell you an enemy jumped. Fleet-wide orders are a planning abstraction, not FTL communications. Compression offers ahead-exit interception opportunities, not guaranteed catches: emergence velocity, acceleration, gate exposure and subsequent local sensor delivery matter.</p>
-      <p>Planet and moon orbits stay unglowed 1-pixel reference geometry on every layer and projection. Direction arrows appear only at an on-screen orbit radius of at least 120 pixels: fixed 4-pixel arrows, at least 90 pixels apart, capped at eight per orbit.</p>
-      <p>Shift-drag empty space adds ships to a selection; Ctrl+Shift-drag subtracts. B toggles modifier-free mouse box selection. T toggles paths, O orbital tracks, I evidence overlays. J cycles delivered enemy ranged contacts without changing zoom or issuing orders; click an edge chevron to centre that estimate. Edge chevrons show delivery age and other layers, coalesce nearby estimates and cap at six with explicit additional counts. Bearings without a delivered range are not invented positions. In Relic Run, the layer stack and keys 0/1/2 switch layers. The map shows current-layer geometry by default; layer eyes enable faded, unlabelled projections that never intercept clicks. L hides or restores remembered eye choices. Selected cross-layer targets show a brighter faded body, full orbit and layer-labelled name, without changing your settings. Gateway route stubs name the destination; hovering a local gateway while plotting reveals its destination layer. Blue triangles count own ships, red diamonds count delivered contacts, and amber ticks indicate adjacent gateways. Display &amp; shortcuts lets you rebind these keys and control overlays. Shortcuts apply while the map has focus, never while entering text or in a modal. Selected-ship glyph tabs open Fleet, Weapons, Systems, Response and Tasking controls; opening a tab never stages an order.</p>
-      <p>The tactical laboratory instead runs 8 seconds of recon, pauses once for orders, then executes to 120 seconds. Playback reveals events as they occur; Skip to result unlocks the debrief.</p>
-      <h3>Evidence, not truth</h3><p>Cyan outlines are your fleet; amber marks are delivered contacts, not exact enemy positions. Violet marks the relic. Faint fans and rings show uncertainty. Arc lengths are schematic, not weapon ranges. Relative speed is not the delta-V needed to intercept.</p>
-      <h3>Module signatures (rules v18)</h3><p>Every live module emits in its own band. Hover or select a delivered track to see its band strip: a solid glyph is a band read present, a dashed glyph is weak, and a count lists bands not detected with their upper bound, age and confidence in the tooltip. Not detected is never proof that hardware is missing: faint, distant, pooled or deceived bands read the same way. A present warhead band on a track closing on your nearest hull is labelled beside it. P (rebindable in Display &amp; shortcuts) toggles band glyphs on contact labels.</p>
-      <p>Deceiver tasking: with Systems open and Deception set to Conceal self, band chips cycle off → conceal (−) → project (+); at most three bands, with deceiver power split equally between them. Hypothetical observer draws planning rings around the hull from your planned settings and the public law; its arc slider changes only the analysis, never orders. Conceal: violet rings 1/2/3 show where that many same-arc passive sensors still classify each concealed band; dashed rings show where projected bands convince; the dotted cyan ring is where one active sensor detects the hull by reflection regardless of concealment, which hides what it is inside that ring, not that it is there. Jam: noise from the jammer raises the floor for every passive and active aperture facing it inside its cone, up to a ceiling, so close range burns through. Solid cyan rings show passive classification of your strongest band with jamming, ghosted rings without; amber rings show single-return active lock range (ghosted without jamming); the dotted violet ring shows where the loud jammer band itself is classified, equally inside and outside the cone.</p>`;
-    document.body.append(dialog);
+    const openReference = commandReference(shortcutKeys);
     document.querySelectorAll("[data-glossary]").forEach(b => {
-      if (!b.closest(".menu-content")) instrumentButton(b, "help", "Instrument glossary");
-      b.onclick = () => { b.closest(".instrument-menu")?.removeAttribute("open"); hide(); dialog.showModal(); };
+      if (!b.closest(".menu-content")) instrumentButton(b, "help", "Help & shortcuts");
+      b.onclick = () => { b.closest(".instrument-menu")?.removeAttribute("open"); hide(); openReference(); };
     });
-    dialog.addEventListener("click", e => { if (e.target === dialog) { const r = dialog.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dialog.close(); } });
   }
   function segmentIntersectsRect(a, b, r, pad = 8) {
     let start = 0, end = 1;
@@ -1897,7 +2237,85 @@
     }
     return true;
   }
-  function placeOverlay({ width, height, x, y, protectedRects = [], obstacles = [], anchorRects = protectedRects, nearAnchor = false, hardObstacles = [] }) {
+  const mapLabelSlots = [-18, 12];
+  for (let dy = 24; dy <= 192; dy += 12) mapLabelSlots.push(-dy, dy);
+  const mapLabelNearLimit = 84;
+  const mapLabelNearSlots = mapLabelSlots.filter(dy => Math.abs(dy) <= mapLabelNearLimit);
+  const mapLabelFarSlots = mapLabelSlots.slice(mapLabelNearSlots.length);
+  const nearbyMapLabelSlots = new Map(mapLabelNearSlots.filter(dy => Math.abs(dy) <= 48).map(dy =>
+    [dy, mapLabelNearSlots.slice().sort((a, b) => Math.abs(a - dy) - Math.abs(b - dy))]));
+  function compareMapLabels(a, b) {
+    return b.priority - a.priority || (a.labelKey < b.labelKey ? -1 : a.labelKey > b.labelKey ? 1 : 0);
+  }
+  function mapLabelOccurrenceKey(labelKey, seenKeys) {
+    const occurrence = (seenKeys.get(labelKey) ?? 0) + 1;
+    seenKeys.set(labelKey, occurrence);
+    // Double literal hashes so authored keys cannot collide with generated suffixes.
+    const base = labelKey.replaceAll("#", "##");
+    return occurrence === 1 ? base : `${base}#${occurrence}`;
+  }
+  function placeMapLabel(label, w, viewport, occupied, segments, previous) {
+    const h = 15, anchor = label.x;
+    if (label.y < 36 || label.y > viewport.height - 6) return null;
+    function trySlot(x, dy, side) {
+      if (x === null) return null;
+      const y = Math.round(label.y + dy);
+      if (y < 45 || y + 22 > viewport.height) return null;
+      for (const p of occupied)
+        if (x < p.x + p.w && x + w > p.x && y < p.y + p.h && y + h > p.y) return null;
+      if (segments.length) {
+        const rect = { left: x, top: y, right: x + w, bottom: y + h };
+        for (const [a, b] of segments) if (segmentIntersectsRect(a, b, rect, 3)) return null;
+      }
+      return { x, y, w, h, side, dy };
+    }
+    function leftEdge(side, gap) {
+      const wanted = side === 1 ? anchor + gap : anchor - w - gap;
+      const x = Math.round(label.fit && anchor >= 0 && anchor <= viewport.width
+        ? Math.max(8, Math.min(viewport.width - w - 8, wanted)) : wanted);
+      // Fitting to the viewport must not move a label through its anchor.
+      if (x < 0 || x + w > viewport.width || (side === 1 ? x - anchor : anchor - x - w) < 8) return null;
+      return x;
+    }
+    const rn = leftEdge(1, 15), ln = leftEdge(-1, 15), rf = leftEdge(1, 28), lf = leftEdge(-1, 28);
+    function trySide(side, slots, retainedDy) {
+      const near = side === 1 ? rn : ln, far = side === 1 ? rf : lf;
+      if (near === null && far === null) return null;
+      if (retainedDy !== undefined) {
+        const r = trySlot(near, retainedDy, side) || (far !== near && trySlot(far, retainedDy, side));
+        if (r) return r;
+      }
+      for (const dy of slots) {
+        if (dy === retainedDy) continue;
+        const r = trySlot(near, dy, side) || (far !== near && trySlot(far, dy, side));
+        if (r) return r;
+      }
+      return null;
+    }
+    if (previous?.side) {
+      const { side, dy } = previous;
+      const r = trySide(side, nearbyMapLabelSlots.get(dy) ?? mapLabelNearSlots) ||
+        trySide(-side, mapLabelNearSlots) ||
+        trySide(side, mapLabelFarSlots, Math.abs(dy) > mapLabelNearLimit ? dy : undefined) ||
+        trySide(-side, mapLabelFarSlots);
+      if (r) return r;
+    } else if (rn !== null || ln !== null || rf !== null || lf !== null) {
+      for (const dy of mapLabelSlots) {
+        const r = trySlot(rn, dy, 1) || trySlot(ln, dy, -1) ||
+          (rf !== rn && trySlot(rf, dy, 1)) || (lf !== ln && trySlot(lf, dy, -1));
+        if (r) return r;
+      }
+    }
+    if (label.fit && w <= viewport.width - 16) {
+      const x = Math.max(8, Math.min(viewport.width - w - 8, Math.round(anchor - w / 2)));
+      for (const dy of mapLabelSlots) {
+        const r = trySlot(x, dy, 0);
+        if (r) return r;
+      }
+    }
+    return null;
+  }
+  function placeOverlay({ width, height, x, y, protectedRects = [], obstacles = [], anchorRects = protectedRects, nearAnchor = false, hardObstacles = [], fits }) {
     const clamp = ([left, top]) => ({ left: Math.max(8, Math.min(innerWidth - width - 8, left)), top: Math.max(8, Math.min(innerHeight - height - 8, top)) });
     const overlap = (p, r) => Math.max(0, Math.min(p.left + width, r.right) - Math.max(p.left, r.left)) *
       Math.max(0, Math.min(p.top + height, r.bottom) - Math.max(p.top, r.top));
@@ -1931,43 +2349,56 @@
     }
     const gap = p => Math.hypot(Math.max(0, bounds.left - p.left - width, p.left - bounds.right),
       Math.max(0, bounds.top - p.top - height, p.top - bounds.bottom));
-    return positions.filter(p => hardObstacles.every(r => !overlap(p, r))).map((p, index) => ({ ...p, score: protectedRects.reduce((n, r) => n + overlap(p, r), 0) * 10000 +
+    return positions.filter(p => hardObstacles.every(r => !overlap(p, r)) && (!fits || fits(p))).map((p, index) => ({ ...p, score: protectedRects.reduce((n, r) => n + overlap(p, r), 0) * 10000 +
       obstacles.reduce((n, r) => n + overlap(p, r), 0) * 10 + (nearAnchor ? gap(p) + index * 0.01 : index) }))
       .sort((a, b) => a.score - b.score)[0];
   }
-  function contextMenu({ parent = document.body, returnFocus } = {}) {
+  function contextMenu({ parent = document.body, returnFocus, onVisibilityChange } = {}) {
     const element = document.createElement("div");
-    element.className = "holo-context-menu"; element.hidden = true;
+    element.className = "holo-context-menu"; element.hidden = true; element.dataset.hudObstacle = "";
     element.setAttribute("aria-label", "Target commands");
     parent.append(element);
-    let restore, items = [];
+    let restore, detail, detailFor, items = [];
     function close(focus = true) {
       if (element.hidden) return;
       element.hidden = true; element.removeAttribute("role");
-      if (focus) (returnFocus || restore)?.focus({ preventScroll: true });
+      if (focus) restore?.focus({ preventScroll: true });
+      onVisibilityChange?.();
     }
-    function open({ x, y, title, summary, actions, obstacles = [], protectedRects = [] }) {
-      restore = document.activeElement; items = actions; element.role = "menu"; element.hidden = false;
-      element.innerHTML = `<strong>${escape(title)}</strong>${summary ? `<small>${escape(summary)}</small>` : ""}` +
-        actions.map((a, i) => `<button type="button" role="menuitem" data-context-action="${escape(a.id)}" data-index="${i}" ${a.disabled ? 'aria-disabled="true"' : ""} title="${escape(a.hint || a.label)}">${icon(a.glyph || "waypoint")}<span>${escape(a.label)}</span><kbd>${escape(a.key || "")}</kbd></button>`).join("") +
-        '<small class="menu-keys">↑↓ choose · Enter · Esc</small>';
+    function open({ x, y, title, summary, actions, obstacles = [], protectedRects = [], focusReturn = returnFocus }) {
+      restore = focusReturn || document.activeElement; items = actions; element.role = "menu"; element.hidden = false;
+      element.innerHTML = `<strong>${escape(title)}</strong>` +
+        actions.map((a, i) => (a.section ? `<span class="menu-section" role="presentation">${escape(a.section)}</span>` : "") +
+          `<button type="button" role="menuitem" data-context-action="${escape(a.id)}" data-index="${i}" ${a.disabled ? `aria-disabled="true" aria-description="${escape(a.hint || a.summary || "")}"` : ""} title="${escape(a.hint || a.label)}">${icon(a.glyph || "waypoint")}<span>${escape(a.label)}</span><kbd>${escape(a.key || "")}</kbd></button>`).join("") +
+        '<small class="menu-detail"></small><small class="menu-keys">↑↓ choose · Enter · Esc</small>';
+      detail = element.querySelector(".menu-detail");
+      detailFor = item => item?.summary || item?.hint || summary || "";
+      let height = 0;
+      for (const text of new Set([detailFor(), ...actions.map(detailFor)])) {
+        detail.textContent = text;
+        height = Math.max(height, Math.ceil(detail.getBoundingClientRect().height));
+      }
+      detail.style.height = `${height}px`;
+      detail.textContent = detailFor(actions[0]);
       const r = element.getBoundingClientRect();
       const p = placeOverlay({ width: r.width, height: r.height, x, y, obstacles,
         protectedRects: [{ left: x - 16, right: x + 16, top: y - 16, bottom: y + 16 }, ...protectedRects] });
       element.style.left = `${p.left}px`; element.style.top = `${p.top}px`;
       element.querySelector("button")?.focus({ preventScroll: true });
+      onVisibilityChange?.();
     }
-    function activate(button) {
+    function activate(button, event) {
       if (!button || button.getAttribute("aria-disabled") === "true") return;
-      const action = items[Number(button.dataset.index)]; close(); action.run();
+      const action = items[Number(button.dataset.index)]; close(); action.run(event);
     }
-    element.onclick = e => activate(e.target.closest("button"));
+    element.onclick = e => activate(e.target.closest("button"), e);
     const describe = e => {
-      const button = e.target.closest("button");
-      if (button) {
-        const item = items[Number(button.dataset.index)], description = item.summary || item.hint;
-        if (description) element.querySelector("small").textContent = description;
-      }
+      const button = e.target.closest("[data-context-action]");
+      if (!button) return;
+      const description = detailFor(items[Number(button.dataset.index)]);
+      if (detail.textContent === description) return;
+      detail.textContent = description;
+      detail.scrollTo(0, 0);
     };
     element.addEventListener("focusin", describe); element.addEventListener("pointerover", describe);
     element.onkeydown = e => {
@@ -1975,7 +2406,7 @@
       if (e.key === "Escape" || e.key === "Tab") close();
       else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
         buttons[e.key === "Home" ? 0 : e.key === "End" ? buttons.length - 1 : (i + (e.key === "ArrowUp" ? -1 : 1) + buttons.length) % buttons.length]?.focus();
-      } else if (e.key === "Enter" || e.key === " ") activate(document.activeElement);
+      } else if (e.key === "Enter" || e.key === " ") activate(document.activeElement, e);
       else {
         const action = items.find(a => a.key?.toLowerCase() === e.key.toLowerCase());
         if (!action || action.disabled) return;
@@ -2120,60 +2551,87 @@
   })();
   function timeScrubber(parent, change, onPlay, onFrame) {
     const element = document.createElement("section");
-    element.id = "timeScrubber"; element.className = "time-scrubber"; element.hidden = true;
+    element.id = "timeScrubber"; element.className = "time-scrubber"; element.hidden = true; element.dataset.hudObstacle = "";
     element.setAttribute("aria-label", "View-only map time");
-    element.innerHTML = `<div class="time-heading"><output id="timeReadout" tabindex="0" aria-live="polite">NOW</output><div class="time-controls"><button type="button" id="timeFrame" hidden title="Frame recorded own hulls at this epoch">Frame</button><button type="button" id="timePlay" hidden title="Replay turn (Space while focused)">▶</button><button type="button" id="timeNow" title="Return map to NOW (End)">NOW</button></div></div>
+    element.innerHTML = `<div class="time-heading"><output id="timeReadout" tabindex="0" aria-live="polite">NOW</output><div class="time-controls"><button type="button" id="timeFrame" hidden title="Frame recorded own hulls and delivered ranged contacts at this epoch">Frame</button><button type="button" id="timePlay" hidden title="Replay turn (Space while focused)">▶</button><button type="button" id="timeNow" title="Return map to NOW (End)">NOW</button></div></div>
       <div class="time-rail"><div class="time-window"></div><div class="time-ticks"></div><input id="mapTime" type="range" aria-label="View-only map time; brackets step, End returns to NOW" step="1"></div>
       <div class="time-extents"><span class="time-past"></span><span class="time-future"></span></div>`;
     parent.append(element);
     const input = element.querySelector("input"), output = element.querySelector("output");
     const frameBtn = element.querySelector("#timeFrame"), playBtn = element.querySelector("#timePlay"), nowBtn = element.querySelector("#timeNow");
+    const windowBar = element.querySelector(".time-window"), tickRail = element.querySelector(".time-ticks");
+    const pastLabel = element.querySelector(".time-past"), futureLabel = element.querySelector(".time-future");
+    let previous;
     if (frameBtn) frameBtn.onclick = () => onFrame?.();
-    const help = "View only · [ / ] or , / . step 5 minutes; Shift steps 1 hour; End returns to NOW. Green bracket: requested turn upper bound; end cap: forecast horizon; amber ticks: leg/burn boundaries; crimson/gold ticks: own combat events. Uses own trails, own recorded boundaries, and own-perspective turn playback where available; never reveals hidden opponent truth.";
+    const help = "View only · [ / ] or , / . step 5 minutes; Shift steps 1 hour; End returns to NOW. Green bracket: requested turn upper bound; end cap: forecast horizon; amber ticks: leg/burn boundaries; crimson/gold ticks: own combat events; magenta diamonds: delivered range fixes. Uses own trails, own recorded boundaries, and own-perspective turn playback where available; never reveals hidden opponent truth.";
     input.title = help;
     output.dataset.tip = output.title = help;
     input.oninput = () => change(Number(input.value));
     nowBtn.onclick = () => change(null);
     playBtn.onclick = () => onPlay?.();
+    windowBar.title = "Requested turn window (upper bound)";
     return { element, update({ min, max, now, time, text, ticks, turn, past, future, canPlay = false, playing = false }) {
-      input.min = min; input.max = max; input.value = time;
-      input.setAttribute("aria-valuetext", text); output.textContent = text;
-      if (frameBtn) frameBtn.hidden = !onFrame || !(time < now);
-      playBtn.hidden = !onPlay || !canPlay;
-      playBtn.textContent = playing ? "❚❚" : "▶";
-      playBtn.setAttribute("aria-pressed", String(playing));
-      playBtn.setAttribute("aria-label", playing ? "Pause turn playback" : "Replay turn");
-      playBtn.title = playing ? "Pause turn playback" : "Replay recent turn";
-      const percent = value => Math.max(0, Math.min(100, (value - min) / Math.max(1, max - min) * 100));
-      const window = element.querySelector(".time-window");
-      window.style.left = percent(now) + "%"; window.style.width = percent(now + turn) - percent(now) + "%";
-      window.title = "Requested turn window (upper bound)";
-      if (nowBtn) nowBtn.textContent = "NOW";
-      element.querySelector(".time-ticks").innerHTML = [{ time: now, label: "NOW", kind: "now" },
-        { time: now + turn, label: "Requested turn upper bound", kind: "turn" },
-        { time: max, label: "Forecast horizon", kind: "horizon" }, ...ticks].filter(t => t.time >= min && t.time <= max).map(t =>
-        `<i class="${escape(t.kind || "leg")}" style="left:${percent(t.time)}%" title="${escape(t.label)}"></i>`).join("");
-      element.querySelector(".time-past").textContent = past;
-      element.querySelector(".time-future").textContent = future;
+      if (min !== previous?.min) input.min = min;
+      if (max !== previous?.max) input.max = max;
+      if (Number(input.value) !== time) input.value = time;
+      if (text !== previous?.text) { input.setAttribute("aria-valuetext", text); output.textContent = text; }
+      const historical = time < now;
+      if (frameBtn && historical !== previous?.historical) frameBtn.hidden = !onFrame || !historical;
+      if (canPlay !== previous?.canPlay) playBtn.hidden = !onPlay || !canPlay;
+      if (playing !== previous?.playing) {
+        playBtn.textContent = playing ? "❚❚" : "▶";
+        playBtn.setAttribute("aria-pressed", String(playing));
+        playBtn.setAttribute("aria-label", playing ? "Pause turn playback" : "Replay turn");
+        playBtn.title = playing ? "Pause turn playback" : "Replay recent turn";
+      }
+      const extentChanged = min !== previous?.min || max !== previous?.max || now !== previous?.now || turn !== previous?.turn;
+      if (extentChanged || ticks.length !== previous.ticks.length || ticks.some((tick, i) => {
+        const old = previous.ticks[i];
+        return old.time !== tick.time || old.label !== tick.label || old.kind !== tick.kind;
+      })) {
+        const percent = value => Math.max(0, Math.min(100, (value - min) / Math.max(1, max - min) * 100));
+        if (extentChanged) {
+          windowBar.style.left = `${percent(now)}%`;
+          windowBar.style.width = `${percent(now + turn) - percent(now)}%`;
+        }
+        tickRail.innerHTML = [{ time: now, label: "NOW", kind: "now" },
+          { time: now + turn, label: "Requested turn upper bound", kind: "turn" },
+          { time: max, label: "Forecast horizon", kind: "horizon" }, ...ticks].filter(t => t.time >= min && t.time <= max).map(t =>
+          `<i class="${escape(t.kind || "leg")}" style="left:${percent(t.time)}%" title="${escape(t.label)}"></i>`).join("");
+      }
+      if (past !== previous?.past) pastLabel.textContent = past;
+      if (future !== previous?.future) futureLabel.textContent = future;
+      previous = { min, max, now, text, ticks, turn, past, future, canPlay, playing, historical };
     } };
   }
-  function orderAcknowledgements(counter, action, ships, reasons = []) {
-    const count = ships.length;
-    counter.textContent = count ? `${count} ship${count === 1 ? "" : "s"} awaiting orders` : "All ships addressed";
-    controlAvailability(counter, [!count && "All commandable ships have orders or explicit continue/hold acknowledgements."].filter(Boolean));
-    counter.dataset.tip = count ? `Focus next ship awaiting orders:\n${ships.map(ship =>
-      `${ship.shipId} · ${ship.mode} · ${ship.progress} · L${ship.layer}`).join("\n")}` : "All commandable ships addressed.";
-    controlAvailability(action, [...reasons, !count && "No ships await orders."].filter(Boolean));
+  function orderAcknowledgements(counter, action, ships, reasons = [], compact = false) {
+    const count = ships?.length ?? 0;
+    counter.innerHTML = compact && !ships ? '<span aria-hidden="true">—</span><span class="sr-only">Live orders unavailable</span>' : compact ? count ?
+      `<span class="hud-count" aria-hidden="true">${count} <span>awaiting</span></span><span class="sr-only">${count} ship${count === 1 ? "" : "s"} awaiting orders</span>` :
+      `${icon("orders-ready")}<span class="sr-only">All ships addressed</span>` : count ?
+      `${count}<span class="sr-only"> ship${count === 1 ? "" : "s"}</span> awaiting<span class="sr-only"> orders</span>` :
+      '<svg class="glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L19 7"/></svg><span class="sr-only">All ships addressed</span>';
+    if (compact) {
+      counter.dataset.signal = !ships ? "off" : count ? "attention" : "ready";
+      action.dataset.signal = count ? "attention" : "off";
+    }
+    controlAvailability(counter, [...(compact ? reasons : []), ships && !count &&
+      "All commandable ships have orders or explicit continue/hold acknowledgements."].filter(Boolean));
+    counter.dataset.tip = [...(compact ? reasons : []), count ? `Focus next ship awaiting orders:\n${ships.map(ship =>
+      `${ship.shipId} · ${ship.mode} · ${ship.progress} · L${ship.layer}`).join("\n")}` : ships && "All ships addressed"].filter(Boolean).join("\n");
+    controlAvailability(action, [...reasons, ships && !count && "No ships await orders."].filter(Boolean));
     action.dataset.tip = [...reasons, count ? `Explicitly continue standing orders for:\n${ships.map(ship => ship.shipId).join(", ")}\nMission clocks are preserved.` :
-      "No ships await orders."].filter(Boolean).join("\n");
+      ships && "No ships await orders."].filter(Boolean).join("\n");
     for (const control of [counter, action])
       control.dispatchEvent(new CustomEvent("instrument-tooltip-sync", { bubbles: true, detail: control }));
   }
-  function idleContinuations(counter, action, coverage, reasons = []) {
+  function idleContinuations(counter, action, coverage, reasons = [], compact = false) {
     const ships = coverage.idleContinued, count = ships.length;
     // Keep a focused acknowledgement reachable after it clears the warning.
     const focused = [counter, action].includes(counter.ownerDocument.activeElement);
-    counter.hidden = action.hidden = !count && !focused;
+    counter.hidden = !count && !focused;
+    if (compact) action.dataset.signal = count ? "attention" : "off";
+    else action.hidden = counter.hidden;
     counter.textContent = count ? `${count} idle continuation${count === 1 ? "" : "s"}` : "Idle reserve acknowledged";
     counter.dataset.tip = count ? `IDLE_CONTINUE · non-blocking\n${ships.slice(0, 8).map(ship =>
       `${ship.shipId} · ${ship.idleSeconds === null ? "idle start unknown" : `idle ${Math.floor(ship.idleSeconds)} s`}` +
@@ -2182,19 +2640,30 @@
       "\nFocus an idle hull to assign formation, escort, intercept, orbit or sensors; or explicitly hold it in reserve." : "Deliberate reserve; standing orders and clocks preserved.";
     controlAvailability(counter, [!count && "No unacknowledged idle continuations."].filter(Boolean));
     controlAvailability(action, [...reasons, !count && "No unacknowledged idle continuations."].filter(Boolean));
-    action.innerHTML = `${icon("hold-reserve")}<span>Hold idle</span>`;
-    action.dataset.tip = [...reasons, "Hold these idle hulls in reserve for this decision; preserve standing orders and clocks."].join("\n");
+    if (!compact) action.innerHTML = `${icon("hold-reserve")}<span>Hold idle</span>`;
+    action.dataset.tip = [...reasons, ...(compact ? [count ?
+      `Hold idle hulls in reserve · Shift-click to focus\n${counter.dataset.tip}` : "No unacknowledged idle continuations."] :
+      ["Hold these idle hulls in reserve for this decision; preserve standing orders and clocks."])].join("\n");
     for (const control of [counter, action])
       control.dispatchEvent(new CustomEvent("instrument-tooltip-sync", { bubbles: true, detail: control }));
   }
-  function humanizeFireSummary(raw, bearingOnly) {
+  const fireContactId = /\bcontact-([ab])-(?:training-)?(\d+-\d+)\b/gi;
+  const humanFireContact = (id, side, suffix) => `Contact ${side.toUpperCase()}-${suffix}`;
+  function humanizeFireSummary({ summary: raw, reason, contactId }, policy) {
+    if (reason === "own-active-shield") return "Own shield blocks laser — sync shield to laser or re-face";
+    if (reason === "hit-probability-floor" || /hit probability is below the fire-policy floor/i.test(raw || "")) {
+      const contact = String(contactId || String(raw || "").match(fireContactId)?.[0] || "").replace(fireContactId, humanFireContact);
+      const standard = policy === "standard";
+      const scope = standard ? " (Standard policy)" : policy === "eliminate" ? " (Eliminate policy)" : "";
+      return `${contact || "Target"} fix too imprecise to fire${scope} — close range or cue active sensor${standard ? "; Eliminate allows speculative fire" : ""}`;
+    }
     if (!raw || typeof raw !== "string") return "";
     const fmtClock = sec => {
       const s = Math.max(0, Math.round(Number(sec)));
       const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
       return `${h}h ${m}m ${r}s`;
     };
-    if (bearingOnly) {
+    if (reason === "bearing-only-no-range") {
       const rad = /(-?\d+(?:\.\d+)?)\s*rad/i.exec(raw);
       const deg = rad ? `${Math.round((((Number(rad[1]) * 180 / Math.PI) % 360) + 360) % 360)}°` : "";
       const at = /\bt=(\d+(?:\.\d+)?)/.exec(raw);
@@ -2203,7 +2672,7 @@
     }
     return raw
       .replace(/(-?\d+(?:\.\d+)?)\s*rad\b/gi, (_, r) => `${Math.round((((Number(r) * 180 / Math.PI) % 360) + 360) % 360)}°`)
-      .replace(/\bcontact-[ab]-\d+-\d+\b/gi, "unranged contact")
+      .replace(fireContactId, humanFireContact)
       .replace(/\bfrom\s+[ab]-\d+\s+at\s+t=(\d+(?:\.\d+)?)/gi, (_, s) => `at ${fmtClock(s)}`)
       .replace(/\bt=(\d+(?:\.\d+)?)\b/gi, (_, s) => fmtClock(s));
   }
@@ -2211,12 +2680,16 @@
     const round = n => Number.isFinite(n) ? Math.round(n) : "?";
     const fmtAge = n => Number.isFinite(n) ? `age ${Math.round(n)} s` : "age unknown";
     const fmtContact = id => String(id || "")
-      .replace(/^contact-([ab]-\d+-\d+)$/i, "Contact $1")
+      .replace(fireContactId, humanFireContact)
       .replace(/^trk-([a-z0-9-]+)$/i, (_, s) => "Track " + s.replace(/^[a-z]/, ch => ch.toUpperCase()));
     const targets = status.targets || [];
     const bearingOnly = status.blocker?.reason === "bearing-only-no-range";
+    const policies = new Set((status.standing || []).filter(i => i.enabled !== false).map(i => i.firePolicy || "standard"));
+    const policy = policies.size === 1 ? policies.values().next().value :
+      targets.find(t => t.contactId === status.blocker?.contactId)?.firePolicy;
+    const summary = status.blocker && humanizeFireSummary(status.blocker, policy || (policies.size ? null : "standard"));
     const lines = status.blocker ? [
-      `${bearingOnly ? "" : "Blocker · "}${humanizeFireSummary(status.blocker.summary, bearingOnly)}`
+      `${bearingOnly ? "" : "Blocker · "}${summary}`
     ] : [];
     if (status.flightTarget?.sameAsFired === false) lines.push(`Flight target ${fmtContact(status.flightTarget.contactId)} is not the fired-on track`);
     if (status.aliases) lines.push(`Aliases · ${Object.entries(status.aliases).map(([from, to]) => `${fmtContact(from)} = ${fmtContact(to)}`).join(", ")}`);
@@ -2225,19 +2698,21 @@
         t.withheld?.["own-active-shield"] ? "own shield blocking" :
         t.reach?.shortfallKm > 0 ? `reach −${round(t.reach.shortfallKm)} km` :
         t.withheld?.["max-evidence-age"] ? "age stop" :
-        t.allEvaluationsRejected ? Object.keys(t.withheld || {})[0] : "";
+        t.allEvaluationsRejected ? (t.withheld?.["hit-probability-floor"] ?
+          "target fix too imprecise" : Object.keys(t.withheld || {})[0]) : "";
       return `${fmtContact(t.contactId)} · ${t.pulsesEmitted} pulses${reason ? ` · ${reason}` : ""} · ${fmtAge(t.evidenceAge)}` +
         (t.firedEvidenceAge > 30 ? ` · fired at age ${round(t.firedEvidenceAge)} s` : "");
     }));
     if (targets.some(t => t.pulsesEmitted > 0)) lines.push("Hits / enemy losses unconfirmed");
     if (targets.length > limit) lines.push(`+${targets.length - limit} targets · turn report`);
-    for (const w of status.warnings || []) if (!targets.slice(0, limit).some(t => t.contactId === w.contactId))
+    for (const w of status.warnings || []) if (!(w.code === "OWN_SHIELD_FIRE_OBSTRUCTION" && status.blocker?.reason === "own-active-shield") &&
+        !targets.slice(0, limit).some(t => t.contactId === w.contactId))
       lines.push(w.code === "OWN_SHIELD_FIRE_OBSTRUCTION" ?
         `Own shield · ${w.compatibility === "partial" ? `${round(w.compatibleFraction * 100)}% firing time clear` :
           "blocks laser"} — sync shield to laser` :
         `${fmtContact(w.contactId)} · stale fire: ${Number.isFinite(w.evidenceAge) ? `${round(w.evidenceAge)} s` : "age unknown"}`);
     return { text: lines.join("\n"), warning: !!status.blocker || targets.some(t => t.alerts?.length || t.allEvaluationsRejected) || !!status.warnings?.length,
-      tip: (status.blocker?.recovery ? [`${status.blocker.summary}\n${status.blocker.recovery}`] : []).concat(targets.slice(0, Math.max(4, limit)).map(t => `${t.contactId} · ${t.firePolicy} · ${t.pulsesEmitted} pulses\n` +
+      tip: (status.blocker?.recovery ? [`${summary}\n${status.blocker.recovery}`] : []).concat(targets.slice(0, Math.max(4, limit)).map(t => `${fmtContact(t.contactId)} · ${t.firePolicy} · ${t.pulsesEmitted} pulses\n` +
         `Withheld aim evaluations: ${Object.entries(t.withheld || {}).map(([k, n]) => `${k}: ${n}`).join(", ") || "none"}\n` +
         `Estimate radius (1σ): ${round(t.uncertaintyRadiusKm)} km · evaluated at ${round(t.relation?.at ?? t.at)} s` +
         (t.recovery ? `\n${t.recovery}` : "") +
@@ -2276,16 +2751,14 @@
   // active SNR alike (except the deceiver band) and widens bearing error by
   // √(1 + J); round-trip active echoes (1/r⁴) burn through only at shorter range.
   function deceptionRings({ amplitudes, crossSection = 0, deceiverCount = 1, deceiverWidth = Math.PI, effect, concealBands,
-    projectBands, allocation, observerWidth = 2 * Math.PI, sensors = [1, 2, 3], rulesVersion }, law, sensor = SIGNATURE_SENSOR) {
-    const L = spectralLaw(law), rules = typeof module === "object" && module.exports ?
-      require("./ordinary-rules.js") : globalThis.CbeamsOrdinaryRules;
-    const selected = rules?.forVersion(rulesVersion)?.spectralLaw || L.LAW;
+    projectBands, allocation, observerWidth = 2 * Math.PI, sensors = [1, 2, 3] }, law, sensor = SIGNATURE_SENSOR) {
+    const L = spectralLaw(law), selected = L.LAW;
     const S = sensor.signalScale, G = L.gain(observerWidth), theta = selected.presenceThreshold;
     const root = r2 => r2 > 1 ? Math.sqrt(r2) : r2 > 0 ? 1 : 0;
     const out = { effect, observerWidth, gain: G, rings: [] };
     if (effect === "conceal") {
       let conceal, project, allocated;
-      if (selected.automaticAllocation && L.automatic({ allocation })) {
+      if (L.automatic({ allocation })) {
         const w = L.workspace(), loads = new Float64Array(L.BAND_COUNT);
         for (const [b, band] of L.BANDS.entries()) w.amplitude[b] = amplitudes[band] || 0;
         L.allocateInto(w.amplitude, w.manual, deceiverCount * L.gain(deceiverWidth), allocation, loads, w.order, w.roots, selected);
@@ -2362,25 +2835,16 @@
   }
   function bandTip(entry) {
     const name = glyphs[entry.kind]?.[0] || entry.kind;
-    return `${name} band · ${entry.state}\nConfidence ${Math.round(entry.confidence * 100)}% · SNR ${Number(entry.snr).toFixed(1)} (θ 3)` +
+    const status = entry.state === "weak" ? "weak (near threshold)" : "detected";
+    return `${name} · ${status} · Confidence ${Math.round(entry.confidence * 100)}% · SNR ${Number(entry.snr).toFixed(1)} (θ 3)` +
       (entry.age !== null ? ` · ${Math.round(entry.age)} s old` : "");
   }
   function bandStripHTML(strip) {
-    if (!strip || !strip.seen.length && !strip.quiet.length) return "";
-    const chips = strip.seen.map(e => {
-      const name = glyphs[e.kind]?.[0] || e.kind;
-      const badge = e.state === "weak" ? "weak" : "seen";
-      return `<span class="band-chip ${e.state}" tabindex="0" role="img" data-band="${escape(e.kind)}" data-tip="${escape(bandTip(e))}"
-      aria-label="${escape(`${name} band ${e.state}, confidence ${Math.round(e.confidence * 100)}%`)}">${icon(glyphs[e.kind] ? e.kind : "focus")}<small class="band-state">${escape(name)}<em>${badge}</em></small></span>`;
-    });
-    if (strip.quiet.length) {
-      const names = strip.quiet.map(k => glyphs[k]?.[0] || k).join(", ");
-      const tip = `Not detected: ${names}${strip.upperBound !== null ? `\nEach ≤ ${Math.round(strip.upperBound * 100)}% of the return` : ""}` +
-        `${strip.age !== null ? ` · ${Math.round(strip.age)} s old` : ""}\nFaint, distant, pooled or deceived bands can read this way.`;
-      const label = strip.quiet.length === 1 ? `${names} not detected` : `${strip.quiet.length} not detected`;
-      chips.push(`<span class="band-chip quiet" tabindex="0" role="img" data-tip="${escape(tip)}" aria-label="${escape(`${names} not detected`)}"><small>${escape(label)}</small></span>`);
-    }
-    return chips.join("");
+    return strip?.seen.map(e => {
+      const tip = escape(bandTip(e));
+      return `<span class="band-chip ${e.state}" tabindex="0" role="img" data-band="${escape(e.kind)}" data-tip="${tip}"
+      aria-label="${tip}">${icon(glyphs[e.kind] ? e.kind : "focus")}</span>`;
+    }).join("") || "";
   }
   function drawFireControlRelation(ctx, transform, relation) {
     if (!relation) return;
@@ -2393,6 +2857,6 @@
     ctx.globalAlpha = .35; ctx.setLineDash([2, 5]);
     ctx.beginPath(); ctx.moveTo(limb.x, limb.y); ctx.lineTo(estimate.x, estimate.y); ctx.stroke(); ctx.restore();
   }
-  return { assemblyHistory, assemblyEditLabel, assemblyHistoryNotice, countIssueAction, countCommitFocus, kitCountRange, kitCountBound, kitPurchaseNote, describeKitCount,
-    glyphs, icon, moduleStrip, moduleBubble, modulePaletteItem, moduleTransfer, moduleKinds, points, budgetReadout, kitDeltaTip, kitStats, kitReadout, kitStepper, kitCountEdit, showKitCountEdit, PURCHASE_LIMIT, purchaseLimitMessage, cancelledCountEdit, undoShortcut, ratedAcceleration, railReserve, escape, fleetEdit, fleetEditor, deploymentPlan, deployFeedback, arrivalCandidates, crossesSurface, moduleGesture, wheelFactor, zoomAt, instrumentButton, instrumentSelect, enhanceSelects, orbitArrowSize, orbitArrowCount, installHelp, mapInsets, edgeThreats, pathState, contextMenu, placeOverlay, segmentIntersectsRect, timeScrubber, timeProjection, shipGlyph, surfaceLossMark, impactConsentControl, arrivalGeometry, canvasStyle, fontsReady, glowStroke, mapGlyphKind, mapGlyphRadius, relicMarkerKind, traceMapGlyph, mapGlyph, mapText, selectionBrackets, selectionHullRect, calloutTether, burnPie, dockCallout, controlAvailability, guardAvailability, orderAcknowledgements, idleContinuations, fireControlReadout, drawFireControlRelation, SIGNATURE_SENSOR, plannedBandAmplitudes, deceptionRings, bandStrip, bandStripHTML, strikeEditor, strikeGeometry };
+  return { frameRect, assemblyHistory, assemblyEditLabel, assemblyHistoryNotice, countIssueAction, countCommitFocus, kitCountRange, kitCountBound, kitPurchaseNote, describeKitCount,
+    glyphs, icon, moduleStrip, moduleBubble, modulePaletteItem, moduleTransfer, moduleKinds, points, budgetReadout, kitDeltaTip, kitStats, kitReadout, kitStepper, kitCountEdit, showKitCountEdit, PURCHASE_LIMIT, purchaseLimitMessage, cancelledCountEdit, undoShortcut, ratedAcceleration, railReserve, escape, fleetEdit, fleetEditor, deploymentPlan, deployFeedback, arrivalCandidates, crossesSurface, moduleGesture, wheelFactor, zoomAt, instrumentButton, instrumentSelect, enhanceSelects, orbitArrowSize, orbitArrowCount, installHelp, mapInsets, hudObstacles, safeViewportRect, edgeThreats, pathState, contextMenu, placeOverlay, segmentIntersectsRect, compareMapLabels, mapLabelOccurrenceKey, placeMapLabel, timeScrubber, timeProjection, shipGlyph, surfaceLossMark, impactConsentControl, arrivalGeometry, canvasStyle, fontsReady, glowStroke, mapGlyphKind, mapGlyphRadius, relicMarkerKind, traceMapGlyph, mapGlyph, mapText, selectionBrackets, selectionHullRect, calloutTether, burnPie, dockCallout, controlAvailability, guardAvailability, orderAcknowledgements, idleContinuations, fireControlReadout, drawFireControlRelation, SIGNATURE_SENSOR, plannedBandAmplitudes, deceptionRings, bandStrip, bandStripHTML, strikeEditor, strikeGeometry };
 });

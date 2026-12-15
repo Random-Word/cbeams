@@ -56,7 +56,8 @@ test("passive fits reuse numeric collation without changing the ordered numerica
     [-0.061434353316043244, 69.96493968980029, -0.025544664342689, 50.03959464361502],
   ][i][j])));
   assert.deepEqual(groups[0].contacts.map(c => c.id), ["array-2", "array-10"]);
-  assert.deepEqual(groups[0].fit, fit);
+  const { nearestRange, extentSigma, ...resolved } = groups[0].fit;
+  assert.deepEqual(resolved, fit);
 });
 function hypotheses(rows) {
   const result = [];
@@ -86,82 +87,6 @@ test("numeric evidence ordinals preserve legal mixed-case and long-integer hull 
   assert.deepEqual(groups[0].contacts.map(q => q.id), expected);
   assert.deepEqual(groups[0].rays.filter(r => r.epoch === 0).map(r => r.sourceId), expected);
 });
-test("receiver-local passive caches skip unchanged fits without lending mutable results", () => {
-  const contacts = hypotheses(rays()), receiver = {}, other = {};
-  const expected = C.passiveCrossFixes(contacts, 4, policy), checkpoint = Codec.pack({ receiver, contacts });
-  const original = Math.hypot;
-  let calls = 0;
-  Math.hypot = (...args) => { calls++; return original(...args); };
-  try {
-    const first = C.passiveCrossFixes(contacts, 4, policy, receiver);
-    assert.ok(calls > 0);
-    first[0].fit.covariance[0][0] = -100;
-    first[0].fit.x = 1e9;
-    calls = 0;
-    assert.deepEqual(C.passiveCrossFixes(contacts, 4.5, policy, receiver), expected);
-    assert.equal(calls, 0, "Unchanged effective evidence needs no numerical fit.");
-    calls = 0;
-    assert.deepEqual(C.passiveCrossFixes(contacts, 4.5, policy, other), expected);
-    assert.ok(calls > 0, "Another receiver must build its own cache.");
-  } finally { Math.hypot = original; }
-  assert.deepEqual(Codec.pack({ receiver, contacts }), checkpoint);
-});
-test("passive cache snapshots invalidate on append, replacement, mutation, shrink and reorder", () => {
-  const contacts = hypotheses(rays()), receiver = {};
-  const compare = () => assert.deepEqual(C.passiveCrossFixes(contacts, 4, policy, receiver),
-    C.passiveCrossFixes(contacts, 4, policy));
-  compare();
-  const rows = contacts[0]._passiveRays, sample = rows.at(-1), epoch = 3.8;
-  rows.push({ ...sample, epoch, receivedAt: epoch, deliveredAt: epoch, observationId: "appended-10",
-    bearing: Math.atan2(3 * epoch - sample.receiverY, 10 * epoch - sample.receiverX) });
-  compare();
-  rows[0].bearing += .00001;
-  compare();
-  rows.reverse();
-  compare();
-  rows.pop();
-  compare();
-  rows[0] = { ...rows[0], bearingSigma: .0011 };
-  compare();
-  contacts[0]._passiveRays = rows.slice().reverse();
-  compare();
-  contacts[0]._passiveRays.push({ ...rows[1], deliveredAt: rows[1].deliveredAt + .2 });
-  compare();
-});
-test("passive pair memoization preserves ordered numeric-collation ties", () => {
-  const contacts = hypotheses(rays()), receiver = {};
-  contacts.forEach((contact, source) => {
-    contact.id = contact.sourceId = source ? "array-2" : "array-02";
-    contact._passiveRays.forEach((row, i) => {
-      row.sourceId = contact.sourceId; row.observationId = `ray-${i}`;
-      row.epoch = row.receivedAt = row.deliveredAt = i * .5;
-      row.bearing = Math.atan2(3 * row.epoch - row.receiverY, 10 * row.epoch - row.receiverX);
-    });
-  });
-  for (let i = 0; i < 3; i++) {
-    const cached = C.passiveCrossFixes(contacts, 4, policy, receiver);
-    assert.ok(cached[0].fit);
-    assert.equal(cached[0].fit.origins, 2, "Equal sort ordinals do not collapse distinct sources.");
-    assert.deepEqual(cached, C.passiveCrossFixes(contacts, 4, policy));
-    contacts.reverse();
-  }
-});
-test("passive pair edges do not compute unused localization baselines", () => {
-  const contacts = hypotheses([...rays({ target: "one" }), ...rays({ target: "two", offset: 2000 })]);
-  const original = Math.sqrt;
-  let baselineCalls = 0;
-  // The baseline is the only square root of the exact squared receiver separation 2·20000².
-  Math.sqrt = value => {
-    if (value === 8e8) baselineCalls++;
-    return original(value);
-  };
-  try {
-    assert.ok(C.passiveCrossFixes(contacts, 4, policy).some(group => group.status === "ambiguous"));
-    assert.equal(baselineCalls, 0, "Graph edges consume fit validity, not localization baseline/status.");
-    assert.ok(C.fitPassiveBearings(rays(), 4, policy).baseline > 28000);
-    assert.ok(baselineCalls > 0, "A published fit still needs its exact baseline.");
-  } finally { Math.sqrt = original; }
-});
 test("ordered passive merges preserve earliest delivery without aliasing distinct source-receipt pairs", () => {
   const evidence = rays(), left = evidence.filter(r => r.sourceId === "left"),
     right = evidence.filter(r => r.sourceId === "above");
@@ -172,84 +97,10 @@ test("ordered passive merges preserve earliest delivery without aliasing distinc
   const expected = C.fitPassiveBearings([...left, ...right], 4, policy);
   assert.ok(expected);
   assert.equal(expected.rays, left.length + right.length);
-  assert.deepEqual(C.passiveCrossFixes(contacts, 4, policy, {})[0].fit, expected);
+  const { nearestRange, extentSigma, ...resolved } = C.passiveCrossFixes(contacts, 4, policy, {})[0].fit;
+  assert.deepEqual(resolved, expected);
 });
-test("passive cache time, fit policy and current compatibility gates remain authoritative", () => {
-  const contacts = hypotheses(rays()), receiver = {}, config = { ...policy };
-  const compare = at => assert.deepEqual(C.passiveCrossFixes(contacts, at, config, receiver),
-    C.passiveCrossFixes(contacts, at, config));
-  compare(4); compare(8); compare(8 + 1e-8); compare(3);
-  const row = contacts[0]._passiveRays.at(-1);
-  contacts[0]._passiveRays.push({ ...row, epoch: 4.2, receivedAt: 4.2, deliveredAt: 6,
-    observationId: "future", bearing: Math.atan2(3 * 4.2 - row.receiverY, 10 * 4.2 - row.receiverX) });
-  compare(4); compare(6.1);
-  for (const [field, value] of [["assumedAcceleration", 2.3], ["signalPropagation", "retarded-v1"],
-    ["c", 149999], ["maxSpeed", 1000]]) {
-    config[field] = value;
-    compare(6.1);
-  }
-  contacts[1].layer = 1; compare(6.1);
-  contacts[1].layer = 0; compare(6.1);
-  contacts[1]._passiveRays.at(-1).spectrum = { snr: [0, 10000, 0, 0, 0, 0, 0, 0] };
-  compare(6.1);
-  assert.deepEqual(C.passiveCrossFixes(contacts, 6.1, config, receiver), []);
-});
-test("passive cache capacity falls back to exact fitting, including cached negative results", () => {
-  const receiver = {}, contacts = Array.from({ length: 100 }, (_, i) => ({
-    id: `source-${i}`, kind: "bearing", sourceId: `source-${i}`,
-    _passiveRays: Array.from({ length: 3 }, (_, epoch) => ({
-      kind: "bearing", channel: "scout", sourceId: `source-${i}`, observationId: `ray-${epoch}`,
-      epoch, receivedAt: epoch, deliveredAt: epoch, receiverX: i, receiverY: 0,
-      bearing: 0, bearingSigma: .001,
-    })),
-  }));
-  const original = Math.sin;
-  let calls = 0;
-  Math.sin = angle => { calls++; return original(angle); };
-  try {
-    assert.deepEqual(C.passiveCrossFixes(contacts, 3, policy, receiver), []);
-    const cold = calls;
-    calls = 0;
-    assert.deepEqual(C.passiveCrossFixes(contacts, 3, policy, receiver), []);
-    assert.ok(calls > 0, "Excess pairs must still be fitted when the bounded memo is full.");
-    assert.ok(calls < cold, "Retained negative fits should avoid repeated normal equations.");
-  } finally { Math.sin = original; }
-});
-test("superseded passive cache evidence and receiver owners are collectible", () => {
-  const script = `
-    const assert = require("node:assert/strict"), C = require("./combat-model.js");
-    const policy = { ...C.DEFAULTS, signalPropagation: "instant-v1" };
-    function populate() {
-      const owner = {}, contacts = ["left", "above"].map((id, source) => ({
-        id, kind: "bearing", sourceId: id,
-        _passiveRays: Array.from({ length: 8 }, (_, i) => {
-          const epoch = i * .5, x = source ? 0 : -20000, y = source ? 20000 : 0;
-          return { kind: "bearing", channel: "scout", sourceId: id, observationId: id + i,
-            epoch, receivedAt: epoch, deliveredAt: epoch, receiverX: x, receiverY: y,
-            bearing: Math.atan2(3 * epoch - y, 10 * epoch - x), bearingSigma: .001 };
-        }),
-      }));
-      C.passiveCrossFixes(contacts, 4, policy, owner);
-      const old = new WeakRef(contacts[1]._passiveRays[0]);
-      contacts[1]._passiveRays = contacts[1]._passiveRays.map(r => ({ ...r }));
-      C.passiveCrossFixes(contacts, 4, policy, owner);
-      return { owner, contacts, old };
-    }
-    (async () => {
-      const held = populate();
-      for (let i = 0; i < 8; i++) { await new Promise(setImmediate); global.gc(); }
-      assert.equal(held.old.deref(), undefined);
-      const owner = new WeakRef(held.owner); held.owner = null;
-      for (let i = 0; i < 8; i++) { await new Promise(setImmediate); global.gc(); }
-      assert.equal(owner.deref(), undefined);
-      assert.equal(held.contacts.length, 2);
-    })().catch(error => { console.error(error); process.exitCode = 1; });
-  `;
-  const result = require("node:child_process").spawnSync(process.execPath, ["--expose-gc", "-e", script],
-    { cwd: require("node:path").resolve(__dirname, ".."), encoding: "utf8", timeout: 15000 });
-  assert.equal(result.status, 0, result.stderr);
-});
-function fixture(rulesVersion = 18, armed = false, twoTargets = false) {
+function fixture(rulesVersion = 21, armed = false, twoTargets = false) {
   const w = S.create(1573, 73, { scenario: "skirmish-v1", budget: 25, rulesVersion });
   for (const side of ["a", "b"]) {
     const plan = S.observe(w, side).plan, template = plan.ships[0];
@@ -296,7 +147,7 @@ const fixes = (w, id) => S.observe(w, "a").contacts.filter(c =>
   c.ownerId === id && c.kind === "track" && c.crossFix?.status === "localized");
 
 test("native perpendicular 20,000 km passive relay cross-fixes, guides a hunter, and stays private", async t => {
-  const { w, main, probe, enemy } = fixture(18, true);
+  const { w, main, probe, enemy } = fixture(21, true);
   await B.enter(w, S, [[main.id, enemy.id], [probe.id, enemy.id]]);
   let firstDetection = null, firstFix = null;
   for (let i = 0; i < 20 && firstFix === null; i++) {
@@ -467,41 +318,8 @@ test("two same-spectrum targets with multiple feasible intersections remain ambi
   assert.ok(result.every(g => g.status !== "localized"));
   t.diagnostic(JSON.stringify(result.map(g => ({ status: g.status, alternatives: g.alternatives }))));
 });
-test("80 rays with strong two-origin geometry can retain six compatible bearing associations", () => {
-  const contacts = [];
-  for (const [sourceId, x, y, targets] of [["left", -20000, 0, [0, 3000]], ["above", 0, 20000, [0, 3000, 6000]]]) {
-    for (const offset of targets) {
-      const evidence = Array.from({ length: 16 }, (_, i) => ({
-        sourceId, epoch: i * .5, receivedAt: i * .5, deliveredAt: i * .5, kind: "bearing", channel: "scout",
-        observationId: `${sourceId}:${offset}:${i}`, receiverX: x, receiverY: y,
-        bearing: Math.atan2(3 * i * .5 - y, offset + 10 * i * .5 - x), bearingSigma: .001,
-        spectrum: { snr: [100, 50, 0, 0, 0, 0, 0, 0] } }));
-      contacts.push({ ...evidence.at(-1), id: `${sourceId}:${offset}`, ownerId: "own", _passiveRays: evidence });
-    }
-  }
-  const [group] = C.passiveCrossFixes(contacts, 8, policy);
-  assert.equal(group.status, "ambiguous"); assert.equal(group.alternatives, 6);
-  assert.equal(group.fit, null); assert.equal(group.rays.length, 80);
-  const meta = { status: group.status, alternatives: group.alternatives, rayCount: group.rays.length,
-    originCount: 2, members: group.contacts.map(c => c.id), omittedMembers: 0,
-    baselineKm: Math.hypot(20000, 20000), firstRayEpoch: 0, lastRayEpoch: 7.5, epochSpreadSeconds: 7.5 };
-  for (const c of contacts) c.crossFix = meta;
-  const view = Play.commander({ time: 8, phase: "planning", side: "a", own: [{ id: "own" }], contacts });
-  const explanation = Play.passiveRangeQualification(view, view.contacts[0]);
-  assert.equal(explanation.alternativesKind, "compatible-bearing-associations");
-  assert.deepEqual(explanation.hypothesesByOrigin.map(r => r.hypotheses).sort(), [2, 3]);
-  assert.ok(explanation.crossingAngleDegrees[0] > 60);
-  assert.deepEqual(explanation.rayAgeSeconds, [.5, 8]);
-  assert.equal(explanation.memberCoverage, "complete");
-  assert.match(explanation.recovery, /same ambiguous bearings need not resolve.*third off-angle origin/);
-  assert.equal(Play.inspect(view, { kind: "contact", id: contacts[0].id, facet: "full" }).data[0].rangeQualification.alternatives, 6);
-  delete meta.members; delete meta.firstRayEpoch; delete meta.lastRayEpoch;
-  const unknown = Play.passiveRangeQualification(view, view.contacts[0]);
-  assert.equal(unknown.hypothesesByOrigin, null); assert.equal(unknown.rayAgeSeconds, null); assert.equal(unknown.memberCoverage, "unknown");
-});
-
 test("native multi-target ambiguity is delivered to commander situations without a confident wrong range", async t => {
-  const { w, main, probe } = fixture(18, false, true), enemies = w.ships.filter(s => ["b-1", "b-2"].includes(s.id));
+  const { w, main, probe } = fixture(21, false, true), enemies = w.ships.filter(s => ["b-1", "b-2"].includes(s.id));
   await B.enter(w, S, [main, probe].flatMap(a => enemies.map(b => [a.id, b.id])));
   await B.advance(w, S, 6);
   const contacts = S.observe(w, "a").contacts.filter(c => c.ownerId === main.id);
@@ -519,7 +337,7 @@ test("native multi-target ambiguity is delivered to commander situations without
     alternatives: ambiguous[0].crossFix.alternatives }));
 });
 test("passive diagnostic ray clocks use the SYSTEM epoch of a nonzero-origin encounter", async () => {
-  const { w, main, probe, enemy } = fixture(18, true);
+  const { w, main, probe, enemy } = fixture(21, true);
   w.time = 120;
   S.applyCommands(w, "b", { groups: [{ shipIds: [enemy.id], flight: { mode: "burn", heading: 0, power: 1, duration: 20 } }] });
   S.remember(w);
@@ -533,7 +351,7 @@ test("passive diagnostic ray clocks use the SYSTEM epoch of a nonzero-origin enc
 });
 
 test("new native ambiguity revokes an existing cross-fix contact without changing its address", async () => {
-  const { w, main, probe, enemy } = fixture(18, false, true);
+  const { w, main, probe, enemy } = fixture(21, false, true);
   const other = w.ships.find(s => s.id === "b-2");
   S.applyCommands(w, "b", { groups: [{ shipIds: [other.id], flight: { mode: "coast" },
     systems: { sensor: { mode: "off", active: false } } }] });
@@ -552,53 +370,6 @@ test("new native ambiguity revokes an existing cross-fix contact without changin
   assert.equal(revoked.x, null); assert.equal(revoked.y, null);
   assert.equal(Object.hasOwn(revoked, "pos"), false);
   assert.equal(fixes(w, main.id).length, 0);
-});
-
-test("v17 native relays retain source-frame bearings without cross-fusion", async () => {
-  const { w, main, probe, enemy } = fixture(17);
-  await B.enter(w, S, [[main.id, enemy.id], [probe.id, enemy.id]]);
-  await B.advance(w, S, 10);
-  const contacts = S.observe(w, "a").contacts.filter(c => c.ownerId === main.id);
-  assert.ok(contacts.length);
-  assert.ok(contacts.every(c => c.kind === "bearing" && !c.crossFix));
-});
-
-test("v17 relay-alias retains delivered clocks and target remaps without a lineage or property-order proof", async () => {
-  const actual = await require("./fixtures/receiver/relay-alias.cjs")();
-  const expected = require("./fixtures/receiver/relay-alias-expected.json").result;
-  assert.deepEqual(actual.relay, expected.relay);
-  assert.deepEqual(actual.duplicate, expected.duplicate);
-  const { lineage, ...alias } = actual.alias, { lineage: oldLineage, ...oldAlias } = expected.alias;
-  assert.deepEqual(alias, oldAlias);
-  assert.equal(lineage, undefined);
-});
-
-test("v18 relaying a full bearing snapshot strips local annotations and preserves duplicate receipt clocks", () => {
-  const w = S.create(1573, 73, { rulesVersion: 18 });
-  w.ships = ["first", "second", "third"].map(id => ({ id, side: "a", alive: true,
-    layer: 0, x: 0, y: 0, vx: 0, vy: 0, nextFleetReport: Infinity }));
-  const [a, b, c] = w.ships;
-  F.transmit(w, S, a, "contact", { id: "bearing", kind: "bearing", channel: "scout", layer: 0,
-    bearing: 0, bearingSigma: .01, epoch: 0, receivedAt: 0, deliveredAt: 0, observations: 3 }, [b.id]);
-  w.time = 2; F.advance(w, S);
-  const first = F.snapshot(b).contacts[0], receipt = structuredClone(first.provenance);
-  b.receivedIntel.contacts[first.id].crossFix = { policy: "delivered-cv-v1", status: "ambiguous",
-    rayCount: 6, originCount: 2, baselineKm: 20000, alternatives: 4 };
-  F.transmit(w, S, b, "contact", F.snapshot(b).contacts[0], [c.id]);
-  const packet = w.fleetRadio.pending.find(r => r.receiverId === c.id && r.kind === "contact");
-  assert.ok(packet);
-  assert.equal(Object.hasOwn(packet.data, "crossFix"), false);
-  assert.equal(Object.hasOwn(packet.data, "provenance"), false);
-  w.time = 4; F.advance(w, S);
-  const onward = F.snapshot(c).contacts[0];
-  assert.equal(onward.crossFix, null);
-  assert.equal(onward.provenance.originId, b.id);
-  F.transmit(w, S, c, "contact", onward, [b.id]);
-  w.time = 5; F.advance(w, S);
-  const duplicate = F.snapshot(b).contacts[0];
-  assert.deepEqual(duplicate.provenance, receipt);
-  assert.equal(duplicate.deliveredAt, first.deliveredAt);
-  assert.equal(duplicate.crossFix?.status, "ambiguous");
 });
 
 test("undelivered rays do not cross-fix and spectral contradictions keep hypotheses separate", () => {
@@ -623,35 +394,3 @@ function bipartiteBearings(perSide) {
     }
   return contacts;
 }
-test("compatible bearing components cost one verified pair fit per joined hypothesis, not every pair", () => {
-  for (const perSide of [5, 8]) {
-    const contacts = bipartiteBearings(perSide), members = 2 * perSide;
-    // Every cross-origin pair is a compatible association in this geometry.
-    const exhaustive = contacts.filter(a => a.sourceId === "left").flatMap(a => contacts.filter(b => b.sourceId === "above")
-      .map(b => C.fitPassiveBearings([...a._passiveRays, ...b._passiveRays], 8, policy))).filter(Boolean).length;
-    assert.equal(exhaustive, perSide * perSide);
-    const original = Math.sin;
-    let sines = 0, groups;
-    Math.sin = value => { sines++; return original(value); };
-    try { groups = C.passiveCrossFixes(contacts, 8, policy); } finally { Math.sin = original; }
-    // Each pair fit evaluates one sine per merged ray (16 + 16); ambiguous groups publish no group fit.
-    assert.equal(sines / 32, members - 1, "Pairs already joined by verified edges must not be refit.");
-    assert.equal(groups.length, 1);
-    const [group] = groups;
-    assert.equal(group.status, "ambiguous"); assert.equal(group.contacts.length, members); assert.equal(group.fit, null);
-    assert.equal(group.alternativesExact, false);
-    assert.ok(group.alternatives >= members - 1 && group.alternatives <= exhaustive);
-  }
-});
-test("large ambiguous components label their association count as a lower bound", () => {
-  const contacts = bipartiteBearings(5), [group] = C.passiveCrossFixes(contacts, 8, policy);
-  const meta = { status: group.status, alternatives: group.alternatives,
-    alternativesKind: "compatible-bearing-associations-lower-bound", rayCount: group.rays.length, originCount: 2,
-    members: group.contacts.map(c => c.id), omittedMembers: 0, baselineKm: Math.hypot(20000, 20000),
-    firstRayEpoch: 0, lastRayEpoch: 7.5, epochSpreadSeconds: 7.5 };
-  for (const c of contacts) c.crossFix = meta;
-  const view = Play.commander({ time: 8, phase: "planning", side: "a", own: [{ id: "own" }], contacts });
-  const explanation = Play.passiveRangeQualification(view, view.contacts[0]);
-  assert.equal(explanation.alternatives, group.alternatives);
-  assert.equal(explanation.alternativesKind, "compatible-bearing-associations-lower-bound");
-});

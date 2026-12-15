@@ -9,10 +9,12 @@ const Play = require("./play-state.js");
 const Commands = require("./play-commands.js");
 const { atomicJSON, readJSON, lock } = require("./durable-store.cjs");
 const { forRegistry } = require("./tool-recovery.cjs");
+const { providerSchema } = require("./provider-schema.cjs");
+const { wireResult } = require("./agent-surface-format.cjs");
 
-async function serveTools(tools, signal, maxCalls = 16, context, work, readTools, onToolsChanged) {
-  if (!Number.isSafeInteger(maxCalls) || maxCalls < 1)
-    throw fail("CAPTAIN_CONFIGURATION", "Tool invocations require a finite positive call budget.");
+async function serveTools(tools, signal, maxCalls = 16, context, work, readTools, onToolsChanged, describeSchema = providerSchema) {
+  if (maxCalls !== null && (!Number.isSafeInteger(maxCalls) || maxCalls < 1))
+    throw fail("CAPTAIN_CONFIGURATION", "Tool call budgets must be null or a positive integer.");
   context ||= new ResultStore();
   function scoped(input) {
     if (!context) return input;
@@ -37,7 +39,8 @@ async function serveTools(tools, signal, maxCalls = 16, context, work, readTools
   const token = crypto.randomBytes(32).toString("hex"), calls = [];
   let schemas, completionTools, recoveries;
   const describe = () => {
-    schemas = Object.entries(tools).map(([name, tool]) => ({ name, description: tool.description, inputSchema: tool.inputSchema }));
+    schemas = Object.entries(tools).map(([name, tool]) => ({ name, description: tool.description,
+      inputSchema: describeSchema(tool.inputSchema) }));
     completionTools = Object.keys(tools).filter(name => tools[name].completion === true);
     recoveries = forRegistry(tools);
   };
@@ -48,16 +51,19 @@ async function serveTools(tools, signal, maxCalls = 16, context, work, readTools
   const wallSeconds = () => deadlineAt === null || timing ? null : Math.max(0, Math.floor((deadlineAt - Date.now()) / 1000));
   const budget = () => {
     const workBudget = work?.diagnostics();
-    const remainingToolCalls = Math.min(maxCalls - calls.length,
-      workBudget ? Math.max(0, workBudget.limits.toolCalls - workBudget.used.toolCalls) : Infinity);
+    const remainingToolCalls = Math.min(maxCalls === null ? Infinity : maxCalls - calls.length,
+      Number.isFinite(workBudget?.limits.toolCalls) ? Math.max(0, workBudget.limits.toolCalls - workBudget.used.toolCalls) : Infinity);
+    const capped = Number.isFinite(remainingToolCalls);
     const wall = wallSeconds();
-    return { remainingToolCalls, ...(thinking ? { thinking: thinking.status() } : {}), ...(workBudget ? { workBudget } : {}),
-      ...(completionTools.length ? { completionTools,
-        remainingNonCompletionCalls: Math.max(0, remainingToolCalls - 1) } : {}),
+    const nearDeadline = wall !== null && wall < 20 && completionTools.length > 0;
+    return { ...(capped ? { remainingToolCalls } : {}),
+      ...(thinking ? { thinking: thinking.status() } : {}), ...(workBudget ? { workBudget } : {}),
+      ...(completionTools.length && (capped || nearDeadline) ? { completionTools } : {}),
+      ...(completionTools.length && capped ? { remainingNonCompletionCalls: Math.max(0, remainingToolCalls - 1) } : {}),
       ...(timing ? timing.fields() : {}),
       ...(wall !== null ? { wallSecondsElapsed: Math.max(0, Math.floor((Date.now() - deadlineStartedAt) / 1000)),
         wallSecondsRemaining: wall, wallTimeScope: "whole decision invocation, including model deliberation; not this tool's latency",
-        ...(completionTools.length && wall < 20 ? {
+        ...(nearDeadline ? {
         deadline: `Under 20 wall seconds remain: call ${completionTools.join(" or ")} in your next round or nothing applies.` } : {}) } : {}) };
   };
   let fatal, closing = false, active = true, generation = 0, listedGeneration = -1, lastBudget = {};
@@ -134,7 +140,7 @@ async function serveTools(tools, signal, maxCalls = 16, context, work, readTools
         { recovery: `Choose an available tool: ${Object.keys(tools).join(", ")}.` });
       if (!active || signal?.aborted || acceptedGeneration !== generation)
         throw fail("CAPTAIN_ABORTED", "This tool invocation has ended; no action was issued.");
-      if (calls.length >= maxCalls) throw fail("CAPTAIN_TOOL_BUDGET", "Officer tool budget exhausted.");
+      if (maxCalls !== null && calls.length >= maxCalls) throw fail("CAPTAIN_TOOL_BUDGET", "Officer tool budget exhausted.");
       const allowance = budget();
       if (allowance.remainingToolCalls <= 0)
         throw fail("CAPTAIN_WORK_EXHAUSTED", "This receiver's explicitly configured tool reservation is exhausted; retain standing orders.");
@@ -180,7 +186,7 @@ async function serveTools(tools, signal, maxCalls = 16, context, work, readTools
         }
         publicationStage = "paging";
         const summary = tool.summary ? recoveries.project(tool.summary(projected, tool.resultBytes)) : {};
-        projected = recoveries.project(projected);
+        projected = wireResult(name, recoveries.project(projected));
         delivered = context ? context.publish(projected, tool.resultBytes, summary) : projected;
         publicationStage = "checkpoint";
         await context?.checkpoint?.();
@@ -263,14 +269,19 @@ async function serveTools(tools, signal, maxCalls = 16, context, work, readTools
     get names() { return Object.keys(tools); }, get schemas() { return schemas; },
     get completionTools() { return completionTools; },
     get terminalTools() { return completionTools.filter(name => !tools[name].completionWhen); },
-    // Each call counts individually, including parallel reads in one model round.
     budgetText(prefix = "") {
       const { remainingToolCalls } = budget(), wall = wallSeconds();
-      return `Tool-call budget: ${remainingToolCalls} calls this invocation; every call counts, including parallel calls in one round.${
-        completionTools.length ? ` The last is reserved for ${completionTools.map(name => prefix + name).join(" or ")}.` : ""}${
-        wall !== null ? ` Wall-clock budget: ${Math.max(0, Math.floor((Date.now() - deadlineStartedAt) / 1000))}s elapsed, ${wall}s remaining; model-round duration varies. Nothing applies unless ${
-          completionTools.length ? completionTools.map(name => prefix + name).join(" or ") : "you finish"} completes before then; batch reads in one round and submit early.` : ""}${
-        timing ? ` ${timing.text()}` : ""}`;
+      const names = completionTools.map(name => prefix + name).join(" or ");
+      const clock = wall === null ? "" :
+        `Wall-clock budget: ${Math.max(0, Math.floor((Date.now() - deadlineStartedAt) / 1000))}s elapsed, ${wall}s remaining.`;
+      if (remainingToolCalls === undefined) return [
+        clock, clock && names ? `Nothing applies until ${names} completes.` : "",
+        "Batch independent reads in parallel.", timing ? timing.text() : "",
+      ].filter(Boolean).join(" ");
+      const parallel = clock && names ? `Nothing applies until ${names} completes; batch independent reads in parallel.` :
+        "Batch independent reads in parallel to save rounds and wall time.";
+      return `Tool-call budget: ${remainingToolCalls} calls available this invocation. Each tool call counts toward the cap.${
+        names ? ` The last is reserved for ${names}.` : ""}${clock ? ` ${clock}` : ""} ${parallel}${timing ? ` ${timing.text()}` : ""}`;
     },
     setDeadline(at, startedAt = Date.now(), hostTiming = null) {
       deadlineAt = Number.isFinite(at) ? at : null;
@@ -308,7 +319,7 @@ async function serveTools(tools, signal, maxCalls = 16, context, work, readTools
     },
     check() {
       if (fatal) throw fatal;
-      if (completionTools.length && calls.length >= maxCalls &&
+      if (maxCalls !== null && completionTools.length && calls.length >= maxCalls &&
           !calls.some(call => completionTools.includes(call.name) && call.status === "ok"))
         throw fail("CAPTAIN_TOOL_BUDGET", "Officer tool budget exhausted without a successful completion call.");
     },
@@ -432,7 +443,8 @@ async function copilotModelLimits(model, env, signal, request = fetch) {
 function copilotACP({ model, agentFile, environment = async () => ({}), command = "copilot",
   maxToolCalls = 16, launch = spawn, sessionDirectory, namespace = "ship", operationTimeoutMs = 120000 } = {}) {
   if (typeof model !== "string" || !model || typeof agentFile !== "string" || !/^[a-z][a-z0-9_-]{0,31}$/.test(namespace) ||
-      !Number.isSafeInteger(maxToolCalls) || maxToolCalls < 1 || !Number.isSafeInteger(operationTimeoutMs) || operationTimeoutMs < 1)
+      maxToolCalls !== null && (!Number.isSafeInteger(maxToolCalls) || maxToolCalls < 1) ||
+      !Number.isSafeInteger(operationTimeoutMs) || operationTimeoutMs < 1)
     throw fail("CAPTAIN_CONFIGURATION", "ACP requires an explicit model and custom-agent file.");
   const persona = require("node:fs").readFileSync(agentFile, "utf8");
   const promptHash = crypto.createHash("sha256").update(persona).digest("hex");

@@ -50,7 +50,7 @@ test("lab fixture uses requested initial geometry, paid modules and selected rul
   const config = Lab.validateSpec(spec()).variants[0].config;
   config.geometry = { ...config.geometry, bearing: .4, range: 750, layer: 1, relativeVelocity: { x: -40, y: 8 } };
   const { world: w } = Scenario.createWorld(config, 1573), [a, b] = w.ships;
-  assert.equal(w.rules.version, 19);
+  assert.equal(w.rules.version, 21);
   assert.ok(Math.abs(Math.hypot(b.x - a.x, b.y - a.y) - 750) < 1e-8);
   assert.ok(Math.abs(Math.atan2(b.y - a.y, b.x - a.x) - .4) < 1e-8);
   assert.equal(b.vx - a.vx, -40); assert.equal(b.vy - a.vy, 8);
@@ -91,17 +91,15 @@ test("scripted intents use only current delivered private estimates and ordinary
   config.fleet[0].intent.mode = "hold";
   assert.deepEqual(Scenario.commanderCommand(view, config).continue, ["a-1"]);
 });
-test("same spec and seed regenerate identical commands and combat metrics under v19 and the default rules", async () => {
-  for (const rulesVersion of [19, S.RULES.version]) {
-    const s = spec(); s.case.rulesVersion = rulesVersion;
-    const c = Lab.validateSpec(s).variants[0].config;
-    const { wallMs: oneTime, ...one } = await Scenario.engage(c, 97);
-    const { wallMs: twoTime, ...two } = await Scenario.engage(c, 97);
-    assert.deepEqual(one, two);
-    assert.ok(oneTime > 0 && twoTime > 0);
-    assert.ok(one.sides.a.shots > 0); assert.ok(one.sides.a.hits <= one.sides.a.shots);
-    assert.ok(one.sides.a.firstRangedTrackSeconds < one.sides.a.firstFireSeconds);
-  }
+test("same spec and seed regenerate identical commands and combat metrics under current rules", async () => {
+  const s = spec();
+  const c = Lab.validateSpec(s).variants[0].config;
+  const { wallMs: oneTime, ...one } = await Scenario.engage(c, 97);
+  const { wallMs: twoTime, ...two } = await Scenario.engage(c, 97);
+  assert.deepEqual(one, two);
+  assert.ok(oneTime > 0 && twoTime > 0);
+  assert.ok(one.sides.a.shots > 0); assert.ok(one.sides.a.hits <= one.sides.a.shots);
+  assert.ok(one.sides.a.firstRangedTrackSeconds < one.sides.a.firstFireSeconds);
 });
 test("provider-free JS doctrine can hold weapons without affecting the opponent's commands or evidence", async () => {
   const s = spec();
@@ -154,13 +152,13 @@ test("AI results are explicitly paged and bounded without truncating retained ev
   assert.ok(Buffer.byteLength(Lab.compact(first)) < Lab.LIMITS.responseBytes);
   assert.throws(() => Lab.compact({ enormous: "x".repeat(20000) }), /output budget/);
 });
-test("starter hypotheses remain legal explicit v19 controls, not drifting default fleets", () => {
+test("starter hypotheses remain legal fixed variants, not drifting default fleets", () => {
   const suite = starters([1573]);
   assert.equal(suite.length, 5);
   for (const spec of suite) {
     const normalized = Lab.validateSpec(spec);
     assert.equal(normalized.variants.length, 2);
-    assert.ok(normalized.variants.every(v => v.config.rulesVersion === 19));
+    assert.ok(normalized.variants.every(v => v.config.rulesVersion === S.RULES.version));
   }
   const concentration = Lab.validateSpec(suite[0]);
   assert.deepEqual(concentration.variants.map(v => [v.config.sides.a.spent, v.config.sides.b.spent]), [[39, 46], [39, 46]]);

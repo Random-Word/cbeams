@@ -175,7 +175,7 @@ test("in-flight fixed resolution rejects concession without aborting partial phy
   for (const side of ["a", "b"]) { const view = await f.ok(side); await f.ok(side, "deploy", { plan: view.plan }); }
   const engine = require("../system-model.js"), original = engine.advance;
   let release; const gate = new Promise(resolve => { release = resolve; });
-  engine.advance = async world => { await gate; world.turn++; };
+  engine.advance = async (...args) => { await gate; return original(...args); };
   t.after(() => { release(); engine.advance = original; });
   const orders = { turn: 0, command: { duration: 600, groups: [] } };
   await f.ok("a", "orders", orders); assert.equal((await f.ok("b", "orders", orders)).resolving, true);

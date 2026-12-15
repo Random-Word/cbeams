@@ -3,7 +3,7 @@ const F = require("../../../fleet-intelligence.js");
 const { S, hashJSON } = require("./support.cjs");
 
 module.exports = async function relayAlias() {
-  const w = S.create(1573, 73, { rulesVersion: 17 }), ships = ["a", "b", "c"].map(id => ({
+  const w = S.create(1573, 73, { rulesVersion: 21 }), ships = ["a", "b", "c"].map(id => ({
     id, side: "a", alive: true, layer: 0, x: 0, y: 0, vx: 0, vy: 0, nextFleetReport: Infinity }));
   w.ships = ships;
   const [a, b, c] = ships;

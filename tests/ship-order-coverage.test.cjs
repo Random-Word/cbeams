@@ -124,6 +124,25 @@ test("a purposeful reserve hold and a laser hold-fire edit apply together withou
   assert.equal(ship.captain.commanderHold.purpose, hold[0].purpose);
   assert.equal(ship.captain.commanderHold.reviewTurn, 2);
 });
+test("a new commander flight or independent capture mission retires a prior hold, but a continuation does not", () => {
+  const w = world(), [ship, other] = w.ships.filter(s => s.side === "a"), hold = { hold: [ship.id], continue: [other.id] };
+  const edit = patch => S.applyCommands(w, "a", { groups: [{ shipIds: [ship.id], ...patch }], continue: [other.id] }, { assess: false });
+  const assertCleared = () => assert.deepEqual([ship.captain.commanderHold, ship.captain.commanderHoldAt], [undefined, undefined]);
+  S.applyCommands(w, "a", hold);
+  edit({ flight: { mode: "burn", heading: 1, power: .5, duration: 60 } });
+  assertCleared();
+  const flight = ship.flight;
+  S.applyCommands(w, "a", hold);
+  edit({ flight: { mode: "burn", heading: 1, power: .5, duration: 60 } });
+  assert.equal(ship.flight, flight);
+  assert.equal(ship.captain.commanderHoldAt, w.time);
+  ship.layer = 0;
+  const slot = ship.inventory.find(m => m.type === "capture");
+  const bodyId = w.bodies.find(body => body.kind === "planet").id;
+  edit({ moduleMissions: { [slot.id]: { mode: "capture", bodyId } } });
+  assert.equal(ship.flight, flight);
+  assertCleared();
+});
 
 test("separation children count at this same boundary, before any mutation", () => {
   const w = world(), ship = w.ships[0], before = S.observe(w, "a");
@@ -212,7 +231,8 @@ test("coasting hulls retain real module-local capture tasks in idle classificati
 test("coverage uses current time for completed burns and the post-transfer live inventory", () => {
   const w = world("ordinary"), own = S.observe(w, "a").own;
   own[0].flight = { mode: "burn", startedAt: 0, duration: 60 };
-  const coverage = C.orderCoverage(own, { reconfigure: [{ kind: "transfer", shipId: own[1].id,
+  own[1].localFleet = { members: [{ shipId: own[0].id, ready: true }] };
+  const coverage = C.orderCoverage(own, { reconfigure: [{ kind: "dock", shipId: own[1].id,
     targetId: own[0].id, moduleIds: own[1].inventory.map(module => module.id) }] }, 100);
   assert.equal(coverage.total, 1);
   assert.equal(coverage.unaddressed[0].progress, "complete-coasting");

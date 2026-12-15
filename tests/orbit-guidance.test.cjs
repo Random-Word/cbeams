@@ -5,12 +5,12 @@ const S = require("../system-model.js");
 const Commands = require("../play-commands.js"), Play = require("../play-state.js");
 const historicalGravity = require("./helpers/historical-gravity.cjs");
 
-function captureApproachFixture() {
+function captureApproachFixture(leadCaptureCount = 1) {
   const w = S.create(1573, 12, { objectiveVisibility: "public-v1", relicCount: 3, victoryTarget: 2 });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.ships = plan.ships.slice(0, side === "a" ? 2 : 1);
-    plan.ships.forEach((s, i) => { s.modules = { drive: i ? 1 : 2, capture: 1 }; });
+    plan.ships.forEach((s, i) => { s.modules = { drive: i ? 1 : 2, capture: side === "a" && i === 0 ? leadCaptureCount : 1 }; });
     S.deploy(w, side, plan);
   }
   const body = w.bodies.find(b => b.id === w.relics[0].bodyId), pose = S.bodyPose(w.bodies, body.id, 0);
@@ -76,7 +76,7 @@ test("capture-approach from the arrival layer composes explicit public gateway l
   const legs = draft.command.groups[0].flight.legs;
   assert.deepEqual(legs.map(l => l.mode), ["translate", "translate", "orbit", "capture", "orbit"]);
   assert.deepEqual(legs.slice(0, 2).map(l => l.toLayer), [1, 0]);
-  const view = Play.commander(obs), route = Play.publicRoutes(view, ship, bodyId).routes[0];
+  const view = Play.commander(obs), route = Play.publicRoutes(view, ship, bodyId, { cruise: true }).routes[0];
   assert.deepEqual(legs.slice(0, 2).map(l => l.nodeId), route.steps.map(s => s.nodeId), "shortest public chain");
   assert.equal(S.validateCommands(w, "a", { groups: draft.command.groups }, { assess: false }).ok ?? true, true);
   const explicit = Commands.compose({ phase: "orders", command: { groups: [] } }, { shipId: ship.id,
@@ -104,6 +104,20 @@ test("capture-approach from the arrival layer composes explicit public gateway l
   const routed = S.validateCommands(w, "a", { groups: [{ shipIds: [ship.id], flight: local,
     moduleMissions: mission }] }, { assess: false });
   assert.equal((routed.warnings || []).some(x => x.code === "CAPTURE_NOT_APPROACHING"), false);
+});
+test("capture approach diagnostics skip only the occupied module on a departing carrier", () => {
+  const { w, body } = captureApproachFixture(2), ship = w.ships[0];
+  const [loaded, spare] = ship.inventory.filter(m => m.type === "capture");
+  const mission = { mode: "capture", bodyId: body.id };
+  S.applyCommands(w, "a", { groups: [{ shipIds: [ship.id],
+    moduleMissions: { [loaded.id]: mission, [spare.id]: mission } }] }, { assess: false });
+  const command = { groups: [{ shipIds: [ship.id], flight: { mode: "escape", heading: 0 } }] };
+  const warnedModules = () => S.validateCommands(w, "a", command, { assess: false }).warnings
+    .filter(x => x.code === "CAPTURE_NOT_APPROACHING").map(x => x.moduleId);
+
+  assert.deepEqual(warnedModules(), [loaded.id, spare.id]);
+  Object.assign(w.relics[0], { kind: "carried", moduleId: loaded.id, carrierId: ship.id, bodyId: null });
+  assert.deepEqual(warnedModules(), [spare.id]);
 });
 test("cover-orbit timeout reports the unmet geometry rather than suggesting a passing timeout", () => {
   const { w, body } = captureApproachFixture(), ship = w.ships[0];
@@ -630,7 +644,7 @@ test("body approach previews compare rated and emergency arrival with heat and a
   assert.throws(() => S.preview(w, "a", c, { horizon: 600, arriveBy: -1 }), e => e.issues?.[0]?.code === "PREVIEW_ARRIVE_BY");
 });
 test("G14 station preview distinguishes slower emergency ETA and full-route exposure from loss-now coast", () => {
-  const w = S.create(70913, 1, { rulesVersion: 18, relicCount: 1, victoryTarget: 1 });
+  const w = S.create(70913, 1, { rulesVersion: 21, relicCount: 1, victoryTarget: 1 });
   // These recorded absolute hull/contact poses belong to the old prescribed frame.
   historicalGravity(w);
   for (const side of ["a", "b"]) {
@@ -650,8 +664,10 @@ test("G14 station preview distinguishes slower emergency ETA and full-route expo
     x: 1003075.4183227314, y: 2658042.369452975, vx: -27.115936928960377, vy: 17.010369138803938,
     epoch: 360, measurementEpoch: 359.25, deliveredAt: 359.6217347465688,
     positionSigma: 41.367943990473265, velocitySigma: 11.188 };
-  ship.receivedIntel = { contacts: { [c.id]: c }, friendly: {} };
   w.time = 360; w.mode = "tactical";
+  const Fleet = require("../fleet-intelligence.js");
+  Fleet.settleBubbles(w);
+  Fleet.setContact(Fleet.ensure(ship), c.id, c);
   const command = { groups: [{ shipIds: [ship.id], flight: {
     mode: "orbit", bodyId, altitude: 10, arrivalAngle: .8, hold: "station", emergencyPower: true } }] };
   const path = S.preview(w, "a", command, { horizon: 240, propulsionLoss: { shipId: ship.id } }).paths[0];

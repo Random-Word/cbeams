@@ -24,6 +24,24 @@ const blocked = new Set(["constructor", "prototype", "__proto__", "caller", "cal
   "setTimeout", "setInterval", "queueMicrotask", "Promise", "Reflect", "Proxy", "WebAssembly", "Atomics"]);
 const regexMethods = new Set(["match", "matchAll", "search"]);
 const globals = new Set(["undefined", "Infinity", "NaN", "Math", "Object", "Array", "Number", "String", "Boolean"]);
+const SQUADRON_FUEL = 4000, SQUADRON_SECOND_FUEL = 40000, squadronCache = new Map(), squadronInstalled = new WeakMap();
+const squadronMethods = {
+  Array: new Set(["at", "concat", "every", "filter", "find", "findIndex", "flat", "flatMap", "forEach", "includes",
+    "indexOf", "join", "map", "pop", "push", "reduce", "reduceRight", "reverse", "shift", "slice", "some", "sort", "unshift"]),
+  String: new Set(["at", "charAt", "endsWith", "includes", "indexOf", "lastIndexOf", "padEnd", "padStart", "repeat",
+    "slice", "split", "startsWith", "substring", "toLowerCase", "toUpperCase", "trim"]),
+};
+const squadronStatics = {
+  Object: new Set(["keys", "values", "entries", "hasOwn"]),
+  Array: new Set(["isArray", "of"]),
+  Number: new Set(["isFinite", "isInteger", "isSafeInteger", "isNaN", "parseFloat", "parseInt"]),
+};
+const squadronKeys = new Set(["toString", "valueOf", "toJSON", "length"]);
+const scalar = v => v == null || !["function", "object", "symbol"].includes(typeof v);
+function squadronScalar(v) {
+  if (!scalar(v)) throw error("SQUADRON_BLOCK_EXCEPTION", "Use scalar values in numeric and string operations.");
+  return v;
+}
 const recovery = "Edit this named doctrine with set_captain_orders (or revise_watch_orders), validate_draft, then seal; simplify loops/filter contacts or narrow the delegated writes. Standing orders were retained.";
 const error = (code, message, field = "source") => Object.assign(new Error(message),
   { code, field, recovery });
@@ -35,15 +53,16 @@ function binding(node, names) {
   else if (node.type === "Property") binding(node.value, names);
   else for (const child of children(node)) binding(child, names);
 }
-function instrument(source) {
+function instrument(source, squadron) {
   let ast;
   try { ast = loadParser().parse(`(${source}\n)`, { ecmaVersion: 2022 }); }
   catch (cause) { throw error("CAPTAIN_DOCTRINE_COMPILE", `JavaScript syntax: ${cause.message}`); }
   const root = ast.body[0]?.expression;
   if (ast.body.length !== 1 || !["ArrowFunctionExpression", "FunctionExpression"].includes(root?.type) ||
       root.async || root.generator || root.params.length !== 1 || root.params[0].type !== "Identifier")
-    throw error("CAPTAIN_DOCTRINE_COMPILE", "Supply one synchronous function: (s) => patch.");
+    throw error("CAPTAIN_DOCTRINE_COMPILE", `Supply one synchronous function: ${squadron ? "(sq) => result" : "(s) => patch"}.`);
   const text = `(${source}\n)`, names = new Set(globals);
+  const renderedNodes = squadron ? new WeakMap() : null;
   const collect = node => {
     if (/Function/.test(node.type)) { binding(node.id, names); node.params.forEach(p => binding(p, names)); }
     if (node.type === "VariableDeclarator") binding(node.id, names);
@@ -57,20 +76,37 @@ function instrument(source) {
         node.async || node.generator || node.regex || typeof node.value === "bigint" || node.kind === "get" || node.kind === "set" ||
         node.type === "CallExpression" && node.optional)
       throw error("CAPTAIN_DOCTRINE_COMPILE", `${node.type} is not synchronous deterministic doctrine JavaScript.`);
+    if (squadron && (node.type === "TryStatement" || node.type === "WithStatement" ||
+        node.type === "Property" && node.computed && parent?.type === "ObjectPattern" ||
+        node.type === "UnaryExpression" && node.operator === "delete" ||
+        node.type === "AssignmentExpression" && !["Identifier", "MemberExpression"].includes(node.left.type) ||
+        ["ForInStatement", "ForOfStatement"].includes(node.type) && !["Identifier", "VariableDeclaration"].includes(node.left.type)))
+      throw error("CAPTAIN_DOCTRINE_COMPILE", `${node.type} is not available in a squadron block.`);
     if (node.type === "Identifier") {
       const property = parent?.type === "MemberExpression" && key === "property" && !parent.computed ||
         parent?.type === "Property" && key === "key" && !parent.computed && !parent.shorthand;
       if (node.name.startsWith("__") || blocked.has(node.name) || !property && !names.has(node.name))
-        throw error("CAPTAIN_DOCTRINE_COMPILE", `Unavailable name: ${node.name}. Use only s, local variables and deterministic JS.`);
+        throw error("CAPTAIN_DOCTRINE_COMPILE", `Unavailable name: ${node.name}. Use only the input, local variables and deterministic JS.`);
     }
     if (node.type === "Literal" && blocked.has(node.value))
       throw error("CAPTAIN_DOCTRINE_COMPILE", `Unavailable property: ${node.value}.`);
+    if (squadron && node.type === "MemberExpression" && node.object.type === "Identifier" &&
+        Object.hasOwn(squadronStatics, node.object.name)) {
+      const key = node.computed ? node.property.value : node.property.name;
+      if (typeof key === "string" && !squadronStatics[node.object.name].has(key))
+        throw error("CAPTAIN_DOCTRINE_COMPILE", `Unavailable method: ${node.object.name}.${key}.`);
+    }
     const entries = [];
     for (const [k, value] of Object.entries(node)) {
       if (Array.isArray(value)) value.forEach(child => { if (child?.type) entries.push([child, k]); });
       else if (value?.type) entries.push([value, k]);
     }
-    const rendered = new Map(entries.map(([n, k]) => [n, render(n, node, k)]));
+    const renderChild = (child, owner, key) => {
+      if (!renderedNodes) return render(child, owner, key);
+      if (!renderedNodes.has(child)) renderedNodes.set(child, render(child, owner, key));
+      return renderedNodes.get(child);
+    };
+    const rendered = new Map(entries.map(([n, k]) => [n, renderChild(n, node, k)]));
     if (/Function/.test(node.type)) {
       const body = rendered.get(node.body);
       rendered.set(node.body, `{__enter();try{${node.body.type === "BlockStatement" ? body.slice(1,-1) : `return (${body});`}}finally{__exit();}}`);
@@ -87,15 +123,40 @@ function instrument(source) {
     out += text.slice(start, node.end);
     if (node.type === "ArrowFunctionExpression")
       out = `(${node.params.map(p => rendered.get(p)).join(",")})=>${rendered.get(node.body)}`;
+    const memberArgs = c => `${renderChild(c.object, c, "object")},${c.computed ?
+      `__scalar(${renderChild(c.property, c, "property")})` : quoteText(c.property.name)}`;
+    if (squadron && node.type === "Property" && node.computed)
+      return `[__scalar(${rendered.get(node.key)})]:${rendered.get(node.value)}`;
+    if (squadron && node.type === "MemberExpression")
+      out = `__read(${memberArgs(node)},${!!node.optional})`;
+    if (squadron && (node.type === "AssignmentExpression" || node.type === "UpdateExpression") &&
+        (node.left ?? node.argument).type === "MemberExpression") {
+      const args = memberArgs(node.left ?? node.argument);
+      if (node.operator === "+=")
+        return `((__o,__k)=>__slot(__o,__k).value=__add(__read(__o,__k),${rendered.get(node.right)}))(${args})`;
+      const slot = `__slot(${args}).value`;
+      if (node.type === "UpdateExpression" || !["=", "&&=", "||=", "??="].includes(node.operator))
+        throw error("CAPTAIN_DOCTRINE_COMPILE", "Assign an expression to a local property instead of using a compound update.");
+      return `(${slot}${node.operator}(${rendered.get(node.right)}))`;
+    }
     if (node.type === "CallExpression") {
       if (node.callee.type === "MemberExpression") {
         const c = node.callee;
-        out = `__method(${rendered.get(c.object) || render(c.object, c, "object")},${c.computed ?
-          render(c.property, c, "property") : quoteText(c.property.name)},[${node.arguments.map(a => rendered.get(a)).join(",")}],${!!c.optional})`;
+        out = `__method(${rendered.get(c.object) || renderChild(c.object, c, "object")},${c.computed ?
+          renderChild(c.property, c, "property") : quoteText(c.property.name)},[${node.arguments.map(a => rendered.get(a)).join(",")}],${!!c.optional})`;
       } else out = `__call(${rendered.get(node.callee)},[${node.arguments.map(a => rendered.get(a)).join(",")}])`;
     }
     if (node.type === "BinaryExpression" && node.operator === "+")
       out = `__add(${rendered.get(node.left)},${rendered.get(node.right)})`;
+    else if (squadron && node.type === "BinaryExpression" && !["===", "!==", "instanceof"].includes(node.operator))
+      out = node.operator === "in" ? `(__scalar(${rendered.get(node.left)}) in (${rendered.get(node.right)}))` :
+        `(__scalar(${rendered.get(node.left)}) ${node.operator} __scalar(${rendered.get(node.right)}))`;
+    if (squadron && node.type === "UnaryExpression" && ["+", "-", "~"].includes(node.operator))
+      out = `(${node.operator}__scalar(${rendered.get(node.argument)}))`;
+    if (squadron && node.type === "UpdateExpression")
+      return `(__scalar(${rendered.get(node.argument)}),${out})`;
+    if (squadron && node.type === "AssignmentExpression" && !["=", "+=", "&&=", "||=", "??="].includes(node.operator))
+      return `(__scalar(${rendered.get(node.left)}),(${rendered.get(node.left)}${node.operator}__scalar(${rendered.get(node.right)})))`;
     if (node.type === "AssignmentExpression" && node.operator === "+=") {
       if (node.left.type === "Identifier")
         out = `${rendered.get(node.left)}=__add(${rendered.get(node.left)},${rendered.get(node.right)})`;
@@ -128,11 +189,12 @@ const safeGlobals = Object.freeze({ undefined, Infinity, NaN,
   Math: Object.freeze(Object.fromEntries(Object.getOwnPropertyNames(Math).filter(k => k !== "random")
     .map(k => [k, typeof Math[k] === "function" ? Object.freeze((...args) => Math[k](...args)) : Math[k]]))),
   Object: builtin(Object), Array: builtin(Array), Number: builtin(Number), String: builtin(String), Boolean: builtin(Boolean) });
-function compile(source) {
-  if (typeof source !== "string" || !source.trim() || source.length > 8000)
-    throw error("CAPTAIN_DOCTRINE_COMPILE", "Use a function source string of 1–8000 characters.");
-  if (cache.has(source)) return cache.get(source);
-  const transformed = instrument(source);
+function compile(source, squadron = false) {
+  const maxSource = squadron ? 4096 : 8000, cacheForMode = squadron ? squadronCache : cache;
+  if (typeof source !== "string" || !source.trim() || source.length > maxSource)
+    throw error("CAPTAIN_DOCTRINE_COMPILE", `Use a function source string of 1–${maxSource} characters.`);
+  if (cacheForMode.has(source)) return cacheForMode.get(source);
+  const transformed = instrument(source, squadron);
   let remaining = 0, spent = 0, exceeded = false, depth = 0, checks = 0, deadline = 0;
   const wallGuard = () => {
     if (performance.now() > deadline) throw error("DOCTRINE_METERING_FAULT",
@@ -141,23 +203,79 @@ function compile(source) {
   const fuel = (amount = 1) => {
     if (!Number.isFinite(amount) || amount < 0) { exceeded = true; throw error("BUDGET_EXCEEDED", "Unbounded native operation.", "fuel"); }
     remaining -= amount; spent += amount;
-    if (remaining < 0 || exceeded) { exceeded = true; throw error("BUDGET_EXCEEDED", "Doctrine fuel budget exceeded.", "fuel"); }
-    if (wallDiagnosticsEnabled && (++checks & 127) === 0) wallGuard();
+    if (remaining < 0 || exceeded) {
+      exceeded = true;
+      throw error("BUDGET_EXCEEDED", `${squadron ? "Squadron block" : "Doctrine"} fuel budget exceeded.`, "fuel");
+    }
+    if (!squadron && wallDiagnosticsEnabled && (++checks & 127) === 0) wallGuard();
   };
   const call = (fn, args) => {
     fuel();
+    if (squadron && [safeGlobals.Number, safeGlobals.String].includes(fn)) args.forEach(squadronScalar);
     if (fn.name === "Array" && args.length === 1 && typeof args[0] === "number") fuel(Math.max(0, args[0]));
     return fn(...args);
+  };
+  const keyOf = key => {
+    if (typeof key !== "string" && typeof key !== "number" || blocked.has(key) || String(key).startsWith("__"))
+      throw error("SQUADRON_BLOCK_EXCEPTION", "Use an ordinary property key.");
+    return String(key);
+  };
+  const read = (object, key, optional) => {
+    fuel();
+    if (object == null && optional) return undefined;
+    key = keyOf(key);
+    if (object == null) throw error("SQUADRON_BLOCK_EXCEPTION", `Cannot read ${key} on a missing value.`);
+    if (squadronKeys.has(key) && key !== "length" || typeof object === "function") return undefined;
+    if (object === safeGlobals.Math && typeof object[key] !== "number") return undefined;
+    return Object.hasOwn(object, key) ? object[key] : undefined;
+  };
+  const slot = (object, key) => {
+    fuel();
+    key = keyOf(key);
+    if (!object || typeof object !== "object" || Object.isFrozen(object) || squadronKeys.has(key))
+      throw error("SQUADRON_BLOCK_EXCEPTION", "Only local data can be changed.");
+    if (Array.isArray(object) && /^\d+$/.test(key) && Number(key) >= object.length)
+      fuel(Number(key) + 1 - object.length);
+    return { get value() { return Object.hasOwn(object, key) ? object[key] : undefined; },
+      set value(value) { Object.defineProperty(object, key, { value, enumerable: true, writable: true, configurable: true }); } };
+  };
+  const squadronMethod = (object, key) => {
+    const builtin = Array.isArray(object) ? "Array" : typeof object === "string" ? "String" : null;
+    if (builtin && squadronMethods[builtin].has(key) && !Object.hasOwn(object, key)) return object[key];
+    if (object === safeGlobals.Math && Object.hasOwn(object, key)) return object[key];
+    if (object === safeGlobals.Object && squadronStatics.Object.has(key) ||
+        object === safeGlobals.Array && squadronStatics.Array.has(key) ||
+        object === safeGlobals.Number && squadronStatics.Number.has(key))
+      return object[key];
+    return read(object, key);
   };
   const method = (object, key, args, optional) => {
     fuel();
     if (optional && object == null) return undefined;
+    const fn = squadron ? squadronMethod(object, key = keyOf(key)) : null;
+    if (squadron && typeof fn !== "function")
+      throw error("SQUADRON_BLOCK_EXCEPTION", `Method ${key} is unavailable.`);
     if (blocked.has(key)) throw error("CAPTAIN_DOCTRINE_EXCEPTION", `Unavailable property ${key}.`);
     if (typeof object === "string" && regexMethods.has(key))
       throw error("CAPTAIN_DOCTRINE_EXCEPTION", "Regex string methods are unavailable; use includes or ordinary comparisons.");
-    const size = typeof object === "string" || Array.isArray(object) ? object.length :
-      viewSizes.get(object) ?? args[0]?.length ?? (plain(args[0]) ? Object.keys(args[0]).length : 0);
+    if (squadron && (typeof object === "string" || object === safeGlobals.Math || object === safeGlobals.Number ||
+        Array.isArray(object) && ["at", "flat", "slice"].includes(key))) args.forEach(squadronScalar);
+    if (squadron && object === safeGlobals.Object && key === "hasOwn") squadronScalar(args[1]);
+    const size = typeof object === "string" || Array.isArray(object) ? object.length : viewSizes.get(object) ??
+      (squadron ? typeof args[0] === "string" || Array.isArray(args[0]) ? args[0].length :
+        plain(args[0]) ? Object.keys(args[0]).length : 0 :
+        args[0]?.length ?? (plain(args[0]) ? Object.keys(args[0]).length : 0));
     fuel(Math.max(0, size));
+    if (squadron && ["concat", "join", "split", "includes", "indexOf", "lastIndexOf"].includes(key)) {
+      for (const arg of args) fuel(typeof arg === "string" || Array.isArray(arg) ? arg.length : 1);
+      if (key === "join") {
+        const separator = args[0] === undefined ? "," : args[0];
+        if (typeof separator !== "string" || Array.prototype.some.call(object, v => !scalar(v)))
+          throw error("SQUADRON_BLOCK_EXCEPTION", "Join only scalar values with a string separator.");
+        fuel(object.length * separator.length);
+        for (const value of object) if (typeof value === "string") fuel(value.length);
+      }
+    }
     if (Array.isArray(object) && key === "flat") {
       const out = [], stack = [{ items: object, at: 0, depth: args.length ? Math.max(0, Number(args[0]) || 0) : 1 }];
       while (stack.length) {
@@ -176,20 +294,30 @@ function compile(source) {
       ["map", "filter", "forEach", "flatMap", "find", "findIndex", "some", "every", "reduce", "reduceRight", "sort"].includes(key) ? 0 : -1;
     if (callbackIndex >= 0 && typeof args[callbackIndex] === "function") {
       const callback = args[callbackIndex];
+      if (squadron && Object.values(safeGlobals).includes(callback))
+        throw error("SQUADRON_BLOCK_EXCEPTION", "Wrap built-ins in a local callback.");
       args[callbackIndex] = function (...values) {
         fuel();
         const value = callback.apply(this, values);
         if (key === "flatMap" && Array.isArray(value)) fuel(value.length);
+        if (squadron && key === "sort") squadronScalar(value);
         return value;
       };
     }
-    return object[key](...args);
+    if (squadron && key === "sort" && args[0] === undefined && Array.isArray(object) &&
+        Array.prototype.some.call(object, v => !scalar(v)))
+      throw error("SQUADRON_BLOCK_EXCEPTION", "Supply a comparator when sorting objects.");
+    return squadron ? fn.apply(object, args) : object[key](...args);
   };
   const enter = () => {
     fuel();
-    if (++depth > MAX_DEPTH) { exceeded = true; throw error("BUDGET_EXCEEDED", "Doctrine function-depth budget exceeded (64).", "functionDepth"); }
+    if (++depth > MAX_DEPTH) {
+      exceeded = true;
+      throw error("BUDGET_EXCEEDED", `Function-depth budget exceeded (${MAX_DEPTH}).`, "functionDepth");
+    }
   };
   const add = (a, b) => {
+    if (squadron) { squadronScalar(a); squadronScalar(b); }
     if (typeof a === "string" || typeof b === "string") {
       a = String(a); b = String(b); fuel(a.length+b.length);
     }
@@ -197,7 +325,7 @@ function compile(source) {
   };
   const template = (strings, values) => {
     let out = strings[0];
-    for (let i=0;i<values.length;i++) out = add(add(out,String(values[i])),strings[i+1]);
+    for (let i=0;i<values.length;i++) out = add(add(out,String(squadron ? squadronScalar(values[i]) : values[i])),strings[i+1]);
     return out;
   };
   const spread = value => {
@@ -208,36 +336,51 @@ function compile(source) {
   try {
     // Shadow every admitted binding too: a name declared in another user scope
     // must not accidentally resolve to an ambient main-realm global.
-    program = Object.freeze(Function(...transformed.names, "__fuel", "__enter", "__exit", "__method", "__call", "__add", "__template", "__spread",
+    program = Object.freeze(Function(...transformed.names, "__fuel", "__enter", "__exit", "__method", "__call", "__add", "__template", "__spread", "__read", "__slot", "__scalar",
       `"use strict";return (${transformed.code});`)(...transformed.names.map(k => Object.hasOwn(safeGlobals,k) ? safeGlobals[k] : undefined), fuel,
-        enter, () => { depth--; }, method, call, add, template, spread));
+        enter, () => { depth--; }, method, call, add, template, spread, read, slot, squadronScalar));
   } catch (cause) { throw error("CAPTAIN_DOCTRINE_COMPILE", `JavaScript compilation: ${cause.message}`); }
   const compiled = {
     run(view, budget) {
       remaining = budget; spent = 0; exceeded = false; depth = 0; checks = 0;
-      if (wallDiagnosticsEnabled) deadline = performance.now() + BACKSTOP_MS;
+      if (!squadron && wallDiagnosticsEnabled) deadline = performance.now() + BACKSTOP_MS;
       const value = program(view);
-      if (wallDiagnosticsEnabled) wallGuard();
-      if (exceeded) throw error("BUDGET_EXCEEDED", "Doctrine fuel budget exceeded.", "fuel");
-      return { value: data(value, fuel), fuel: Math.min(spent, budget) };
+      if (!squadron && wallDiagnosticsEnabled) wallGuard();
+      if (exceeded) throw error("BUDGET_EXCEEDED", `${squadron ? "Squadron block" : "Doctrine"} fuel budget exceeded.`, "fuel");
+      return { value: data(value, fuel, 0, squadron ? undefined : view.log, squadron), fuel: Math.min(spent, budget) };
     },
     charge: fuel,
     get spent() { return spent; },
   };
-  cache.set(source, compiled);
-  if (cache.size > 256) cache.delete(cache.keys().next().value);
+  cacheForMode.set(source, compiled);
+  if (cacheForMode.size > 256) cacheForMode.delete(cacheForMode.keys().next().value);
   return compiled;
 }
-function data(value, fuel, depth = 0) {
+function data(value, fuel, depth = 0, log, squadron = false) {
   fuel();
+  const outputCode = squadron ? "SQUADRON_BLOCK_OUTPUT" : "CAPTAIN_DOCTRINE_OUTPUT";
+  if (squadron && value === undefined && depth) throw error("SQUADRON_BLOCK_OUTPUT", "Use finite JSON values, not undefined.", "result");
   if (value === undefined || value === null) return null;
+  if (squadron && typeof value === "string") fuel(Math.ceil(value.length / 16));
   if (typeof value === "number" && Number.isFinite(value) || ["string", "boolean"].includes(typeof value)) return value;
-  if (depth > 12 || typeof value !== "object") throw error("CAPTAIN_DOCTRINE_OUTPUT", "Return an ordinary finite patch, not functions or cyclic/deep objects.", "patch");
-  if (Array.isArray(value)) return value.map(v => data(v, fuel, depth + 1));
+  if (depth > 12 || typeof value !== "object")
+    throw error(outputCode, "Return finite data, not functions or cyclic/deep objects.", squadron ? "result" : "patch");
+  if (Array.isArray(value)) {
+    if (squadron) fuel(value.length);
+    return squadron ? Array.from(value, v => data(v, fuel, depth + 1, undefined, true)) : value.map(v => data(v, fuel, depth + 1));
+  }
+  if (squadron && ![Object.prototype, null].includes(Object.getPrototypeOf(value)))
+    throw error("SQUADRON_BLOCK_OUTPUT", "Return plain data objects.", "result");
   const out = {};
   for (const key of Object.keys(value)) {
-    if (blocked.has(key)) throw error("CAPTAIN_DOCTRINE_OUTPUT", "Return ordinary patch fields.", key);
-    out[key] = data(value[key], fuel, depth + 1);
+    if (key === "log" && log) {
+      const entry = value[key];
+      if (plain(entry)) log(entry.message, entry.key);
+      else log(entry);
+      continue;
+    }
+    if (blocked.has(key)) throw error(outputCode, "Return ordinary data fields.", key);
+    out[key] = data(value[key], fuel, depth + 1, undefined, squadron);
   }
   return out;
 }
@@ -245,14 +388,69 @@ const freeze = Object.freeze;
 function project(make) { return make(); }
 const pick = (o, keys) => Object.fromEntries(keys.filter(k => o?.[k] !== undefined).map(k => [k, o[k]]));
 const unmetered = () => {};
-function frozenData(value, charge = unmetered) {
+function frozenData(value, charge = unmetered, memo) {
   charge();
   if (value === null || typeof value !== "object") return value;
-  return freeze(Array.isArray(value) ? value.map(v=>frozenData(v,charge)) :
-    Object.fromEntries(Object.entries(value).map(([k, v]) => [k, frozenData(v,charge)])));
+  if (memo?.has(value)) return memo.get(value);
+  const result = freeze(Array.isArray(value) ? value.map(v=>frozenData(v,charge,memo)) :
+    Object.fromEntries(Object.entries(value).map(([k, v]) => [k, frozenData(v,charge,memo)])));
+  memo?.set(value, result);
+  return result;
+}
+function compileSquadronBlock(source) {
+  return compile(source, true);
+}
+function runSquadronBlock(block, context, meter) {
+  const second = Math.floor(context.time);
+  if (meter.second !== second) { meter.second = second; meter.fuel = 0; }
+  const budget = Math.min(SQUADRON_FUEL, SQUADRON_SECOND_FUEL - meter.fuel);
+  let charged = false, compiled;
+  try {
+    if (budget <= 0) throw error("BUDGET_EXCEEDED", "Per-squadron simulated-second fuel cap exceeded.", "fuelPerSecond");
+    const source = block.params.source, entry = squadronInstalled.get(block);
+    compiled = entry?.source === source ? entry.compiled : compileSquadronBlock(source);
+    if (entry?.source !== source) squadronInstalled.set(block, { source, compiled });
+    const logs = [];
+    const log = (message, key) => {
+      compiled.charge(4);
+      if (logs.length >= 2 || typeof message !== "string") return;
+      message = message.slice(0, 160).trim();
+      if (message) logs.push({ message, key: typeof key === "string" ? key.slice(0, 48).trim() : "" });
+    };
+    const point = p => {
+      if (!Number.isFinite(p?.x) || !Number.isFinite(p?.y))
+        throw error("SQUADRON_BLOCK_EXCEPTION", "Geometry helpers require finite x and y coordinates.");
+      return p;
+    };
+    const geometry = (a, b, fn) => { compiled.charge(4); return fn(point(a), point(b)); };
+    const view = Object.freeze({ ...frozenData(context, unmetered, new WeakMap()),
+      bearing: freeze((a, b) => geometry(a, b, (p, q) => Math.atan2(q.y - p.y, q.x - p.x))),
+      distance: freeze((a, b) => geometry(a, b, (p, q) => Math.hypot(q.x - p.x, q.y - p.y))),
+      offset: freeze((a, bearing, distance) => {
+        compiled.charge(4);
+        point(a);
+        if (!Number.isFinite(bearing) || !Number.isFinite(distance))
+          throw error("SQUADRON_BLOCK_EXCEPTION", "Offset requires a finite bearing and distance.");
+        return freeze({ x: a.x + distance * Math.cos(bearing), y: a.y + distance * Math.sin(bearing),
+          vx: a.vx ?? 0, vy: a.vy ?? 0, layer: a.layer ?? 0 });
+      }),
+      role: freeze(name => { compiled.charge(view.allMembers.length + 1); return freeze(view.allMembers.filter(m => m.role === name)); }),
+      keep: freeze(() => { compiled.charge(); return freeze({ keep: true }); }),
+      log: freeze(log),
+    });
+    charged = true;
+    const { value } = compiled.run(view, budget);
+    return { value, logs };
+  } catch (cause) {
+    const diagnostic = cause instanceof Error ? cause : null;
+    return { error: { code: diagnostic?.code ?? "SQUADRON_BLOCK_EXCEPTION", field: diagnostic?.field ?? "source",
+      message: String(diagnostic?.message ?? (typeof cause === "string" ? cause : "Squadron block threw an exception.")).slice(0, 240) } };
+  } finally {
+    if (charged) meter.fuel += Math.min(budget, compiled.spent);
+  }
 }
 const viewReads = new WeakMap();
-const ownSources = new WeakMap(), ownFacets = ["flight","flightProgress","captureTarget","extraction","cargoModules","incomingBeams"];
+const ownSources = new WeakMap(), ownFacets = ["flight","flightProgress","captureTarget","extraction","cargoModules","incomingBeams","sensorHealth"];
 const ownScalars = ["id","layer","x","y","vx","vy","mass","acceleration"];
 const ownGetters = Object.fromEntries([...ownScalars,...ownFacets,"resources"].map(key=>[key,{enumerable:true,get() {
   const {source,values,charge,reads}=ownSources.get(this);
@@ -343,7 +541,7 @@ function matchesPatternEstimate(contact, stamp) {
   return (_evidence?.length ?? 0) === stamp.evidence.length &&
     (!_evidence || _evidence.every((m, i) => m.sourceId === stamp.evidence[i]?.[0] && m.observationId === stamp.evidence[i]?.[1]));
 }
-function buildView(packet, charge = unmetered) {
+function buildView(packet, charge = unmetered, captureLog) {
   // The live caller supplies scoped getters, not a captain decision packet.
   const own = packet.own, time = packet.time, live = own.inventory || [];
   const reads = {}, read = key => { reads[key] = true; };
@@ -361,7 +559,8 @@ function buildView(packet, charge = unmetered) {
     const aim = (target, options = {}) => {
       const heading = typeof target === "number" ? target : target?.bearing;
       if (!Number.isFinite(heading)) throw error("CAPTAIN_DOCTRINE_OUTPUT", "aim needs a delivered bearing or ranged contact.", `moduleMissions.${m.id}.heading`);
-      return set({ mode: "fixed", heading, ...(options.width === undefined ? {} : { width: options.width }) });
+      return set({ mode: "fixed", heading, ...pick(options, m.type === "deceiver" ?
+        ["width", "effect", "bearingOffset", "projectBands", "signalTargetId"] : ["width"]) });
     };
     const set = patch => {
       if (m.type !== "sensor") return { moduleMissions: { [m.id]: patch } };
@@ -409,6 +608,10 @@ function buildView(packet, charge = unmetered) {
       }
       return out;
     }, hold: () => ({}),
+    log(message, key) {
+      charge(1 + (typeof message === "string" ? message.length : 0) + (typeof key === "string" ? key.length : 0));
+      captureLog?.(message, key);
+    },
     fire: targets => {
       const ids = targets.map(c => typeof c === "string" ? c : c.id);
       return ids.length ? { systems: { laser: { enabled: true, mode: "track", targetId: ids[0], targetIds: ids } } } : {};
@@ -505,9 +708,12 @@ function validate(program) {
   const ids = new Set();
   for (const [i, d] of program.doctrines.entries()) {
     const field = `doctrines[${i}]`;
-    if (!plain(d) || Object.keys(d).some(k => !["id", "source", "fuel"].includes(k)) ||
+    if (!plain(d) || Object.keys(d).some(k => !["id", "description", "source", "fuel"].includes(k)) ||
         typeof d.id !== "string" || !/^[a-z][a-z0-9_-]{0,47}$/.test(d.id) || ids.has(d.id))
-      throw error("CAPTAIN_DOCTRINE_COMPILE", "Use distinct short lowercase doctrine IDs with source and optional fuel.", field);
+      throw error("CAPTAIN_DOCTRINE_COMPILE", "Use distinct short lowercase doctrine IDs with source, optional description and optional fuel.", field);
+    if (d.description !== undefined && (typeof d.description !== "string" ||
+        d.description.length < 1 || d.description.length > 240))
+      throw error("CAPTAIN_DOCTRINE_COMPILE", "Use a description of 1–240 characters.", field + ".description");
     if (d.fuel !== undefined && (!Number.isSafeInteger(d.fuel) || d.fuel < 50 || d.fuel > 10000))
       throw error("CAPTAIN_DOCTRINE_COMPILE", "fuel must be an integer from 50 to 10000 (default 2000).", field + ".fuel");
     try {
@@ -550,13 +756,20 @@ function run(definition, packet, state, validatePatch) {
     const entry = installed.get(definition);
     compiled = entry?.source === definition.source ? entry.compiled : compile(definition.source);
     if (!entry || entry.source !== definition.source) installed.set(definition, { source: definition.source, compiled });
-    const view = buildView(packet,compiled.charge), result = compiled.run(view, budget);
+    let logs;
+    const view = buildView(packet, compiled.charge, (message, key) => {
+      if (logs?.length === 2 || typeof message !== "string") return;
+      message = message.trim().slice(0, 160);
+      if (!message) return;
+      (logs ||= []).push({ key: (typeof key === "string" && key.trim().slice(0, 48)) || message, message });
+    });
+    const result = compiled.run(view, budget);
     const patch = result.value ?? {};
     if (!plain(patch) || Object.keys(patch).some(k => !["flight", "systems", "moduleMissions", "resetModuleMissions"].includes(k)))
-      throw error("CAPTAIN_DOCTRINE_OUTPUT", "Return {flight?,systems?,moduleMissions?,resetModuleMissions?} or s.hold().", "patch");
+      throw error("CAPTAIN_DOCTRINE_OUTPUT", "Return {flight?,systems?,moduleMissions?,resetModuleMissions?,log?} or s.hold().", "patch");
     if (validatePatch) validatePatch(patch);
     else checkModules(patch,packet);
-    return { patch, fuel: result.fuel, reads: viewReads.get(view) };
+    return { patch, fuel: result.fuel, reads: viewReads.get(view), logs: logs || [] };
   } catch (cause) {
     if (cause === null || typeof cause !== "object")
       cause = error("CAPTAIN_DOCTRINE_EXCEPTION", `Doctrine threw ${String(cause).slice(0,200)}.`);
@@ -567,7 +780,7 @@ function run(definition, packet, state, validatePatch) {
       process.emitWarning("Doctrine wall backstop fired: " + definition.id, { code: fault.code });
       throw fault;
     }
-    return { error: diagnostic(cause, packet, definition), fuel: Math.min(budget, compiled?.spent ?? 0) };
+    return { error: diagnostic(cause, packet, definition), fuel: Math.min(budget, compiled?.spent ?? 0), logs: [] };
   } finally {
     meter.fuel += Math.min(budget, compiled?.spent ?? 0);
     if (start !== null) {
@@ -602,4 +815,5 @@ function evaluationMode(world, mode) {
   }
   return evaluationModes.get(world) || "active";
 }
-module.exports = { VERSION, DEFAULT_FUEL, SECOND_FUEL, MAX_DEPTH, BACKSTOP_MS, compile, validate, buildView, patternEstimateStamp, inputs, checkModules, merge, run, timing, beginTiming, endTiming, evaluationMode, wallDiagnostics };
+module.exports = { VERSION, DEFAULT_FUEL, SECOND_FUEL, MAX_DEPTH, BACKSTOP_MS, compile, validate, buildView, patternEstimateStamp, inputs, checkModules, merge, run, timing, beginTiming, endTiming, evaluationMode, wallDiagnostics,
+  compileSquadronBlock, runSquadronBlock };

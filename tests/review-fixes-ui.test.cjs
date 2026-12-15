@@ -17,6 +17,7 @@ test("parameter cancellation revalidates pending drafts and shortcut remapping r
       await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
       browser = await launch(playwright());
       const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
+      await page.addInitScript(() => { window.Worker = undefined; });
       const url = `http://127.0.0.1:${server.address().port}`;
       const c = createContext(page, url, out, "review", { slow: 0 }); c.url = url;
       await orbit.setup(c);
@@ -43,12 +44,17 @@ test("parameter cancellation revalidates pending drafts and shortcut remapping r
         await waitRequests(2);
         await held[0].fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ paths: [] }) });
         assert.equal(await page.isDisabled("#roll"), true, "stale completion cannot release Seal");
-        await held[1].fulfill({ status: fails ? 400 : 200, contentType: "application/json",
-          body: JSON.stringify(fails ? { error: "Restored draft rejected" } : { paths: [] }) });
+        await held[1].fulfill({ status: fails ? 503 : 200, contentType: "application/json",
+          body: JSON.stringify(fails ? { error: "Restored forecast unavailable" } : { paths: [] }) });
         await c.ready();
         assert.deepEqual(await page.evaluate(() => window.__systemUI.state.groups), original);
         assert.equal(await page.isDisabled("#roll"), fails);
-        if (fails) assert.match(await page.textContent("#error"), /Restored draft rejected/);
+        if (fails) {
+          assert.match(await page.textContent("#commitRouteFailures"), /Restored forecast unavailable/);
+          await page.locator("#commitPhase[aria-expanded=false]").click();
+          await page.locator("#retryDraftForecast").waitFor();
+          await page.locator("#commitPhase[aria-expanded=true]").click();
+        }
       }
       await page.unroute("**/preview");
       const conflicts = await page.evaluate(() => {

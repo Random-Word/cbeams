@@ -3,14 +3,12 @@ const Commands = require("./play-commands-core.js");
 const Combat = require("./combat-model.js");
 const Fleet = require("./fleet-intelligence.js");
 const { ownsSavedFlight } = require("./mission-ledger.cjs");
-const { forVersion } = require("./ordinary-rules.js");
 const PlayStateCore = require("./play-state-core.js");
 
 const FORMAT = "cbeams.pattern.strike/1", EPS = 1e-7;
 const planTrackMaxAge = 180, missileGateMaxKm = 180, missileGateMinDistanceKm = .02;
 const missileGateRadius = (distance, prior) => Math.min(prior, distance / 2);
 const gateAimRadius = (radius, gap) => radius + gap - Math.min(.025, gap / 4);
-const enabled = w => forVersion(w.rules?.version ?? w.rulesVersion)?.strikePlans === true;
 const layer = s => s.layer ?? 0;
 const ownShip = (w, side, id) => w.ships.find(s => s.id === id && s.side === side && s.alive);
 const grid = t => Math.abs(t * 20 - Math.round(t * 20)) < 1e-5;
@@ -25,7 +23,7 @@ const instances = (w, side) => (w.strikes?.instances ?? []).filter(i => i.side =
 const contexts = new WeakMap();
 const empty = Object.freeze({});
 
-const { cloneJSON, formatScalar } = require("./json-snapshot.js");
+const { formatScalar } = require("./json-snapshot.js");
 const ContactTargeting = require("./contact-targeting.js");
 
 function reject(code, field, actual, bound, recovery, slot) {
@@ -60,12 +58,13 @@ function planTarget(w, S, side, target) {
     originRef: origin ? `fleet:${ContactTargeting.encodePair(origin.observerId, origin.trackId)}` : null,
     originKey: origin ? `${origin.observerId}\n${origin.trackId}` : null,
     measuredAt, stateAt, age: w.time - measuredAt, x: track.x, y: track.y, vx: track.vx, vy: track.vy,
-    positionSigma: track.positionSigma ?? null, covariance: track.covariance ? cloneJSON(track.covariance) : null };
+    positionSigma: track.positionSigma ?? null, covariance: Array.isArray(track.covariance) ?
+      track.covariance.map(row => row.slice()) : track.covariance ? { ...track.covariance } : null };
 }
 
 function qualified(track, at, age) {
   const epoch = Combat.contactEvidenceEpoch(track);
-  return track.kind === "track" && !track.suspect && !track.supersededBy && !track.mergedInto &&
+  return track.kind === "track" && !track.suspect && !track.crossFix?.suspect && !track.supersededBy && !track.mergedInto &&
     layer(track) === 0 && Number.isFinite(epoch) && epoch <= at + EPS && at - epoch <= age + EPS &&
     (track.deliveredAt ?? -Infinity) <= at + EPS &&
     (track.stateEpoch ?? track.epoch ?? Infinity) <= at + EPS;
@@ -233,8 +232,8 @@ function missileSlots(w, side, request, target) {
 }
 
 function prepare(w, S, side, command, request) {
-  if (!enabled(w) || w.phase !== "planning")
-    reject("STRIKE_UNAVAILABLE", "kind", request.kind, "v21 planning", "Use a v21 match at a planning stop.");
+  if (w.phase !== "planning")
+    reject("STRIKE_UNAVAILABLE", "kind", request.kind, "planning", "Wait for a planning stop.");
   if (!grid(request.arriveAt - w.time) || request.arriveAt <= w.time || request.arriveAt > w.time + 3600 + EPS)
     reject("STRIKE_CLOCK", "arriveAt", request.arriveAt, { after: w.time, by: w.time + 3600, gridSeconds: .05 },
       "Set a future shared time on the ballistic clock.");
@@ -508,6 +507,7 @@ function* solve(w, S, side, plan, slot) {
 }
 
 function addOrders(command, additions) {
+  command = Commands.normalizeHold(command);
   const targeted = new Set(additions.map(g => g.shipIds[0]));
   const merged = new Map();
   const groups = (command.groups ?? []).flatMap(group => {
@@ -552,7 +552,7 @@ function stage(w, side, command, plan, results) {
   });
   const groups = rows.map(row => ({ shipIds: [row.shipId], flight: results.get(row.slotKey).flight,
     ...(row.surfaceAvoidance === undefined ? {} : { systems: { surfaceAvoidance: row.surfaceAvoidance } }) }));
-  return { orders: addOrders(command, groups), install: { format: FORMAT, kind: "install",
+  return { orders: addOrders(command, groups), additions: groups, install: { format: FORMAT, kind: "install",
     plan: { ...plan, slots: rows } },
     review: rows.map((r, i) => ({ slotKey: r.slotKey, shipId: r.shipId, posture: r.baseline,
       ...(r.terminalSensor ? { terminalSensor: r.terminalSensor, sensorDueAt: r.trigger.dueAt } : {}),
@@ -620,12 +620,12 @@ function abort(w, side, command, request, draftRevision) {
     return { slotKey, shipId: ship.id, exit: replacement?.flight ?? { mode: "coast" }, remaining,
       ...(systems ? { surfaceAvoidance: systems.surfaceAvoidance } : {}) };
   });
-  return { orders: addOrders(command, groups), install: { format: FORMAT, kind: "abort", instanceId: instance.id,
+  return { orders: addOrders(command, groups), additions: groups, install: { format: FORMAT, kind: "abort", instanceId: instance.id,
     slots: rows.map(r => r.slotKey) }, review: rows };
 }
 
 function restore(w) {
-  if (w.strikes && (!enabled(w) || w.strikes.format !== FORMAT ||
+  if (w.strikes && (w.strikes.format !== FORMAT ||
       !Array.isArray(w.strikes.instances) || w.strikes.instances.some(i => i.format !== FORMAT)))
     throw Object.assign(new Error(`Unsupported strike save format ${w.strikes.format}; supported ${FORMAT} in v21.`),
       { code: "SAVE_PATTERN_SCHEMA", status: 409 });
@@ -633,7 +633,7 @@ function restore(w) {
 }
 
 function validateInstall(w, op) {
-  if (!enabled(w) || op.format !== FORMAT || !["install", "abort"].includes(op.kind) ||
+  if (op.format !== FORMAT || !["install", "abort"].includes(op.kind) ||
       op.kind === "install" && op.plan?.format !== FORMAT)
     throw Object.assign(new Error(`Unsupported strike command format ${op.format}; supported ${FORMAT} in v21.`),
       { code: "SAVE_PATTERN_SCHEMA", status: 409 });
@@ -956,14 +956,15 @@ function retainTerminalEntries(w) {
       const end = row.reason === "hull-ended" ? row.statusAt : w.time;
       const loss = e => e.side === i.side && !e.truthOnly && e.shipId === row.shipId &&
         ["combat-kill", "surface-impact"].includes(e.type) && (e.at ?? e.time) >= i.installedAt && (e.at ?? e.time) <= end;
-      const kill = w.events.find(loss) ?? w.turnReport?.sides?.[i.side]?.notices?.find(loss);
+      const kill = w.events.find(loss) ?? (w.planningSchedule?.[i.side]?.execution?.report ??
+        w.turnReport?.sides?.[i.side])?.notices?.find(loss);
       if (!kill || startedAt >= (kill.at ?? kill.time)) continue;
     }
     row.execution.terminalStartedAt = startedAt;
   }
 }
 
-function slotExecution(i, row, ship, receipts, at, usesArming) {
+function slotExecution(i, row, ship, receipts, at) {
   const sameFlight = activeSlotFlight(row, ship);
   const legs = sameFlight && flightLegs(ship);
   const progress = legs && ship.flightProgress;
@@ -978,13 +979,13 @@ function slotExecution(i, row, ship, receipts, at, usesArming) {
   const loss = lost ? { status: "hull-ended", ...(kill ? { at: kill.at ?? kill.time,
     ...(kill.cause || kill.type === "surface-impact" ? { cause: kill.cause ?? "surface" } : {}) } : {}) } : null;
   const terminal = { status: row.terminal ? "unavailable" : "not-planned" };
-  const arming = { status: row.terminal && usesArming ? "unavailable" : "not-applicable" };
+  const arming = { status: row.terminal ? "unavailable" : "not-applicable" };
   const expenditure = { status: row.terminal ? "unavailable" : "not-applicable" };
   const fallback = !sameFlight && row.execution?.fallback ? { ...row.execution.fallback } : { status: "unavailable" };
   if (Number.isFinite(retainedEntry) && retainedEntry !== startedAt)
     return { terminal: { status: "historical", startedAt: retainedEntry }, arming, expenditure, fallback, ...(loss ? { loss } : {}) };
   const exit = terminalIndex >= 0 && legs[terminalIndex + 1];
-  if (terminalIndex >= 0 && usesArming) terminal.armPolicy = legs[terminalIndex].arm ?? "terminal";
+  if (terminalIndex >= 0) terminal.armPolicy = legs[terminalIndex].arm ?? "terminal";
   if (exit) fallback.plannedMode = exit.mode;
   if (progress) {
     const failed = progress.status === "failed" && progress.failure;
@@ -1010,7 +1011,7 @@ function slotExecution(i, row, ship, receipts, at, usesArming) {
           ...(!endedByLoss && terminalFailure ? { reason } : {}) });
         // Route clocks resume; unversioned physical receipts cannot distinguish flights across an override.
         const sameReceiptFlight = sameSlotFlight(row, ship);
-        const armed = sameReceiptFlight && usesArming && receipt(["warhead-armed"], startedAt, Math.min(endedAt, at));
+        const armed = sameReceiptFlight && receipt(["warhead-armed"], startedAt, Math.min(endedAt, at));
         // The physical receipt can follow the guidance command that ended the leg.
         const blast = sameReceiptFlight && receipt(["combat-blast"], startedAt, loss?.at ?? terminalFailure?.time ?? at);
         if (armed) Object.assign(arming, { status: "armed", at: armed.at ?? armed.time, mode: armed.mode });
@@ -1035,7 +1036,9 @@ function ownView(w, side, execution = false) {
   const relevant = new Set(plans.flatMap(i => i.slots.map(r => r.shipId)));
   const ships = new Map(w.ships.filter(s => s.side === side && relevant.has(s.id)).map(s => [s.id, s]));
   const receipts = new Map();
-  for (const source of [w.events, w.turnReport?.sides?.[side]?.notices]) for (const e of source ?? []) {
+  const schedule = w.planningSchedule?.[side];
+  const report = schedule?.execution?.report ?? schedule?.turnReport ?? w.turnReport?.sides?.[side];
+  for (const source of [w.events, report?.notices]) for (const e of source ?? []) {
     if (e.side !== side || e.truthOnly || !relevant.has(e.shipId) ||
         !["warhead-armed", "combat-blast", "combat-kill", "surface-impact"].includes(e.type)) continue;
     if (!receipts.has(e.shipId)) receipts.set(e.shipId, []);
@@ -1049,12 +1052,11 @@ function ownView(w, side, execution = false) {
       ...(flightDeviation ? { status: "deviated", reason: flightReason(route?.status),
         statusAt: route?.supersededAt ?? route?.resumedAt ?? route?.overriddenAt ?? row.statusAt } : {}),
       gateReview: row.execution?.reviewed ? missedMark(instance, row) ?? "within-tolerance" : "not-recorded",
-      slotExecution: { ...slotExecution(instance, row, ship, receipts.get(row.shipId), w.time,
-        w.rules?.fusePolicy === "strike-armed-v1"), ...(route ? { route } : {}) },
+      slotExecution: { ...slotExecution(instance, row, ship, receipts.get(row.shipId), w.time), ...(route ? { route } : {}) },
     };
   }));
 }
 
-module.exports = { FORMAT, enabled, prepare, solve, stage, abort, formationRole, apply, restore,
+module.exports = { FORMAT, prepare, solve, stage, addOrders, abort, formationRole, apply, restore,
   validateInstall, refreshOverride, flightChanged, abortsHull, deadline, settle, retainTerminalEntries, facet, ownView, reject, markReader,
   qualifiedPlanTrack, earlierQuickGate, missileGateMinDistanceKm, missileWingExampleLead };

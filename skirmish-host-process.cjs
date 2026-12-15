@@ -3,13 +3,13 @@ const fs = require("node:fs/promises"), path = require("node:path"), { fork } = 
 const { atomicJSON } = require("./durable-store.cjs");
 async function start({ dir, logDir, port = 0, heapMB = 12288,
   officers = process.env.CBEAMS_OFFICERS, decisionAuthRoot = process.env.CBEAMS_DECISION_AUTH_ROOT,
-  requireCaptainOrders = false, patternWorkshop = false, launch = fork }) {
+  requireCaptainOrders = false, patternWorkshop = false, disableDefaultCaptains = false, launch = fork }) {
   if (!Number.isSafeInteger(heapMB) || heapMB < 1)
     throw Object.assign(new Error("heapMB must be a positive integer."), { code: "SKIRMISH_CONFIGURATION" });
   const officerConfiguration = require("./skirmish-officers.cjs").configuration({ officers, decisionAuthRoot });
   const env = { ...process.env };
-  delete env.CBEAMS_OFFICERS; delete env.CBEAMS_DECISION_AUTH_ROOT;
-  if (officerConfiguration) Object.assign(env, { CBEAMS_OFFICERS: officers, CBEAMS_DECISION_AUTH_ROOT: path.resolve(decisionAuthRoot) });
+  if (officerConfiguration) env.CBEAMS_OFFICERS = officers;
+  if (decisionAuthRoot) env.CBEAMS_DECISION_AUTH_ROOT = path.resolve(decisionAuthRoot);
   const output = await fs.open(path.join(dir, "host.log"), "a", 0o600);
   let child;
   try {
@@ -57,9 +57,10 @@ async function start({ dir, logDir, port = 0, heapMB = 12288,
   }
   try {
     child.send({ action: "start", dir, logDir, port, ...(requireCaptainOrders ? { requireCaptainOrders: true } : {}),
-      ...(patternWorkshop ? { patternWorkshop: true } : {}) });
+      ...(patternWorkshop ? { patternWorkshop: true } : {}),
+      ...(disableDefaultCaptains ? { options: { disableDefaultCaptains: true } } : {}) });
     const address = await ready;
-    return { url: `http://127.0.0.1:${address.port}`, pid: child.pid, officers: address.officers ?? officerConfiguration, failure: () => failure, close };
+    return { url: `http://127.0.0.1:${address.port}`, pid: child.pid, officers: address.officers, failure: () => failure, close };
   } catch (error) {
     if (!exited) child.kill("SIGTERM");
     const timer = setTimeout(() => { if (!exited) child.kill("SIGKILL"); }, 5000);

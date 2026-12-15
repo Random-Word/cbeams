@@ -25,14 +25,14 @@ function checkStagedTaskGroups(own, command, steps) {
     replacements.get(shipId).add(type);
   }
   if (!replacements.size) return;
-  const topology = (command.reconfigure || []).filter(op => op.kind === "separate" || op.kind === "transfer");
+  const topology = command.reconfigure || [];
   if (topology.length) {
     const known = new Set(own.filter(s => Array.isArray(s.inventory)).map(s => s.id));
     for (const op of topology) {
       if (!known.has(op.shipId)) return;
-      if (op.kind === "transfer") {
+      if (op.kind === "dock") {
         if (!known.has(op.targetId)) return;
-      } else {
+      } else if (op.kind === "separate") {
         // Automatic IDs depend on retired hulls the commander cannot see.
         if (op.childId === undefined || known.has(op.childId)) return;
         known.add(op.childId);
@@ -68,6 +68,7 @@ const missileStrikeTopic = "missile-strike";
 const strikeSupportTopic = "strike-support";
 const missileDesignationFacet = "missile-designation";
 const strikeExampleLead = 120, strikeExampleTolerance = 10;
+const strikeExampleReachSeconds = 1200, strikeExampleMaxDistanceKm = 250000;
 function checkedCall(tools, tool, args) {
   Typed.validate(args, tools[tool].inputSchema, { tool });
   return { tool, arguments: args };
@@ -100,19 +101,8 @@ const unstageStrikeCall = draft => ({ tool: "stage_pattern",
   arguments: { draftId: draft.id, snapshotId: draft.snapshotId, action: "unstage", hash: draft.hash } });
 const strikeBriefCall = (draft, hulls, briefing) => ({ tool: "orders",
   arguments: { draftId: draft.id, snapshotId: draft.snapshotId, stage: true,
-    changes: [{ hulls, actions: [{ action: "brief", briefing }] }] } });
-const strikeOrderRepair = "Use correctiveCall to unstage, then stage edits or required briefs, preview and stage again, validate, and seal unchanged.";
+    changes: [{ hulls, actions: [{ action: "captain", program: { briefing } }] }] } });
 const strikeHulls = ids => ({ count: ids.length, shipIds: ids.slice(0, 3) });
-function strikeDraftEdit(draft, path, message, afterUnstage) {
-  const recovery = afterUnstage ?
-    "Omit briefAll if no new brief is needed. To add it, use correctiveCall to unstage, then afterUnstage to stage the brief. Preview, stage and validate before sealing." :
-    "The reviewed draft is unchanged. Validate it as-is, or unstage with correctiveCall, apply the edit, and preview and stage again.";
-  return Object.assign(correctable("INVALID_COMMAND", message), {
-    issues: [{ code: "STRIKE_DRAFT_EDIT", path, current: { draftId: draft.id, snapshotId: draft.snapshotId,
-      revision: draft.revision, hash: draft.hash }, ...(afterUnstage ? { afterUnstage } : {}) }],
-    recovery, correctiveCall: unstageStrikeCall(draft),
-  });
-}
 function missileStrikeRules(tools, snapshotId, observation, pendingDraft) {
   if (observation.phase === "deployment") return { topic: missileStrikeTopic, guide: "/spec.html#v21-strike-plan",
     text: "Minimum missile fit: drive + warhead. An optional onboard deceiver can conceal emitted bands, not active echoes. " +
@@ -136,8 +126,8 @@ function missileStrikeRules(tools, snapshotId, observation, pendingDraft) {
       terminalSensor: "Live onboard sensor only. First eligible SYSTEM exchange at/after sensorDueAt (selected gate + hull offset, not terminal entry or arming). Auto may cue another local contact or search wide; emits until retask/role handling. No future returns forecast.",
       review: "Read decisionReview and awaitingOrders. Stageable is route only; held evidence and timeout are conditional. Use exact retry calls and re-preview after sensor edits.",
       stage: call("stage_pattern", { ...binding, kind: "strike", proposalId: "0123456789abcdef01234567" }),
-      commit: "Review, then stage. Staging without a draft creates one. Follow next/strikeLock: validate then explicitly seal unchanged. Unstage before edits, holds or briefs.",
-      coverage: "Without a draft, preview the default rollout and empty orders. For reserves, sensor edits or required briefs, stage them in a draft and include its draftId. continueUnassigned covers only unaddressed hulls.",
+      commit: "Review, then stage. Staging without a draft creates one. Unrelated hull edits preserve the strike; participant edits remove it. Validate the current draft, then seal explicitly.",
+      coverage: "Address every hull before seal. Use continueUnassigned in the preview or continueRest at seal to explicitly continue untouched hulls. First seal can add briefAll and reserve holds.",
       ...(!live ? { openDraft: openStrikeDraft(tools, snapshotId, observation) } : {}),
       brief: call(brief.tool, brief.arguments),
       coverOthers: call("orders", { ...draft, stage: true,
@@ -158,7 +148,14 @@ const liveMissile = ship => ship.alive && ship.inventory?.some(m => m.type === "
 const poweredMissile = ship => ship.layer === 0 && ship.acceleration > 0 && fitsId(ship.id, strikeHullsSchema.items);
 const exactStrikeContact = (ship, id) => ship.receivedIntel?.contacts?.[id]?.id === id &&
   !Object.hasOwn(ship.receivedIntel.contactAliases || {}, id);
-const wideStrikeTrack = (sigma, rules) => sigma === null || sigma > rules.blastRadius;
+const wideStrikeTrack = (sigma, rules) => sigma === null || sigma > (rules.blastRadius ?? 12);
+function strikeCueBlocker(track, rules) {
+  if (track.suspect === true || track.crossFix?.suspect === true) return "suspect-contact-reacquire-first";
+  if (track.positionSigma > 10 * (rules.blastRadius ?? 12)) return "wide-uncertainty-acquire-first";
+}
+const strikeCueRecovery = status => status === "suspect-contact-reacquire-first" ?
+  "Launching on this suspect track relies on an escort or another sensor in the bubble refining the fix before terminal arming. Staging a point approach first is another option." :
+  "Uncertainty exceeds ten blast radii. Launching on this track relies on an escort or another sensor in the bubble refining the fix before terminal arming. Another option is to stage a point approach first.";
 function missileDesignationCall(tools, snapshotId, id) {
   return checkedCall(tools, "inspect", { snapshotId, kind: "ship", facet: missileDesignationFacet, id });
 }
@@ -204,7 +201,7 @@ function strikePreviewSource({ receiver, track, sigma }, sources, time, rules, q
       !exactStrikeContact(producer, track.id)) return receiver.id;
   const equivalent = ship => {
     const copy = ship.receivedIntel.contacts[track.id];
-    return copy === track || qualifiedPlanTrack(copy, time) &&
+    return copy === track || qualifiedPlanTrack(copy, time) && !strikeCueBlocker(copy, rules) &&
       copy.measurement?.originReceiverId === producer.id && copy.observationId === measurement.observationId &&
       copy.measurement.observationId === measurement.observationId &&
       copy.measurement.epoch === measurement.epoch && evidenceEpoch(copy) === measurement.epoch &&
@@ -250,8 +247,9 @@ function missileSensorCues(view, ship, qualifiedPlanTrack) {
     const sigma = bound && contact.kind === "track" ?
       Commands.strikePositionSigma(contact, time, rules.sensing?.assumedAcceleration) : null;
     const status = !bound ? resolution.via === "ambiguous-delivered-alias" ? "ambiguous-address" : "unbound" :
-      contact.kind === "track" ? !qualifiedPlanTrack(contact, time) ? "stale-or-unusable-range" :
-        wideStrikeTrack(sigma, rules) ? "wide-or-unknown-uncertainty" : "fresh-ranged" :
+      contact.kind === "track" ? strikeCueBlocker(contact, rules) ??
+        (!qualifiedPlanTrack(contact, time) ? "stale-or-unusable-range" :
+          wideStrikeTrack(sigma, rules) ? "wide-or-unknown-uncertainty" : "fresh-ranged") :
         contact.kind === "bearing" ? "bearing-only" : "no-range";
     rows.push({ moduleId: module.id, targetId, appliedAt: Number.isFinite(appliedAt) ? appliedAt : null,
       status: sensor.schedule?.duty === 0 ? "off" : sensor.active === true ? "active" : "passive-only",
@@ -352,21 +350,45 @@ function missileStrikeCue(tools, view, snapshotId, pendingDraft) {
   if (!byPicture.size) return;
   const { qualifiedPlanTrack, missileGateMinDistanceKm } = require("./pattern-strike.js");
   const sources = new Map(own.filter(s => s.alive && s.layer === 0).map(s => [s.id, s]));
-  let candidate;
+  let candidate, blocked;
   for (const track of source.contacts || []) {
     const receiver = sources.get(track.ownerId), hulls = receiver && byPicture.get(picture(receiver));
-    if (!hulls || !qualifiedPlanTrack(track, time) ||
+    if (!hulls || track.kind !== "track" || (track.layer ?? 0) !== 0 || track.mergedInto || track.supersededBy ||
+        track.deliveredAt > time || track.receivedAt > time || evidenceEpoch(track) > time ||
         !fitsId(receiver.id, strikeTargetSchema.properties.sourceHullId) ||
         !fitsId(track.id, strikeTargetSchema.properties.contactId) || !exactStrikeContact(receiver, track.id)) continue;
+    const local = receiver.receivedIntel.contacts[track.id];
+    const listedBlocker = strikeCueBlocker(track, rules);
+    const status = listedBlocker ?? strikeCueBlocker(local, rules);
+    if (status) {
+      blocked ??= { status, receiver, track: listedBlocker ? track : local };
+      continue;
+    }
+    if (!qualifiedPlanTrack(track, time) || !qualifiedPlanTrack(local, time)) continue;
     const sigma = Commands.strikePositionSigma(track, time, rules.sensing?.assumedAcceleration);
     if (candidate && (sigma ?? Infinity) >= (candidate.sigma ?? Infinity)) continue;
     const { x, y } = strikeTrackPosition(track, time);
-    const selected = hulls.filter(ship => Math.hypot(ship.x - x, ship.y - y) > missileGateMinDistanceKm).slice(0, strikeHullsSchema.maxItems);
+    // This optimistic reach bound screens examples only; the preview still checks the route.
+    const selected = hulls.flatMap(ship => {
+      const dx = x - ship.x, dy = y - ship.y, distance = Math.hypot(dx, dy);
+      if (!(distance > missileGateMinDistanceKm && distance <= strikeExampleMaxDistanceKm)) return [];
+      const closing = ((ship.vx - track.vx) * dx + (ship.vy - track.vy) * dy) / distance;
+      const reach = 0.5 * ship.acceleration * strikeExampleReachSeconds ** 2 + Math.max(0, closing) * strikeExampleReachSeconds;
+      return distance <= reach ? [{ ship, distance }] : [];
+    }).sort((a, b) => a.distance - b.distance).slice(0, strikeHullsSchema.maxItems).map(({ ship }) => ship);
     if (selected.length) candidate = { receiver, track, hulls: selected, sigma };
   }
   if (!candidate) {
     const acquisition = missileAcquisitionCue(tools, view, [...sources.values()].filter(ship => byPicture.has(picture(ship))),
       snapshotId, draft, occupied);
+    if (blocked) {
+      const { status, receiver, track } = blocked;
+      const sigma = Commands.strikePositionSigma(track, time, rules.sensing?.assumedAcceleration) ??
+        (Number.isFinite(track.positionSigma) ? track.positionSigma : null);
+      const inspect = checkedCall(tools, "inspect", { ...at, kind: "contact", facet: "acquisition", shipId: receiver.id, id: track.id });
+      return { status, ...strikeRangeEvidence(track, time), positionSigmaKm: sigma,
+        next: inspect, acquisition: acquisition ?? { inspect }, review: strikeCueRecovery(status) };
+    }
     const missileIds = acquisition ? byPicture.get(picture(sources.get(acquisition.inspect.arguments.shipId))).map(s => s.id) :
       [...byPicture.values()].flatMap(hulls => hulls.map(s => s.id));
     const id = missileIds.sort()[0];
@@ -405,13 +427,20 @@ function missileDesignation(tools, view, { id, snapshotId }, pendingDraft) {
   const contacts = ship.receivedIntel?.contacts, newer = (a, b) => !b ||
     (evidenceEpoch(a) ?? -Infinity) > (evidenceEpoch(b) ?? -Infinity) ||
     evidenceEpoch(a) === evidenceEpoch(b) && a.id < b.id;
-  let ranged, unusable, bearing;
+  let ranged, blocked, unusable, bearing;
   for (const contactId in contacts) {
     const c = contacts[contactId];
     if (c.id !== contactId || (c.layer ?? 0) !== ship.layer || c.mergedInto || c.supersededBy ||
         c.deliveredAt > time || c.receivedAt > time || evidenceEpoch(c) > time) continue;
     const exact = exactStrikeContact(ship, contactId);
     if (c.kind === "track") {
+      const status = exact && strikeCueBlocker(c, rules);
+      if (status) {
+        if (newer(c, blocked?.contact)) blocked = { contact: c, status, sigma:
+          Commands.strikePositionSigma(c, time, rules.sensing?.assumedAcceleration) ??
+          (Number.isFinite(c.positionSigma) ? c.positionSigma : null) };
+        continue;
+      }
       if (!exact || !qualifiedPlanTrack(c, time)) {
         if (newer(c, unusable)) unusable = c;
         continue;
@@ -426,17 +455,19 @@ function missileDesignation(tools, view, { id, snapshotId }, pendingDraft) {
     } else if (c.kind === "bearing" && exact && !c.suspect && newer(c, bearing)) bearing = c;
   }
   const helpers = own.filter(s => s.alive && s.layer === ship.layer && picture(s) === picture(ship));
-  const acquisition = !ranged && !unusable && bearing ? missileAcquisitionCue(tools, view, helpers, snapshotId, draft, occupied) : null;
+  const acquisition = !ranged && !blocked && !unusable && bearing ? missileAcquisitionCue(tools, view, helpers, snapshotId, draft, occupied) : null;
   const cueId = acquisition?.inspect.arguments.id;
   const localCue = cueId && exactStrikeContact(ship, cueId) && contacts[cueId].kind === "bearing" ? acquisition : null;
-  const contact = ranged?.contact ?? unusable ?? (localCue ? contacts[cueId] : bearing);
+  const selected = ranged ?? blocked;
+  const contact = selected?.contact ?? unusable ?? (localCue ? contacts[cueId] : bearing);
   const rangeStatus = ranged ? wideStrikeTrack(ranged.sigma, rules) ? "wide-or-unknown-uncertainty" : "fresh-ranged" :
-    unusable ? exactStrikeContact(ship, unusable.id) ? "stale-or-unusable-range" : "ambiguous-range" : null;
+    blocked?.status ?? (unusable ? exactStrikeContact(ship, unusable.id) ? "stale-or-unusable-range" : "ambiguous-range" : null);
   const data = { status: rangeStatus ?? (bearing ? "bearing-only" : "no-evidence"),
     receiverId: id, contactId: contact?.id ?? null,
-    ...designationEvidence(contact, time, ranged ? ranged.sigma :
+    ...designationEvidence(contact, time, selected ? selected.sigma :
       unusable ? Commands.strikePositionSigma(unusable, time, rules.sensing?.assumedAcceleration) : null),
     ...missileSensorCues(view, ship, qualifiedPlanTrack) };
+  if (!ranged && blocked) data.review = strikeCueRecovery(blocked.status);
   previewBlocker ??= ranged?.blocker;
   if (previewBlocker) data.previewBlocker = previewBlocker;
   if (ranged && !previewBlocker) {
@@ -527,9 +558,6 @@ function quickStrikeNext(tools, binding, request, result, observation, firstBloc
     };
   }
   const blocked = firstBlockers[0];
-  if (!blocked && !result.issues.length && result.awaitingOrders.length)
-    return { next: call("preview_pattern", { ...request, continueUnassigned: true }),
-      recovery: "Use next only to retain standing orders on the listed awaitingOrders hulls; otherwise stage their intended orders, then preview again." };
   if (laterGate && !result.issues.length &&
       result.slots.every(row => !row.validationIssue && (!row.issue || row.issue.actual?.ratedBoostMiss)))
     return { next: laterGate.preview, recovery: laterGate.review };
@@ -946,12 +974,12 @@ function fitStrikeReview(review, fits, activeShipId, packed) {
   }
   return review;
 }
-function fitStrikeLock(summary, limit) {
-  const { strikeLock } = summary;
-  if (!strikeLock?.decisionCheckpoint) return summary;
-  summary.strikeLock = { ...strikeLock };
-  summary.strikeLock.decisionCheckpoint = fitStrikeReview(strikeLock.decisionCheckpoint, value => {
-    summary.strikeLock.decisionCheckpoint = value;
+function fitStrikeHandoff(summary, limit) {
+  const { strikeReview } = summary;
+  if (!strikeReview?.decisionCheckpoint) return summary;
+  summary.strikeReview = { ...strikeReview };
+  summary.strikeReview.decisionCheckpoint = fitStrikeReview(strikeReview.decisionCheckpoint, value => {
+    summary.strikeReview.decisionCheckpoint = value;
     return utf8(summary) <= limit;
   });
   return summary;
@@ -1045,10 +1073,7 @@ module.exports = {
   defaultRolloutDuration,
   openStrikeDraft,
   unstageStrikeCall,
-  strikeBriefCall,
-  strikeOrderRepair,
   strikeHulls,
-  strikeDraftEdit,
   missileStrikeRules,
   quickStrikePropulsionRecovery,
   missileStrikeCue,
@@ -1066,6 +1091,6 @@ module.exports = {
   quickStrikeLaserReview,
   quickStrikeCheckpoint,
   quickStrikeReadiness,
-  fitStrikeLock,
+  fitStrikeHandoff,
   strikePreviewSummary,
 };

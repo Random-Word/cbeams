@@ -6,12 +6,37 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
   const TAU = 2 * Math.PI, wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
-  // Transient emissions only. Drive plumes are continuous signature, not
-  // transients: each live drive adds warmSignature x throttle, where throttle
+  const MAX_ARC_INPUT = TAU + .01;
+  function normalizeArcWidth(width) {
+    return Number.isFinite(width) && width > TAU && width <= MAX_ARC_INPUT ? TAU : width;
+  }
+  function normalizeArcSettings(settings) {
+    if (!settings || typeof settings !== "object" || Array.isArray(settings)) return settings;
+    let result = settings;
+    const width = normalizeArcWidth(settings.width), focusWidth = normalizeArcWidth(settings.focusWidth);
+    if (width < settings.width) result = { ...result, width };
+    if (focusWidth < settings.focusWidth) {
+      if (result === settings) result = { ...settings };
+      result.focusWidth = focusWidth;
+    }
+    const groups = settings.groups;
+    if (Array.isArray(groups)) for (let i = 0; i < groups.length; i++) {
+      const group = normalizeArcSettings(groups[i]);
+      if (group !== groups[i]) {
+        if (result === settings) result = { ...settings };
+        if (result.groups === groups) result.groups = groups.slice();
+        result.groups[i] = group;
+      }
+    }
+    return result;
+  }
+  // Ordinary drive plumes are continuous signature, not transients:
+  // each live drive adds warmSignature x throttle, where throttle
   // is actual force over rated force (driveThrottle), so partial thrust is
   // dimmer and full emergency power is 1.5x brighter. Coincident sources still
   // combine before receiver-local association.
-  const EMISSIONS = Object.freeze({ laserStrength: .15, laserDuration: 1, warheadStrength: 60, warheadDuration: 1 });
+  const BREACH_SPOOL_SECONDS = 10;
+  const EMISSIONS = Object.freeze({ laserStrength: .15, laserDuration: 1, warheadStrength: 60, warheadDuration: 1, breachStrength: 15 });
   function emission(kind, source, time, moduleIds = []) {
     const laser = kind === "laser";
     return { id: `${kind}:${time}:${moduleIds.slice().sort().join(",")}`, kind, time, end: time + (laser ? EMISSIONS.laserDuration : EMISSIONS.warheadDuration),
@@ -21,11 +46,44 @@
       layer: source.layer ?? 0, x: source.x, y: source.y, vx: laser ? source.vx : 0, vy: laser ? source.vy : 0,
       moduleIds: [...moduleIds] };
   }
+  function recordBreachEmission(events, source, before, start, end, spool, scales, origin = 0) {
+    if (end <= start) return;
+    start -= origin; end -= origin;
+    const curved = spool.fromLayer === 0;
+    for (let i = 0; i < 2; i++) {
+      const layer = i ? spool.toLayer : spool.fromLayer, scale = scales[layer] / scales[spool.fromLayer];
+      let event;
+      for (let j = events.length - 1; j >= 0; j--) {
+        const e = events[j];
+        if (e.kind === "breach-spool" && e.groupId === source.id && e.layer === layer &&
+            Math.abs(e.end - start) < 1e-9 && e.time >= spool.startedAt - origin) { event = e; break; }
+      }
+      if (!event) {
+        event = { id: `breach:${source.id}:${start}:${layer}`, kind: "breach-spool", groupId: source.id,
+          time: start, end: start, layer, side: source.side ?? (source.team === "friendly" ? "a" : "b"),
+          team: source.team ?? (source.side === "a" ? "friendly" : "enemy"), strength: EMISSIONS.breachStrength,
+          x: before.x * scale, y: before.y * scale, vx: (source.x - before.x) * scale / (end - start),
+          vy: (source.y - before.y) * scale / (end - start), moduleIds: [] };
+        if (curved) event.path = [0, event.x, event.y];
+        events.push(event);
+      }
+      event.end = end;
+      if (event.path) event.path.push(end - event.time, source.x * scale, source.y * scale);
+    }
+  }
+  const emissionHistories = new WeakMap();
   function emissionHistory(event) {
-    return [event.time, event.end].map(time => ({ time, layer: event.layer, alive: true,
-      x: event.x + event.vx * (time - event.time), y: event.y + event.vy * (time - event.time),
+    const cached = event.path && emissionHistories.get(event);
+    if (cached?.end === event.end) return cached.history;
+    const duration = event.end - event.time, path = event.path ||
+      [0, event.x, event.y, duration, event.x + event.vx * duration, event.y + event.vy * duration];
+    const history = [];
+    for (let i = 0; i < path.length; i += 3) history.push({
+      time: event.time + path[i], layer: event.layer, alive: true, x: path[i + 1], y: path[i + 2],
       vx: event.vx, vy: event.vy, signature: event.strength, transient: true, emissionKind: event.kind, groupId: event.groupId,
-      sensors: [], effects: [], deceptionGroups: [] }));
+      sensors: [], effects: [], deceptionGroups: [] });
+    if (event.path) emissionHistories.set(event, { end: event.end, history });
+    return history;
   }
   // Arrival intervals are clipped to actual receiver trajectory segments.
   // Integrators can split these at aperture/duty boundaries without changing
@@ -39,7 +97,8 @@
       if (hi <= lo + 1e-9) continue;
       const arrival = epoch => {
         if (signalPropagation === "instant-v1") return Math.max(lo, Math.min(hi, epoch));
-        const point = { x: event.x + event.vx * (epoch - event.time), y: event.y + event.vy * (epoch - event.time) };
+        const point = event.path ? sample(emissionHistory(event), epoch) :
+          { x: event.x + event.vx * (epoch - event.time), y: event.y + event.vy * (epoch - event.time) };
         const residual = t => { const p = sample([a, b], t); return t - epoch - Math.hypot(p.x - point.x, p.y - point.y) / c; };
         if (residual(lo) >= 0) return lo;
         if (residual(hi) <= 0) return hi;
@@ -54,7 +113,13 @@
   }
   function retainEmissions(events, receivers, time, c, scaleExpansion = 1) {
     const radius = receivers.reduce((n, p) => Math.max(n, Math.hypot(p.x, p.y) * scaleExpansion), 0);
-    return events.filter(e => time - e.end <= (Math.hypot(e.x, e.y) + Math.hypot(e.vx, e.vy) * (e.end - e.time) + radius) / c + 2);
+    return events.filter(e => {
+      let sourceRadius = Math.hypot(e.x, e.y);
+      if (e.path) for (let i = 3; i < e.path.length; i += 3)
+        sourceRadius = Math.max(sourceRadius, Math.hypot(e.path[i + 1], e.path[i + 2]));
+      else sourceRadius += Math.hypot(e.vx, e.vy) * (e.end - e.time);
+      return time - e.end <= (sourceRadius + radius) / c + 2;
+    });
   }
   function allocate(inventory, mass = 0, signature = .3, radius = 1.2) {
     if (!inventory.length) throw new Error("A physical grouping needs module inventory.");
@@ -75,6 +140,70 @@
   const structureMass = inventory => inventory.reduce((n, m) => m.hp > 0 ? n + (m.structureMass || 0) : n, 0);
   const signature = inventory => inventory.reduce((n, m) => m.hp > 0 ? n + (m.coldSignature || 0) : n, 0);
   const radius = inventory => Math.sqrt(inventory.reduce((n, m) => m.hp > 0 ? n + (m.crossSection || 0) : n, 0));
+  const moduleLayouts = new WeakMap();
+  const layoutPriority = { drive: 0, shield: 1, laser: 1, sensor: 1, hull: 3, "quantum-endpoint": 3 };
+  function packModuleLayout(inventory) {
+    let rings = 0;
+    while (1 + 3 * rings * (rings + 1) < inventory.length) rings++;
+    const r = 1 / (2 * rings + 1), slots = [];
+    for (let q = -rings; q <= rings; q++) for (let s = -rings; s <= rings; s++) {
+      if (Math.abs(q + s) <= rings) slots.push({ x: (2 * q + s) * r, y: Math.sqrt(3) * s * r });
+    }
+    const rows = inventory.map(m => {
+      const { x, y } = m.layout || {};
+      return { m, x, y, explicit: Number.isFinite(x) && Number.isFinite(y), slot: -1 };
+    }).sort((a, b) => Number(b.explicit) - Number(a.explicit) ||
+      (layoutPriority[a.m.type] ?? 2) - (layoutPriority[b.m.type] ?? 2) ||
+      (a.m.id < b.m.id ? -1 : a.m.id > b.m.id ? 1 : 0));
+    let flank = 1;
+    for (const row of rows) {
+      const type = row.m.type;
+      const x = row.explicit ? row.x : type === "drive" ? -1 : type === "laser" || type === "shield" ? 1 : type === "sensor" ? .5 : 0;
+      const y = row.explicit ? row.y : type === "sensor" ? .8 * (flank *= -1) : 0;
+      let best = Infinity;
+      for (let i = 0; i < slots.length; i++) {
+        const slot = slots[i];
+        if (slot.used) continue;
+        const distance = Math.hypot(slot.x - x, slot.y - y);
+        if (row.slot === -1 || distance < best) { row.slot = i; best = distance; }
+      }
+      slots[row.slot].used = true;
+    }
+    for (const row of rows) if (row.explicit) {
+      const length = Math.hypot(row.x, row.y), scale = length > 1 - r ? (1 - r) / length : 1;
+      const x = row.x * scale, y = row.y * scale;
+      if (!slots.some((slot, i) => slot.used && i !== row.slot && Math.hypot(slot.x - x, slot.y - y) < 2 * r - 1e-12))
+        Object.assign(slots[row.slot], { x, y });
+    }
+    const modules = [], centers = new Float64Array(2 * rows.length);
+    for (let i = 0; i < rows.length; i++) {
+      const { m, slot } = rows[i];
+      modules.push(m);
+      centers[2 * i] = slots[slot].x;
+      centers[2 * i + 1] = slots[slot].y;
+    }
+    return { modules, centers, r, radius: -1 };
+  }
+  function layoutModules(inventory, hullRadius) {
+    let layout = moduleLayouts.get(inventory);
+    if (!layout || layout.modules.length !== inventory.length) {
+      layout = packModuleLayout(inventory);
+      moduleLayouts.set(inventory, layout);
+    }
+    if (layout.radius === hullRadius) return;
+    layout.radius = hullRadius;
+    // Derived hit geometry is local to the physical owner. Checkpoints and
+    // snapshots keep module identity and placement, not these cached values.
+    for (let i = 0; i < layout.modules.length; i++) {
+      const m = layout.modules[i];
+      if (!Object.hasOwn(m, "lx")) Object.defineProperties(m, {
+        lx: { writable: true }, ly: { writable: true }, lr: { writable: true },
+      });
+      m.lx = layout.centers[2 * i] * hullRadius;
+      m.ly = layout.centers[2 * i + 1] * hullRadius;
+      m.lr = layout.r * hullRadius;
+    }
+  }
   function distributeBank(inventory, type, total, field) {
     const hardware = inventory.filter(m => m.type === type);
     const previous = hardware.reduce((n, m) => n + (m[field] || 0), 0);
@@ -136,7 +265,7 @@
   // Numerical module rays are invocation scratch. Only pooled return records
   // escape; no module-sized ray object graph is constructed or cloned.
   function createRayScratch(capacity = 64) {
-    const names = ["power", "bearing", "epoch", "delay", "range", "echo", "jamShare", "radius", "transient",
+    const names = ["power", "bearing", "epoch", "delay", "range", "echo", "jamShare", "activeShare", "radius", "transient",
       "band", "bandPower", "extraScale"];
     const scratch = { length: 0, capacity, transmit: [], extra: [], order: [] };
     for (const name of names) scratch[name] = new Float64Array(capacity);
@@ -145,7 +274,7 @@
       scratch.length = 0;
     };
     scratch.add = (power, bearing, epoch, delay, range, echo, jamShare, radius, transient, transmit,
-      band = -1, bandPower = 0, extra = null, extraScale = 0) => {
+      band = -1, bandPower = 0, extra = null, extraScale = 0, activeShare = 0) => {
       if (scratch.length === scratch.capacity) {
         scratch.capacity *= 2;
         for (const name of names) {
@@ -156,7 +285,8 @@
       const i = scratch.length++;
       scratch.power[i] = power; scratch.bearing[i] = wrap(bearing); scratch.epoch[i] = epoch;
       scratch.delay[i] = delay === undefined ? NaN : delay; scratch.range[i] = range;
-      scratch.echo[i] = echo; scratch.jamShare[i] = jamShare || 0; scratch.radius[i] = radius || 0;
+      scratch.echo[i] = echo; scratch.jamShare[i] = jamShare || 0; scratch.activeShare[i] = activeShare;
+      scratch.radius[i] = radius || 0;
       scratch.transient[i] = transient ? 1 : 0; scratch.transmit[i] = transmit;
       scratch.band[i] = band; scratch.bandPower[i] = bandPower; scratch.extra[i] = extra; scratch.extraScale[i] = extraScale;
     };
@@ -193,13 +323,13 @@
       if (group) group.push(index); else groups.push([index]);
     }
     return groups.map(group => {
-      let power = 0, sin = 0, cos = 0, epoch = 0, delay = 0, range = 0, echo = 0, ownJam = 0,
+      let power = 0, sin = 0, cos = 0, epoch = 0, delay = 0, range = 0, echo = 0, ownJam = 0, ownActive = 0,
         crossSection = 0, delayed = true, bands = null;
       for (const i of group) {
         const p = rays.power[i];
         power += p; sin += p * Math.sin(rays.bearing[i]); cos += p * Math.cos(rays.bearing[i]);
         epoch += p * (rays.epoch[i] || 0); delay += p * (rays.delay[i] || 0);
-        range += p * rays.range[i]; echo += rays.echo[i]; ownJam += rays.jamShare[i];
+        range += p * rays.range[i]; echo += rays.echo[i]; ownJam += rays.jamShare[i]; ownActive += rays.activeShare[i];
         crossSection += rays.radius[i] ** 2;
         if (Number.isNaN(rays.delay[i])) delayed = false;
         if (rays.band[i] >= 0) {
@@ -213,7 +343,7 @@
       let spread = 0;
       for (const i of group) spread += rays.power[i] * wrap(rays.bearing[i] - bearing) ** 2;
       return { power, bearing, epoch: epoch / power, delay: delayed ? delay / power : undefined,
-        angularSpread: Math.sqrt(spread / power), range: range / power, echo, ownJam, crossSection,
+        angularSpread: Math.sqrt(spread / power), range: range / power, echo, ownJam, ownActive, crossSection,
         rayCount: group.length, transmit: rays.transmit[group[0]], ...(bands ? { bands } : {}), ...(transient ? { flash: true } : {}) };
     });
   }
@@ -300,7 +430,7 @@
       driveBurnoutProbability: probabilities.reduce((n, p) => Math.max(n, p), 0),
       expectedBurnouts: probabilities.reduce((n, p) => n + p, 0), assumption: "no-burnout" };
   }
-  return { EMISSIONS, DRIVE, emission, emissionHistory, emissionExposure, retainEmissions,
-    allocate, mass, structureMass, signature, radius, distributeBank, bank, resolveReturns, createRayScratch, resolveRayScratch,
+  return { MAX_ARC_INPUT, normalizeArcWidth, normalizeArcSettings, EMISSIONS, BREACH_SPOOL_SECONDS, DRIVE, emission, emissionHistory, recordBreachEmission, emissionExposure, retainEmissions,
+    allocate, mass, structureMass, signature, radius, layoutModules, distributeBank, bank, resolveReturns, createRayScratch, resolveRayScratch,
     driveRatedForce, driveForceLimit, driveThrottle, overdriveFraction, heatAfter, advanceHeat, noiseWord, moduleSerial, burnoutThreshold, timeToBurnout, forecastHeat };
 });

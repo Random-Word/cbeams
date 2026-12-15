@@ -67,6 +67,7 @@ test("setup offers planning clock presets and the commit strip shows only the ow
   assert.match(await page.textContent("#planningClockReadout"), /^2:[0-3]\d$/);
   assert.equal(await page.isVisible("#planningClockFlag"), false);
   const box = await page.locator("#planningClockReadout").boundingBox(), roll = await page.locator("#roll").boundingBox();
+  const strip = await page.locator("#commitStrip").boundingBox();
   assert.ok(Math.abs(box.y + box.height / 2 - (roll.y + roll.height / 2)) < 12 && box.x < roll.x && roll.x - box.x < 400,
     "the clock sits in the stable commit strip beside the seal action");
   await page.locator("#planningClockReadout").focus();
@@ -78,6 +79,8 @@ test("setup offers planning clock presets and the commit strip shows only the ow
   override = () => ({ remainingSeconds: 45, lowBank: true, state: "running" });
   await page.reload(); await page.waitForFunction(() => window.__systemUI?.state.view?.planningClock?.remainingSeconds === 45);
   assert.equal(await page.textContent("#planningClockFlag"), "LOW", "a low bank is labelled in text, not colour alone");
+  assert.deepEqual(await page.locator("#commitStrip").boundingBox(), strip);
+  assert.deepEqual(await page.locator("#planningClockReadout").boundingBox(), box);
   assert.equal(await page.locator("#planningClockReadout").evaluate(el => getComputedStyle(el).color), "rgb(255, 189, 56)");
   assert.match(await page.getAttribute("#planningClockReadout", "aria-label"), /remaining, low$/);
 
@@ -85,6 +88,8 @@ test("setup offers planning clock presets and the commit strip shows only the ow
     flagFall: { turn: view.turn - 1, sealed: "continue-standing-orders", continued: ["a-1"], draftsDiscarded: true, message: "flag" } });
   await page.reload(); await page.waitForFunction(() => window.__systemUI?.state.view?.planningClock?.flagFall);
   assert.equal(await page.textContent("#planningClockFlag"), "FLAG FELL");
+  assert.deepEqual(await page.locator("#commitStrip").boundingBox(), strip);
+  assert.deepEqual(await page.locator("#planningClockReadout").boundingBox(), box);
   assert.equal(await page.locator("#planningClockReadout").evaluate(el => el.classList.contains("flag")), true);
   await page.locator("#planningClockReadout").focus();
   assert.match(await page.textContent("#instrument-tip"), /Flag fell at turn -?\d+: standing orders continued for every hull and unsealed drafts were discarded\. Not a loss\./);

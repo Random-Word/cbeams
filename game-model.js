@@ -44,9 +44,10 @@
     return {
       navigation: { mode: modules.warhead && modules.drive ? "guided" : "coast", heading, power: 1, duration: 10, targetId: null },
       sensor: { mode: "auto", heading, width: TAU, active: true, targetId: null },
-      shield: { enabled: true, mode: "fixed", heading, width: 1.2, targetId: null, strategy: "steady",
+      shield: { enabled: true, mode: "fixed", heading, width: 1.2, targetId: null,
+        strategy: modules.shield > 0 && modules.laser > 0 ? "sync-open" : "steady",
         schedule: { period: 2, duty: 0.5, phase: 0 }, syncSystem: "laser", syncGroupId: null },
-      deceiver: { effect: "none", mode: "fixed", heading, width: 2.5, targetId: null, signalTargetId: "self" },
+      deceiver: { enabled: true, effect: "none", mode: "fixed", heading, width: 2.5, targetId: null, signalTargetId: "self" },
       laser: { enabled: true, mode: "auto", heading, width: TAU, targetId: null, priority: "time-to-impact",
         shieldPriority: "ignore", firePolicy: "standard", schedule: { period: 2, duty: 1, phase: 0 } },
       launch: { priority: "grouped" },
@@ -75,7 +76,7 @@
   }
   function baseConfig(scenario, seed) {
     return Model.createFairScenario(scenario.defense, scenario.attack,
-      { seed, rulesVersion: 19, attackBudgetPoints: scenario.budgets.attacker, duration: scenario.duration });
+      { seed, rulesVersion: 21, attackBudgetPoints: scenario.budgets.attacker, duration: scenario.duration });
   }
   function orderForBody(body) {
     const order = defaultOrders({ modules: counts(body), heading: body.sensorHeading });
@@ -173,7 +174,7 @@
     // Construction uses safe, distinct staging offsets; the validated editor poses replace them below.
     custom.units.forEach((s, i) => { s.offset = { x: 0, y: i * 4 }; s.approachAngle = i * 0.08; });
     const config = Model.createFairScenario(team === "friendly" ? custom : scenario.defense,
-      team === "enemy" ? custom : scenario.attack, { seed: plan.seed, duration: scenario.duration, rulesVersion: plan.rulesVersion ?? 19,
+      team === "enemy" ? custom : scenario.attack, { seed: plan.seed, duration: scenario.duration, rulesVersion: plan.rulesVersion ?? 21,
         attackBudgetPoints: team === "enemy" ? validation.spent : scenario.budgets.attacker });
     const own = config.bodies.filter(b => b.team === team), remap = new Map();
     own.forEach((body, i) => {
@@ -211,8 +212,6 @@
       }
       if (side === plan.role) { ledger.budgetPoints = plan.budget; ledger.unspentPoints = plan.budget - ledger.spentPoints; }
     }
-    for (const side of ["friendly", "enemy"]) config.friendlyKnowledgeByTeam[side] = config.bodies.filter(b => b.team === side)
-      .map(b => ({ id: b.id, x: b.x, y: b.y, vx: b.vx, vy: b.vy, radius: b.radius, epoch: 0 }));
     config.weaponsFreeAt = scenario.reconDuration; config.ownShieldBlocksFire = true; config.hybridQuantum = true;
     config.engagementOrders = {};
     for (const body of config.bodies.filter(b => b.team !== team)) {
@@ -271,9 +270,10 @@
     return `${body.team === "friendly" ? "Defender" : "Attacker"} ${body.objective ? "objective" : body.kind === "missile" ? "missile" : "vessel"} ${all.filter(b => b.team === body.team).indexOf(body) + 1}`;
   }
   function deliveredContact(view, ownerId, contactId) {
+    const local = view.contacts.find(q => q.ownerId === ownerId && q.id === contactId);
+    if (local) return local;
     const source = view.contacts.find(q => q.id === contactId);
     if (!source) return null;
-    if (source.ownerId === ownerId) return source;
     const evidence = new Set(source.evidenceIds || []);
     return view.contacts.find(q => q.ownerId === ownerId && q.kind === source.kind &&
       (q.evidenceIds || []).some(id => evidence.has(id))) || null;
@@ -362,7 +362,6 @@
     const ids = config.bodies.flatMap(b => [b.id, ...(b.payloads || []).map(p => p.body.id)]);
     if (new Set(ids).size !== ids.length) throw new Error("Vessel IDs must be unique across both fleets.");
     config.resourceLedger.attacker = attack.resourceLedger.attacker;
-    config.friendlyKnowledgeByTeam.enemy = attack.friendlyKnowledgeByTeam.enemy;
     config.reportLinkByTeam.enemy = attack.reportLinkByTeam.enemy;
     config.shareSensorReportsByTeam.enemy = attack.shareSensorReportsByTeam.enemy;
     config.engagementOrders = {};

@@ -42,7 +42,7 @@ for (const budget of [125, 300]) test(`1920x1080 ${budget}-point commit: explici
     .idleContinued.map(ship => ship.shipId), activeIds = own.map(ship => ship.id).filter(id => !idleIds.includes(id));
   assert.ok(idleIds.length);
   assert.equal(await roll.getAttribute("aria-disabled"), "true");
-  assert.match(await roll.getAttribute("aria-description"), /a-1/);
+  assert.ok((await roll.getAttribute("aria-description")).includes(own[0].name));
   assert.match(await page.textContent("#awaitingOrders"), new RegExp(`${own.length} ships awaiting orders`));
   const position = await roll.boundingBox();
   const stripBefore = await page.locator("#commitStrip").boundingBox();
@@ -60,19 +60,17 @@ for (const budget of [125, 300]) test(`1920x1080 ${budget}-point commit: explici
   assert.match(await page.getAttribute("#idleContinued", "data-tip"), /IDLE_CONTINUE.*non-blocking/);
   assert.match(await page.getAttribute("#idleContinued", "data-tip"), /idle 0 s.*drive/);
   assert.equal(await page.locator("#continueRemaining").getAttribute("aria-disabled"), "true");
-  assert.match(await page.textContent("#orderHeading"), /^Continue/);
-  for (const ship of own) assert.ok((await page.textContent("#queued")).includes(`${ship.id} · continue`));
+  assert.match(await page.textContent("#orderConfirmPill"), /Continue standing orders/);
   assert.equal(await page.locator("#clearOrders").getAttribute("aria-disabled"), "false");
   const after = await roll.boundingBox();
-  assert.equal(after.x + after.width, position.x + position.width, "Seal's right edge stays fixed");
-  assert.equal(after.y, position.y, "Seal stays on the same row");
+  assert.deepEqual(after, position, "Seal stays in the same slot.");
   const stripAfter = await page.locator("#commitStrip").boundingBox();
-  assert.equal(stripAfter.height, stripBefore.height, "The advisory adds no toolbar row.");
+  assert.deepEqual(stripAfter, stripBefore, "The advisory does not change toolbar geometry.");
   assert.ok(stripAfter.x >= 0 && stripAfter.x + stripAfter.width <= 1920, "No commit-strip overflow.");
-  await page.locator("#idleContinued").focus(); await page.keyboard.press("Enter");
+  await page.locator("#holdIdle").click({ modifiers: ["Shift"] });
   assert.deepEqual(await page.evaluate(() => [...window.__systemUI.state.selected]),
     [idleIds[(idleIds.indexOf("a-2") + 1) % idleIds.length]], "The warning continues cycling from the last inspected hull.");
-  assert.match(await page.textContent("#instrument-tip"), /IDLE_CONTINUE/);
+  assert.match(await page.locator("#holdIdle").getAttribute("data-tip"), /idle/i);
   const reserveTarget = await page.locator("#holdIdle").boundingBox();
   assert.ok(reserveTarget.width >= 28 && reserveTarget.height >= 28, "Reserve acknowledgement keeps an accessible hit target.");
   await page.screenshot({ path: path.join(dir, "explicit-continue.png") });
@@ -83,7 +81,7 @@ for (const budget of [125, 300]) test(`1920x1080 ${budget}-point commit: explici
   assert.equal(await page.locator("#holdIdle").getAttribute("aria-disabled"), "true");
   assert.equal(await page.locator("#holdIdle").evaluate(el => el === document.activeElement), true, "Acknowledgement never removes its focused control.");
   assert.match(await page.textContent("#idleContinued"), /reserve acknowledged/);
-  assert.match(await page.textContent("#orderHeading"), /^Hold reserve/);
+  assert.match(await page.textContent("#orderConfirmPill"), /Hold idle hulls/);
   await page.screenshot({ path: path.join(dir, "explicit-hold.png") });
   await page.locator("#clearOrders").focus(); await page.keyboard.press("Enter");
   assert.deepEqual(await page.evaluate(() => window.__systemUI.state.continued), []);

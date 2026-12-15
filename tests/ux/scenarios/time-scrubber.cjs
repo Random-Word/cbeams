@@ -1,4 +1,5 @@
 "use strict";
+const { findMapObject } = require("../../helpers/browser.cjs");
 const arrival = require("./deployment-solver.cjs");
 const facts = c => c.page.evaluate(() => {
   const s = window.__systemUI.state;
@@ -35,7 +36,7 @@ module.exports = {
       { ...step, expect: { warnings: [] } } : step),
     { caption: "Ghost ring uses the orbit leg's exact arrival epoch",
       run: async c => {
-      await c.page.locator("#map").focus(); await c.press("0"); await c.click("#fit");
+      await c.page.locator("#map").focus(); await c.press("Shift+0"); await c.click("#fit");
       await c.click("#closeArrivalSolver");
       await c.ready();
       c.ghost = await c.page.evaluate(() => window.__systemUI.state.bodyGhosts.find(g => g.confirmed));
@@ -65,13 +66,13 @@ module.exports = {
       c.assert.equal(await facts(c), c.before);
       await clearInstrument(c);
     }, shot: true },
-    { caption: "End resets NOW; bracket keys step without changing the draft",
+    { caption: "End resets NOW; time-step keys move without changing the draft",
       run: async c => {
       await c.page.locator("#map").focus(); await c.press("End");
       c.assert.equal(await c.page.evaluate(() => window.__systemUI.state.mapEpoch), null);
-      await c.press("]"); await c.press("]");
+      await c.press("."); await c.press(".");
       c.assert.equal(await c.page.evaluate(() => window.__systemUI.state.mapEpoch - window.__systemUI.state.view.time), 600);
-      await c.press("Shift+BracketRight");
+      await c.press("Shift+Period");
       c.assert.equal(await c.page.evaluate(() => window.__systemUI.state.mapEpoch - window.__systemUI.state.view.time), 4200);
       await c.click("#timeNow");
       c.assert.equal(await facts(c), c.before); c.assert.deepEqual(c.posts, []);
@@ -81,12 +82,9 @@ module.exports = {
       run: async c => {
       if (await c.page.isVisible("#closePlot")) await c.click("#closePlot");
       await c.page.locator("#map").focus(); await c.press("2");
-      await c.page.selectOption("#mapObject", "a-2"); await c.ready();
-      await c.click("#clearSelection");
-      await c.click("#setupOptions > summary");
-      await c.click("#setupOptions details > summary");
-      await c.page.locator('#ships input[data-ship="a-2"]').check();
-      await c.click("#setupOptions > summary");
+      const ownId = (await c.api("a")).own[0].id;
+      await findMapObject(c.page, ownId); await c.ready();
+      await c.click("#shipRevert"); await c.ready();
       await c.click("#fit");
       await c.rightClick(await c.mapPoint({ x: 0, y: 250000, layer: 2 }));
       c.assert.ok(await c.page.locator('[data-context-action="waypoint"]').count(), JSON.stringify(await c.page.evaluate(() => ({
@@ -97,6 +95,7 @@ module.exports = {
       const other = await c.api("b"), meeting = [{ shipIds: [other.own[0].id],
         flight: { mode: "waypoint", point: { x: 0, y: 250000, vx: 0, vy: 0, layer: 2 } } }];
       for (let i = 0; i < 16; i++) {
+        await c.page.locator("#map").press("End");
         await c.ready();
         const options = await c.page.locator("#duration option").evaluateAll(list => list.map(o => o.value));
         const duration = c.recordedTime ? "60" : options.includes("900") ? "900" : options.at(-1);
@@ -109,10 +108,10 @@ module.exports = {
         if (c.recordedTime) break;
         const observed = await c.page.evaluate(() => {
           const s = window.__systemUI.state;
-          const contact = s.view.contacts.find(p => Number.isFinite(p.x) && Number.isFinite(p.y) &&
-            s.view.own.some(ship => ship.layer === p.layer && ship.alive));
+          const contact = s.view.contacts.find(p => p.kind === "bearing" || Number.isFinite(p.x) && Number.isFinite(p.y));
           return { time: s.view.time, layer: contact?.layer,
-            shipId: contact && s.view.own.find(ship => ship.layer === contact.layer && ship.alive)?.id };
+            shipId: contact && s.view.own.find(ship => ship.layer === contact.layer && ship.alive &&
+              (ship.contactPictureOwnerId ?? ship.id) === contact.ownerId)?.id };
         });
         if (observed.shipId) {
           c.recordedTime = observed.time; c.recordedLayer = observed.layer; c.recordedShip = observed.shipId;
@@ -121,7 +120,7 @@ module.exports = {
       if (!c.recordedTime) await c.saveJSON("missing-evidence", await c.api("a"));
       c.assert.ok(c.recordedTime, "real own evidence was delivered before the recorded cursor boundary");
       await c.page.locator("#map").focus(); await c.press(String(c.recordedLayer));
-      await c.page.selectOption("#mapObject", c.recordedShip); await c.ready();
+      await findMapObject(c.page, c.recordedShip); await c.ready();
       c.liveFireControl = await c.page.locator("#fireControlStatus").evaluate(el => ({ hidden: el.hidden, text: el.textContent }));
       c.before = await facts(c); c.posts = []; c.page.on("request", c.observePosts);
     }, shot: true },
@@ -133,15 +132,15 @@ module.exports = {
       const past = await c.page.evaluate(() => {
         const s = window.__systemUI.state;
         return { epoch: s.mapEpoch, time: s.timeView.time, contacts: s.timeView.contacts, ghosts: s.bodyGhosts,
-          rays: s.timeView.relic?.bearings || [], labels: s.labelBounds.map(l => l.text),
+          rays: s.timeView.relic?.bearings || [],
           trail: s.timeView.own.find(p => s.selected.has(p.id))?.trail || [], camera: s.camera };
       });
       c.assert.ok(past.time <= past.epoch);
       c.assert.ok(past.contacts.every(t => (t.deliveredAt ?? t.receivedAt ?? past.time) <= past.epoch));
       c.assert.ok(past.rays.every(r => r.receivedAt <= past.epoch)); c.assert.deepEqual(past.ghosts, []);
-      c.assert.ok(past.contacts.some(p => p.layer === c.recordedLayer && Number.isFinite(p.x)),
-        "recorded mode visibly retains earlier delivered ranged contact evidence");
-      c.assert.ok(past.labels.some(l => /recorded/i.test(l)));
+      c.assert.ok(past.contacts.some(p => p.layer === c.recordedLayer && (p.kind === "bearing" || Number.isFinite(p.x))),
+        "recorded mode retains earlier delivered bearings or tracks");
+      c.assert.match(await c.page.textContent("#playbackNotice"), /Viewing recorded turn/);
       c.assert.equal(await c.page.isVisible("#fireControlStatus"), false, "recorded geometry does not show current fire-control feedback");
       await c.saveJSON("recorded-evidence", past);
       c.assert.ok(past.trail.length > 1, "recorded navigation contains an actual earlier own track");

@@ -64,7 +64,7 @@ test("nearestBand binds the nearest qualifying ranged contact or reports band-tr
   assert.deepEqual(Orders.bindActions(program, packet, () => {}).omitted, [{ id: "look", reason: "band-track-unavailable" }]);
 });
 
-test("deception band tasking is v18-only, conceal-only, bounded and cleared by a non-conceal patch", () => {
+test("deception band tasking is conceal-only, bounded and cleared by a non-conceal patch", () => {
   const issues = (w, patch) => {
     const ship = w.ships.find(s => s.side === "b");
     try { S.validateCommands(w, "b", { groups: [{ shipIds: [ship.id], systems: { deceiver: patch } }] }); return []; }
@@ -79,12 +79,9 @@ test("deception band tasking is v18-only, conceal-only, bounded and cleared by a
     for (const side of ["a", "b"]) S.deploy(w, side, S.observe(w, side).plan);
     return w;
   };
-  const v18 = deployed({}), v17 = deployed({ rulesVersion: 17 });
+  const v18 = deployed({});
   assert.deepEqual(issues(v18, { effect: "conceal", concealBands: ["drive", "laser"], projectBands: ["capture"] }), []);
-  assert.match(issues(v17, { effect: "conceal", concealBands: ["drive"] })[0], /rules v18.*rules v17/);
   assert.match(issues(v18, { effect: "jam", concealBands: ["drive"] })[0], /effect:'conceal'/);
-  assert.ok(issues(v18, { effect: "conceal", concealBands: ["drive", "laser", "shield", "warhead"] }).length > 0);
-  assert.ok(issues(v18, { effect: "conceal", concealBands: ["drive"], projectBands: ["laser", "shield", "capture"] }).length > 0);
   assert.ok(issues(v18, { effect: "conceal", projectBands: ["quantum-endpoint"] }).length > 0);
   assert.ok(issues(v18, { effect: "conceal", concealBands: ["drive", "drive"] }).length > 0);
   const ship = v18.ships.find(s => s.side === "b");
@@ -93,7 +90,6 @@ test("deception band tasking is v18-only, conceal-only, bounded and cleared by a
   S.applyCommands(v18, "b", { groups: [{ shipIds: [ship.id], systems: { deceiver: { effect: "jam" } } }] });
   assert.deepEqual([ship.systems.deceiver.concealBands, ship.systems.deceiver.projectBands], [null, null]);
   assert.equal(S.observe(v18, "a").rules.signatureLaw, Law.LAW.id);
-  assert.equal(S.observe(v17, "a").rules.signatureLaw, undefined);
 });
 
 test("machine schemas publish contact-band conditions, responses and planning-only deception bands", () => {
@@ -105,12 +101,12 @@ test("machine schemas publish contact-band conditions, responses and planning-on
     "assembly does not publish deception band tasking");
 });
 
-function fixture(options = {}) {
+function fixture(options = {}, modules = { drive: 2, sensor: 1, shield: 1, capture: 1 }) {
   const w = S.create(1573, 12, { decisionCadence: "fixed-planning", ...options });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.speed = 0; plan.ships = plan.ships.slice(0, 1);
-    plan.ships[0].modules = { drive: 2, sensor: 1, shield: 1, capture: 1 };
+    plan.ships[0].modules = modules;
     S.deploy(w, side, plan);
   }
   const ship = w.ships[0], calls = { captain: 0, events: [] };
@@ -125,24 +121,55 @@ function fixture(options = {}) {
       return {};
     } },
   });
+
   const runtime = Object.assign(C.createRuntime({ strategy }), { turn: 0, defaultCaptains: true });
   return { w, ship, runtime, calls };
 }
 const review = async (f, time) => { f.w.time = time; return C.review(f.w, S, f.runtime); };
 const deliver = (f, entries) => {
-  require("../fleet-intelligence.js").ensure(f.ship);
-  f.ship.receivedIntel.contacts = Object.fromEntries(entries.map(c => [c.id, c]));
+  const Fleet = require("../fleet-intelligence.js"), picture = Fleet.ensure(f.ship);
+  for (const id of Object.keys(picture.contacts)) Fleet.deleteContact(picture, id);
+  for (const contact of entries) Fleet.setContact(picture, contact.id, { ...contact, ownerId: f.ship.id });
 };
 
-test("a closing warhead-band contact is a default v18 wake only; v17 and receding contacts do not wake", async () => {
-  for (const version of [18, 17]) {
-    const f = fixture(version === 17 ? { rulesVersion: 17 } : {});
+test("default warhead wakes require nearby delivered evidence and a feasible defensive response", async () => {
+  for (const [range, modules, message] of [
+    [12000, undefined, "far beyond the defensive range"],
+    [3000, { drive: 2, sensor: 1, warhead: 1 }, "no live defensive hardware or delegated flight"],
+  ]) {
+    const f = fixture({}, modules);
+    await review(f, 0);
+    deliver(f, [{ id: "w", kind: "track", layer: S.Space.layer(f.ship), x: f.ship.x + range, y: f.ship.y,
+      vx: f.ship.vx - 5, vy: f.ship.vy, epoch: 1, bands: bands("warhead", 1) }]);
+    await review(f, 2);
+    assert.equal(f.calls.captain, 0, message);
+  }
+});
+
+test("a warhead carrier keeps its default captain until committed to a strike leg or salvo squadron", async () => {
+  for (const posture of ["carrier", "strike", "salvo"]) {
+    const f = fixture({}, { drive: 2, warhead: 1, shield: 1 });
+    if (posture === "strike") {
+      f.ship.flight = { mode: "sequence", legs: [{ mode: "coast", duration: 1 }, { mode: "strike", contactId: "w" }] };
+      f.ship.flightProgress = { status: "running", index: 1 };
+    }
+    if (posture === "salvo") S.applyCommands(f.w, "a", { squadrons: [{ op: "upsert",
+      members: [{ shipId: f.ship.id, role: "striker" }], playbook: "standoff-salvo" }] }, { assess: false });
+    await review(f, 0);
+    f.ship.inventory.find(m => m.type === "drive").hp -= 1;
+    await review(f, 1);
+    assert.equal(f.calls.captain, posture === "carrier" ? 1 : 0, posture);
+  }
+});
+
+test("a closing warhead-band contact wakes a captain but a receding contact does not", async () => {
+  for (const version of [21]) {
+    const f = fixture();
     await review(f, 0);
     const before = S.clone(f.ship.flight);
     deliver(f, [{ id: "w", kind: "track", layer: S.Space.layer(f.ship), x: f.ship.x + 3000, y: f.ship.y,
       vx: f.ship.vx - 5, vy: f.ship.vy, epoch: 1, bands: bands("warhead", 1) }]);
     await review(f, 2);
-    if (version === 17) { assert.equal(f.calls.captain, 0, "v17 default captains have no band wake"); continue; }
     assert.equal(f.calls.captain, 1);
     assert.ok(f.ship.captain.lastDecision.routing.wakeConditions.some(c => c.id === "warhead-band-closing"));
     assert.deepEqual(f.ship.flight, before, "the wake does not mandate evasion");

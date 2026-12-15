@@ -4,6 +4,48 @@
   else root.CbeamsCaptainSchema = api;
 })(typeof globalThis === "object" ? globalThis : this, function () {
   "use strict";
+  const DEFAULT_MD1_TURN_LIMIT = 10, DEFAULT_MD1_RESERVE = 3;
+  const DEFAULT_MD1_RESERVE_SIGNALS = Object.freeze([
+    "incoming-beams", "damage", "capability-lost", "shield-low", "flight-failed", "cargo",
+  ]);
+  const MD1_RESERVE_SIGNALS = Object.freeze([...DEFAULT_MD1_RESERVE_SIGNALS,
+    "contact-within", "contact-band", "navigation-danger", "doctrine-fault", "orders", "flight-complete",
+  ]);
+  function md1Policy(program, limit = DEFAULT_MD1_TURN_LIMIT) {
+    return { limit, reserve: Math.min(limit, program?.watch?.reserveDecisions ?? DEFAULT_MD1_RESERVE),
+      reserveSignals: program?.watch?.reserveSignals ?? DEFAULT_MD1_RESERVE_SIGNALS };
+  }
+  const watchAxisPattern = "^[a-z][a-z0-9-]{0,23}$";
+  function orderAxis(orders) {
+    const keys = Object.keys(orders || {});
+    if (keys.length !== 1) return "action";
+    if (keys[0] === "doctrine" || keys[0] === "flight") return keys[0];
+    if (keys[0] !== "systems") return "action";
+    const systems = Object.keys(orders.systems || {});
+    if (systems.length !== 1) return "action";
+    return ({ laser: "target", deceiver: "ew", sensor: "sensor", shield: "shield" })[systems[0]] || "action";
+  }
+  function optionAxis(option) {
+    if (option.axis) return option.axis;
+    if (option.doctrine !== undefined) return "doctrine";
+    if (option.change) return orderAxis(option.change);
+    const verb = option.action?.verb;
+    if (["laser-target", "laser", "weapons-free"].includes(verb)) return "target";
+    if (verb === "hold-fire") return "posture";
+    if (verb === "point") return orderAxis({ systems: { [option.action.system]: {} } });
+    if (verb?.startsWith("sensor")) return "sensor";
+    if (verb?.startsWith("shield")) return "shield";
+    if (verb?.startsWith("deceiver")) return "ew";
+    if (["evade", "coast", "orbit", "rendezvous", "intercept", "tail", "escape", "resume", "screen",
+      "rejoin", "break-off", "abandon-capture", "resume-capture"].includes(verb)) return "flight";
+    return "action";
+  }
+  function watchAxes(watch) {
+    const options = watch?.options || [], verbs = watch?.verbs || [];
+    if (!options.some(o => o.axis !== undefined || o.doctrine !== undefined)) return [];
+    return [...new Set([...options.map(optionAxis), ...verbs.flatMap(verb => verb === "point" ?
+      ["target", "sensor", "shield"] : [optionAxis({ action: { verb } })])])];
+  }
   const copy = v => {
     if (v === null || typeof v !== "object") return v;
     if (Array.isArray(v)) return v.map(copy);
@@ -17,33 +59,37 @@
   const MissionLedger = typeof module === "object" && module.exports ? require("./mission-ledger.cjs") : null;
   const Primitives = typeof module === "object" && module.exports ? require("./system-primitives.js") : null;
 
-  const presets = ["excavate-under-fire", "escort", "strike", "picket", "hold-and-defend", "withdraw", "sustained-cover", "evade-and-shield", "evade-on-fire", "evade-and-return", "depletion-under-fire", "shield-on-fire", "hold-site", "hold-station", "clear-fire-lane", "launch-on-threat", "range-the-shooter", "payload-defense", "protected-terminal", "steady-shield", "heat-guard", "fire-quality", "cold-hunter", "mutual-aid"];
+  const presets = ["excavate-under-fire", "escort", "strike", "picket", "hold-and-defend", "withdraw", "sustained-cover", "evade-and-shield", "evade-on-fire", "withdraw-on-fire", "escape-on-pickup", "evade-and-return", "depletion-under-fire", "shield-on-fire", "hold-site", "hold-station", "clear-fire-lane", "launch-on-threat", "range-the-shooter", "payload-defense", "protected-terminal", "steady-shield", "heat-guard", "fire-quality", "cold-hunter", "mutual-aid", "extractor-evac", "armed-escort"];
   // Deterministic presets need no Decision1 watch or model compilation when orders text is omitted.
-  const deterministicPresets = ["evade-and-shield", "evade-on-fire", "evade-and-return", "depletion-under-fire", "shield-on-fire", "hold-site", "hold-station", "clear-fire-lane", "launch-on-threat", "range-the-shooter", "payload-defense", "protected-terminal", "steady-shield", "heat-guard", "fire-quality", "cold-hunter", "mutual-aid"];
+  const deterministicPresets = ["evade-and-shield", "evade-on-fire", "withdraw-on-fire", "escape-on-pickup", "evade-and-return", "depletion-under-fire", "shield-on-fire", "hold-site", "hold-station", "clear-fire-lane", "launch-on-threat", "range-the-shooter", "payload-defense", "protected-terminal", "steady-shield", "heat-guard", "fire-quality", "cold-hunter", "mutual-aid", "extractor-evac", "armed-escort"];
   const quickPresets = deterministicPresets.filter(name =>
     !["evade-and-return", "hold-station", "fire-quality", "cold-hunter"].includes(name));
   // Composable safety add-ons: never suggested as a substitute defence for missing hardware.
   const addOnPresets = ["heat-guard", "depletion-under-fire", "mutual-aid"];
   const presetOrders = {
-    "evade-and-shield": "Deterministic evade-and-shield reflexes only: face shields toward received fire and choose the body-clear escape with the best delivered-threat separation before shield reserve exhaustion; no model officers.",
-    "mutual-aid": "Offer receiver-local forecast-checked rescue to an authenticated drive-loss distress; rendezvous, couple and merge into this powered hull only after the stranded captain assigns it. Preserve prior flight/clocks or take public-surface recovery; no model officers.",
-    "evade-on-fire": "Deterministic evade-on-fire: bounded lateral burn on received beams or own damage using fresh receiver-local direction only, then resume prior flight with its clocks; no shield writes or model officers.",
-    "evade-and-return": "Opt-in bounded evade-and-return on the commander-selected delivered-evidence trigger. Admit only a useful escape and feasible saved-task return within displacement, duration, heat, public-clearance and objective-cost limits; no survival promise, shield writes or model officers.",
-    "depletion-under-fire": "Opt-in lateral evasion when own observed module losses or a low shield bank coincide with sustained received fire; body-clear forecast, delegated departure and objective limits apply; no model or new authority.",
-    "shield-on-fire": "Deterministic shield-on-fire: face all determinable shield arcs toward fresh own received fire, laser-synchronized by default; restore exact prior settings after quiet; flight/capture unchanged; no model.",
-    "hold-site": "Deterministic hold-site: face all determinable shield arcs toward fresh own received fire on beams, damage or low bank, laser-synchronized on armed hulls; restore exact prior settings after quiet; flight/capture unchanged; no model.",
-    "hold-station": "Hold the commander-selected station; lasers auto with the selected priority; shields sync-open with lasers even under fire (steady without lasers); no model officers.",
-    "clear-fire-lane": "Clear a friendly-blocked firing lane with a bounded rated lateral burn; preserve capture and resume prior flight/clocks; no model officers.",
-    "launch-on-threat": "Launch a payload strike on delivered protected-hull fire/damage or a nearby delivered enemy ranged track; ordinary guidance and fuse rules; no model officers.",
-    "range-the-shooter": "Temporarily cue fresh received-fire bearings or widen/search a lost delivered sensor cue; preserve independent search, restore prior settings; no model officers.",
-    "payload-defense": "Deterministic payload-defense: on a fresh delivered closing track with band evidence, track it with lasers (explicit commander lists protected), face shields toward it and optionally burn clear; hold while it persists, then restore prior settings; capture clocks unchanged; no model.",
-    "protected-terminal": "Protect the assigned strike: passive sensors, no laser/shield emission or jamming, narrow target-facing concealment. Jink only on fresh own received fire or damage, then resume the saved terminal leg/clocks; ordinary fuse/arming rules. Nearby tracks or active emitters do not prove tracking. No model.",
-    "steady-shield": "Deterministic steady-shield for laserless hulls: face shields toward fresh received fire, else the most urgent fresh delivered track; restore prior settings when quiet; flight, sensors and capture unchanged; no attack actions; no model.",
-    "heat-guard": "Deterministic heat-guard: when own drive heat reaches heatAbove on an emergency-power flight, re-issue the same flight at rated power keeping its clocks (optionally coast if that cannot validate); recorded and reported; no model officers.",
-    "fire-quality": "Opt-in fire-quality: after consecutive poor/occluded own firing forecasts for the authored dwell, try only authored actions in order on named modules; bounded temporary writes restore unless superseded. No laser energy reserve or survival guarantee; no model.",
-    "cold-hunter": "Opt-in cold-hunter: keep named lasers withheld until fresh delivered hypotheses meet authored isolation, sigma, closing/range and ordinary fire gates. Named sensors stay passive until actual own first fire; never activate automatically. No model."
+    "evade-and-shield": "Deterministic evade-and-shield reflexes: face shields toward received fire and choose the body-clear escape with the best delivered-threat separation before shield reserve exhaustion.",
+    "mutual-aid": "Offer receiver-local forecast-checked rescue to an authenticated drive-loss distress; rendezvous, couple and merge into this powered hull only after the stranded captain assigns it. Preserve prior flight/clocks or take public-surface recovery.",
+    "evade-on-fire": "Deterministic evade-on-fire: bounded lateral burn on received beams or own damage using fresh receiver-local direction only, then resume prior flight with its clocks; no shield writes.",
+    "withdraw-on-fire": "Open range on new own damage or an optional low shield reserve. Choose a body-clear burn using received fire or a fresh delivered track. Do not return unless requested.",
+    "escape-on-pickup": "Once per confirmed own pickup in layer zero, leave on a body-clear outward escape heading. Requires operational capture hardware and drive.",
+    "evade-and-return": "Opt-in bounded evade-and-return on the commander-selected delivered-evidence trigger. Admit only a useful escape and feasible saved-task return within displacement, duration, heat, public-clearance and objective-cost limits; no survival promise or shield writes.",
+    "depletion-under-fire": "Opt-in lateral evasion when own observed module losses or a low shield bank coincide with sustained received fire; body-clear forecast, delegated departure and objective limits apply; no new authority.",
+    "shield-on-fire": "Deterministic shield-on-fire: face all determinable shield arcs toward fresh own received fire, laser-synchronized by default; restore exact prior settings after quiet; flight/capture unchanged.",
+    "hold-site": "Deterministic hold-site: face all determinable shield arcs toward fresh own received fire on beams, damage or low bank, laser-synchronized on armed hulls; restore exact prior settings after quiet; flight/capture unchanged.",
+    "extractor-evac": "Face steady shields toward delivered threats. Hold capture unless reserve is critical or internal damage occurs and emergency departure was delegated.",
+    "armed-escort": "Face laser-synchronized shields toward delivered threats and temporarily widen or re-cue a stale narrow sensor track; retain flight and weapons orders.",
+    "hold-station": "Hold the commander-selected station; lasers auto with the selected priority; shields sync-open with lasers even under fire (steady without lasers).",
+    "clear-fire-lane": "Clear a friendly-blocked firing lane with a bounded rated lateral burn; preserve capture and resume prior flight/clocks.",
+    "launch-on-threat": "Launch a payload strike on delivered protected-hull fire/damage or a nearby delivered enemy ranged track; ordinary guidance and fuse rules.",
+    "range-the-shooter": "Temporarily cue fresh received-fire bearings or widen/search a lost delivered sensor cue; preserve independent search, restore prior settings.",
+    "payload-defense": "Deterministic payload-defense: on a fresh delivered closing track with band evidence, direct lasers toward it, face shields and optionally burn clear; hold while it persists, then restore prior settings; capture clocks unchanged.",
+    "protected-terminal": "Protect the assigned strike: passive sensors, no laser/shield emission or jamming, narrow target-facing concealment. Jink only on fresh own received fire or damage, then resume the saved terminal leg/clocks; ordinary fuse/arming rules. Nearby tracks or active emitters do not prove tracking.",
+    "steady-shield": "Deterministic steady-shield for laserless hulls: face shields toward fresh received fire, else the most urgent fresh delivered track; restore prior settings when quiet; flight, sensors and capture unchanged; no attack actions.",
+    "heat-guard": "Deterministic heat-guard: when own drive heat reaches heatAbove on an emergency-power flight, re-issue the same flight at rated power keeping its clocks (optionally coast if that cannot validate); recorded and reported.",
+    "fire-quality": "Opt-in fire-quality: after consecutive poor/occluded own firing forecasts for the authored dwell, try only authored actions in order on named modules; bounded temporary writes restore unless superseded. No laser energy reserve or survival guarantee.",
+    "cold-hunter": "Opt-in cold-hunter: keep named lasers withheld until fresh delivered hypotheses meet authored isolation, sigma, closing/range and ordinary fire gates. Named sensors stay passive until actual own first fire; never activate automatically."
   };
-  const reflexOrders = "Deterministic prepared responses only: each acts on its own trigger and changes only its named fields; no model officers.";
+  const reflexOrders = "Deterministic prepared responses: each acts on its own trigger and changes only its named fields.";
   const defaultOrders = "Execute assigned flight and system orders; retain them unless an authorized contingency applies.";
   const holdOrders = "Retain assigned orders; model captains disabled by commander.";
   const defaultCaptainOrders = "No commander text orders for this hull. Keep the assigned flight and systems unless this receiver's " +
@@ -53,10 +99,21 @@
 
   const components = program => Array.isArray(program?.preset) ? program.preset : program?.preset ? [program.preset] : [];
   const deterministicOrders = program => components(program).map(name => presetOrders[name]).join("\n");
+  function matchesGeneratedOrders(orders, generated) {
+    if (orders === generated) return true;
+    if (!/no model|No model|or model officers/.test(orders)) return false;
+    // Older saved programs retain their generated text and compiled provenance.
+    return orders.replace(/(reflexes|prepared responses) only:/g, "$1:")
+      .replace(/promise, shield writes or model officers\./g, "promise or shield writes.")
+      .replace(/ or model officers\.|; no model(?: officers)?\./g, ".")
+      .replace(/ No model\./g, "")
+      .replace(/no model or new authority/g, "no new authority") === generated;
+  }
   function tacticalBriefing(program) {
     if (program?.briefing) return program.briefing;
     const orders = program?.orders;
-    return orders && ![defaultOrders, defaultCaptainOrders, holdOrders, reflexOrders, deterministicOrders(program)].includes(orders) ? orders : null;
+    return orders && ![defaultOrders, defaultCaptainOrders, holdOrders].includes(orders) &&
+      !matchesGeneratedOrders(orders, reflexOrders) && !matchesGeneratedOrders(orders, deterministicOrders(program)) ? orders : null;
   }
   function standingOrders() {
     return { orders: defaultOrders, reviewSeconds: 30, responses: [],
@@ -64,22 +121,34 @@
   }
   function defaultProgram(program) {
     return (!program || program.orders === defaultOrders) && !program?.watch &&
-      !program?.responses?.length && program?.mode !== "hold";
+      !program?.responses?.length && !program?.doctrines?.length && !program?.preset &&
+      program?.authoritySource !== "explicit" && program?.mode !== "hold";
   }
   function programRouting(program, capabilities) {
-    const watch = !!program?.watch, held = program?.mode === "hold";
-    const defaultCaptain = defaultProgram(program) && !!capabilities?.conversation;
-    return { mode: held ? "hold/no-captain" : defaultCaptain ? "captain-default" : watch ? "watch-enabled" : "deterministic",
-      modelEnabled: !held && (watch || defaultCaptain) };
+    const watch = !!program?.watch, held = program?.mode === "hold", deterministicOnly = !!capabilities?.deterministicOnly;
+    const exceptionFallback = !held && !!capabilities?.conversation && !deterministicOnly;
+    return { mode: deterministicOnly ? "deterministic-only" : held ? "hold/no-captain" :
+      exceptionFallback && defaultProgram(program) ? "captain-default" : watch ? "watch-enabled" : "deterministic",
+      exceptionFallback, modelEnabled: !held && !deterministicOnly && (exceptionFallback || watch && capabilities?.choice !== false) };
+  }
+  function deterministicProgram(program) {
+    const orders = program?.orders;
+    if (!orders) return false;
+    const names = components(program);
+    return names.length ? names.every(name => deterministicPresets.includes(name)) &&
+      matchesGeneratedOrders(orders, deterministicOrders(program)) : matchesGeneratedOrders(orders, reflexOrders);
+  }
+  function watchDecisionSeconds(program) {
+    return program.watch?.decisionSeconds ??
+      (deterministicProgram(program) ? Math.max(program.reviewSeconds, 30) : program.reviewSeconds);
   }
   function needsCompile(program) {
     return !!program?.orders && program.mode !== "hold" && !program.compiled && program.orders !== defaultOrders &&
-      program.orders !== defaultCaptainOrders &&
-      !(components(program).length && components(program).every(name => deterministicPresets.includes(name)) &&
-        program.orders === deterministicOrders(program)) &&
-      !(!program.preset && program.orders === reflexOrders);
+      program.orders !== defaultCaptainOrders && !deterministicProgram(program);
   }
-  function programClass(program, { compilation, conversation, compiler, installed = false } = {}) {
+  // An installed program without a compilation record is never pending planning compile.
+  function programClass(program, { compilation, conversation, compiler, installed = false, deterministicOnly = false } = {}) {
+    if (deterministicOnly) conversation = false;
     const reflexes = program?.responses?.length || 0, held = program?.mode === "hold";
     const options = held ? 0 : program?.watch?.options?.length || 0, wakes = held ? 0 : program?.watch?.wakeWhen?.length || 0;
     const status = compilation?.status;
@@ -92,39 +161,47 @@
       program?.watch ? "md1-watch" :
       reflexes || program?.doctrines?.length || components(program).some(name => deterministicPresets.includes(name)) ? "deterministic" :
       conversation === true ? "captain-default" : "core";
+    const exceptionFallback = !held && conversation === true;
+    const posture = held ? "Hold (commander only)" : deterministicOnly ? "Deterministic only" :
+      tier === "md1-watch" ? `Contact watch (MD-1 + Luna${conversation === false ? " offline" : ""})` :
+      conversation === false ? "Standing (model officers offline)" : "Standing (MD-1 + Luna)";
     const r = `${reflexes} reflex${reflexes === 1 ? "" : "es"}`;
     const line = {
-      hold: `hold/no-captain: no model wakes; ${r}${reflexes ? " act only on their triggers" : ""}`,
+      hold: `${posture}; no model wakes; ${r}${reflexes ? " act only on their triggers" : ""}`,
       "prose-pending-compile": compile === "unavailable" ?
         "prose cannot compile: no captain compiler is configured; use responses, preset evade-and-shield without orders, or hold" :
         compile === "pending-validate" ?
         "prose pending compile: validate_draft compiles it; installed flight, systems and reflexes act until a compiled program is sealed" :
         "prose compilation pending; installed flight, systems and reflexes act now",
-      "md1-watch": `MD-1 watch: ${options} option${options === 1 ? "" : "s"}, ${wakes} wake${wakes === 1 ? "" : "s"}; ${r}`,
-      deterministic: `deterministic: ${r}; no model consult`,
-      "captain-default": "captain-default: systems only; navigation not delegated; wakes on material own events",
-      core: "core only: no reflexes, watch or captain",
+      "md1-watch": `${posture}: ${options} option${options === 1 ? "" : "s"}, ${wakes} wake${wakes === 1 ? "" : "s"}; ${r}`,
+      deterministic: `${posture}: ${r}`,
+      "captain-default": `${posture}: systems only; navigation not delegated; wakes on material own events`,
+      core: posture,
     }[tier];
-    return { tier, compile, reflexes, options, wakes, modelWakes: ["md1-watch", "prose-pending-compile", "captain-default"].includes(tier),
-      line };
+    return { tier, compile, reflexes, options, wakes, exceptionFallback, posture,
+      modelWakes: !deterministicOnly && (exceptionFallback || tier === "md1-watch" || tier === "prose-pending-compile"), line };
   }
   function presetParams(name) {
+    if (name === "extractor-evac") return ["allowFlightChange"];
+    if (name === "armed-escort") return [];
     if (name === "mutual-aid") return ["maxDetourKm", "maxAwaySeconds", "minClearanceKm", "maxPower", "emergencyPower", "abandonCapture"];
     if (name === "fire-quality") return ["moduleIds", "contactIds", "probabilityFloor", "belowSeconds", "maxGapSeconds", "maxAgeSeconds",
-      "actions", "sensorModuleIds", "width", "allowCueOverride", "allowScheduleOverride", "lateral", "allyIds", "duration", "cooldown", "maxCount"];
+      "actions", "sensorModuleIds", "width", "lateral", "allyIds", "duration", "cooldown", "maxCount"];
     if (name === "cold-hunter") return ["moduleIds", "sensorModuleIds", "contactIds", "isolationKm", "maxSigmaKm", "rangeKm",
       "minClosingKmS", "maxAgeSeconds", "allowSingleContact", "cooldown", "maxCount"];
     if (name === "evade-and-return") return ["trigger", "shieldFraction", "shieldBasis", "contactBand", "budget",
       "power", "duration", "cooldown", "maxCount", "allowFlightChange", "whileExtracting", "preserveWorkerId"];
     if (name === "clear-fire-lane") return ["power", "maxSeconds", "cooldown", "maxCount", "allowFlightChange"];
     if (name === "launch-on-threat") return ["protectedIds", "point", "rangeKm", "maxAgeSeconds", "horizon", "fuseRadius", "fuseMaxSigma", "fuseMaxAge", "arm", "armRange", "cooldown", "maxCount", "allowFlightChange"];
-    if (name === "range-the-shooter") return ["duration", "duty", "width", "active", "allowScheduleOverride", "allowCueOverride", "cooldown", "maxCount", "reacquire", "maxWidth", "groupIds"];
+    if (name === "range-the-shooter") return ["duration", "duty", "width", "active", "cooldown", "maxCount", "reacquire", "maxWidth", "groupIds"];
     if (name === "payload-defense") return ["band", "requireBands", "minConfidence", "rangeKm", "maxAgeSeconds", "minClosingKmS", "ttcaSeconds", "missKm",
       "laser", "shield", "evade", "power", "evadeSeconds", "duration", "cooldown", "maxCount", "allowFlightChange", "urgentThreatFallback", "uncertaintySigma", "weakPayloadFallback", "return"];
     if (name === "protected-terminal") return ["width", "concealBands", "maxAgeSeconds", "power", "evadeSeconds", "cooldown", "maxCount", "allowFlightChange"];
     if (name === "steady-shield") return ["maxAgeSeconds", "rangeKm", "duration", "cooldown", "maxCount"];
     if (name === "heat-guard") return ["heatAbove", "fallback"];
-    if (name === "evade-on-fire") return ["power", "duration", "cooldown", "maxCount", "allowFlightChange", "whileExtracting", "preserveWorkerId"];
+    if (name === "evade-on-fire") return ["power", "duration", "cooldown", "maxCount", "allowFlightChange", "whileExtracting", "preserveWorkerId", "direction", "return"];
+    if (name === "withdraw-on-fire") return ["minHpLoss", "shieldFraction", "shieldBasis", "evadeSeconds", "allowFlightChange", "whileExtracting", "return", "shield"];
+    if (name === "escape-on-pickup") return ["heading", "allowFlightChange"];
     if (name === "depletion-under-fire") return ["depletion", "power", "duration", "cooldown", "maxCount", "allowFlightChange", "whileExtracting", "preserveWorkerId"];
     if (name === "hold-station") return ["bodyId", "friendlyId", "offset", "priority"];
     if (name === "shield-on-fire") return ["clearSeconds", "shieldMode", "facing"];
@@ -134,20 +211,6 @@
     return [...(name === "excavate-under-fire" ? ["bodyId"] : name === "hold-and-defend" ? ["point", "bodyId"] : name === "escort" ? ["friendlyId", "evadeSeconds"] :
       name === "strike" ? ["contactId", "rangeKm", "horizon", "evadeSeconds"] :
         name === "withdraw" ? ["point", "bodyId"] : ["point", "bodyId", "evadeSeconds"]), "hpLossFraction", "shieldFraction", "shieldBasis", "threatRangeKm", "shieldMode"];
-  }
-
-  function commanderSensorCues(own) {
-    const hull = own.systems?.sensor || {}, owners = own.systemOwners?.sensor || {};
-    return (own.inventory || []).filter(m => m.type === "sensor" && m.hp > 0).flatMap(m => {
-      const group = hull.groups?.find(g => g.moduleIds?.includes(m.id));
-      const effective = { ...hull, ...group, ...m.mission };
-      const sources = [{ settings: m.mission, owner: m.missionOwners?.targetId, scope: "module" },
-        { settings: group, owner: owners.groups, scope: "group" }, { settings: hull, owner: owners.targetId, scope: "hull" }];
-      const cue = sources.find(s => s.settings && Object.hasOwn(s.settings, "targetId"));
-      const owner = cue?.owner || { kind: "commander", source: "configured-cue" };
-      return effective.mode === "track" && effective.targetId && owner.kind === "commander" ?
-        [{ moduleId: m.id, targetId: effective.targetId, scope: cue.scope, owner: copy(owner) }] : [];
-    });
   }
 
   const ESCAPE_BEARING_FRESH_SECONDS = 30, ESCAPE_CLOSING_TOLERANCE_KM = 50;
@@ -368,6 +431,12 @@
         forecast?.status === "blocked" ? { reason: forecast.reason } : {}) };
   }
 
+  function doctrineSummaries(program, state) {
+    const active = state?.active ?? program?.doctrine;
+    return (program?.doctrines || []).map(({ id, description }) =>
+      ({ id, active: id === active, ...(description !== undefined ? { description } : {}) }));
+  }
+
   function commandFor(shipId, orders) {
     const { captain, messages, separations, doctrine, patternDirectives, ...patch } = orders;
     return { groups: [{ shipIds: [shipId], ...patch },
@@ -377,11 +446,13 @@
   }
 
   return {
-    policyHash, commanderSensorCues, presets, deterministicPresets, quickPresets, addOnPresets,
+    DEFAULT_MD1_TURN_LIMIT, DEFAULT_MD1_RESERVE, DEFAULT_MD1_RESERVE_SIGNALS, MD1_RESERVE_SIGNALS, md1Policy,
+    watchAxisPattern, orderAxis, optionAxis, watchAxes,
+    policyHash, presets, deterministicPresets, quickPresets, addOnPresets,
     presetOrders, reflexOrders, defaultOrders, holdOrders, defaultCaptainOrders, tacticalBriefing,
-    standingOrders, components, deterministicOrders, defaultProgram, programRouting, needsCompile,
+    standingOrders, components, deterministicOrders, deterministicProgram, watchDecisionSeconds, defaultProgram, programRouting, needsCompile,
     programClass, presetParams, ESCAPE_BEARING_FRESH_SECONDS, ESCAPE_CLOSING_TOLERANCE_KM, shieldBases,
     RETURN_DEFAULTS, RETURN_LIMITS, returnLimits, returnProblem, returnSpec, returnLabel,
-    objectiveWork, escapeRank, savedReturn, resumeSummary, commandFor
+    objectiveWork, escapeRank, savedReturn, resumeSummary, doctrineSummaries, commandFor
   };
 });

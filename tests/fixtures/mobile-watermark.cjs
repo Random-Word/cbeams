@@ -1,7 +1,7 @@
 "use strict";
 const S = require("../../system-model.js"), Fleet = require("../../fleet-intelligence.js");
 function run(batched, inspect) {
-  const w = S.create(1573, 12, { rulesVersion: 18 });
+  const w = S.create(1573, 12, { rulesVersion: 21 });
   for (const side of ["a", "b"]) S.deploy(w, side, S.initialPlan(side, w.entryBearings[side], w.arrival));
   w.ships = w.ships.filter(ship => ship.side === "a").slice(0, 3);
   if (w.ships.length !== 3) throw Error("Three own observers/receivers required");

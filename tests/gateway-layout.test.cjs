@@ -2,16 +2,17 @@
 const test = require("node:test"), assert = require("node:assert/strict");
 const S = require("../system-model.js");
 const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-8, `${actual} ≠ ${expected}`);
-test("v12 rotates the entire 1↔2 family half a sector, with distinct physical L1 endpoints on every ring", () => {
-  assert.equal(S.RULES.version, 20);
+test("v21 interleaves both gateway families on eight shared radial spokes", () => {
+  assert.equal(S.RULES.version, 21);
+  assert.equal(S.RULES.gatewayLayout, "radial-interleaved-v1");
+  assert.deepEqual(S.Space.SCALES, [1, .25, .0625]);
   assert.equal(S.Space.GATEWAYS.length, 48);
   assert.deepEqual([0, 1, 2].map(n => S.Space.gateways(n).length), [24, 48, 24]);
   for (let sector = 0; sector < 8; sector++) for (let ring = 0; ring < 3; ring++) {
-    const base = [450000, 1500000, 3250000][ring];
     const down = S.Space.GATEWAYS.find(g => g.id === `gate-0-1-${ring}-${sector}`);
     const up = S.Space.GATEWAYS.find(g => g.id === `gate-1-2-${ring}-${sector}`);
-    for (const [g, angle, radius] of [[down, sector * Math.PI / 4, base],
-      [up, sector * Math.PI / 4 + Math.PI / 8, base + (ring === 2 ? -20000 : 20000)]]) {
+    const angle = sector * Math.PI / 4;
+    for (const [g, radius] of [[down, [450000, 1500000, 3250000][ring]], [up, [1000000, 2400000, 3450000][ring]]]) {
       close(g.anchor.x, radius * Math.cos(angle)); close(g.anchor.y, radius * Math.sin(angle));
       const a = S.Space.endpoint(g, g.lower), b = S.Space.endpoint(g, g.upper);
       assert.equal(S.Space.destination(g, g.lower), g.upper);
@@ -27,11 +28,14 @@ test("v12 rotates the entire 1↔2 family half a sector, with distinct physical 
       }
     }
     close(Math.atan2(down.anchor.x * up.anchor.y - down.anchor.y * up.anchor.x,
-      down.anchor.x * up.anchor.x + down.anchor.y * up.anchor.y), Math.PI / 8);
+      down.anchor.x * up.anchor.x + down.anchor.y * up.anchor.y), 0);
   }
   const nodes = S.Space.gateways(1);
-  for (const down of nodes.filter(g => g.toLayer === 0)) for (const up of nodes.filter(g => g.toLayer === 2))
-    assert.ok(Math.hypot(down.x - up.x, down.y - up.y) > 45000);
+  let minimum = Infinity;
+  for (let i = 0; i < nodes.length; i++) for (const other of nodes.slice(i + 1))
+    minimum = Math.min(minimum, Math.hypot(nodes[i].x - other.x, nodes[i].y - other.y));
+  assert.ok(minimum > 45000);
+  close(minimum, 25 * S.Space.APERTURE);
   assert.ok(nodes.every(g => g.aperture === 2000));
 });
 test("delivered public gateway endpoints match physics for both sides and do not depend on either seed", () => {
@@ -41,7 +45,7 @@ test("delivered public gateway endpoints match physics for both sides and do not
     for (const side of ["a", "b"]) assert.deepEqual(S.observe(w, side).gateways, expected);
   }
 });
-test("every rotated gateway physically translates in both directions with scaled aperture offsets and unchanged velocity", () => {
+test("every radial gateway physically translates in both directions with scaled aperture offsets and unchanged velocity", () => {
   const w = S.create(1573, 12);
   for (const side of ["a", "b"]) {
     const p = S.observe(w, side).plan; p.ships = p.ships.slice(0, 1); S.deploy(w, side, p);
@@ -77,11 +81,11 @@ test("v19 allied fixes expose a gateway transition at the query epoch across lay
     radius: ship.radius, epoch: 5, accelerationBound: 0, ended: false });
   assert.equal(fix.layer, 1);
 });
-test("the full arrival circle stays within the 900 s × default 240 distance budget of a nearest L2 outer gateway", () => {
+test("the full arrival circle and deployment offsets can reach an outer L2 gate", () => {
   const radius = S.RULES.arrivalRadius * S.Space.scale(2), gates = S.Space.gateways(2).filter(g => g.id.startsWith("gate-1-2-2-"));
   const outer = Math.hypot(gates[0].x, gates[0].y);
   const worst = Math.sqrt(radius ** 2 + outer ** 2 - 2 * radius * outer * Math.cos(Math.PI / 8));
-  assert.ok(worst < S.RULES.strategicTurn * S.RULES.arrivalSpeed);
+  assert.ok(worst < 90000 && worst < S.RULES.strategicTurn * S.RULES.arrivalSpeed);
   // Include exact Voronoi boundaries as well as dense samples across all public arrival quadrants.
   let measured = 0;
   for (let i = 0; i <= 4096; i++) {

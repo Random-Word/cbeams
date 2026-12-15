@@ -2,6 +2,7 @@
 const Fleet = require("./fleet-intelligence.js");
 const Safety = require("./captain-safety.js");
 const Orders = require("./captain-orders.js");
+const Commands = require("./play-commands.js");
 const SystemCore = require("./system-core.js");
 const Topology = require("./module-topology.js");
 const { cloneJSON: copy } = require("./json-snapshot.js");
@@ -37,7 +38,7 @@ function targetHull(packet, report) {
   const hull = { id: fix.id, side: packet.own.side, alive: true, layer: fix.layer,
     x: fix.x + fix.vx * dt, y: fix.y + fix.vy * dt, vx: fix.vx, vy: fix.vy,
     radius: fix.radius, flight: { mode: "coast", startedAt: packet.time },
-    systems: copy(packet.own.systems), inventory: [{ id: `${fix.id}:forecast-mass`, type: "sensor", hp: 1, maxHp: 1,
+    systems: packet.own.systems, inventory: [{ id: `${fix.id}:forecast-mass`, type: "sensor", hp: 1, maxHp: 1,
       mass: report.aid.mass, structureMass: 0, coldSignature: 0, crossSection: fix.radius ** 2 }] };
   Topology.derive(hull);
   Fleet.ensure(hull);
@@ -50,7 +51,7 @@ function captureActive(packet) {
     packet.own.inventory.some(m => m.hp > 0 && m.type === "capture" && m.mission?.mode === "capture");
 }
 function installDock(w, S, ship, targetId, config, request) {
-  S.reconfigure(w, ship.side, [{ kind: "dock", shipId: ship.id, targetId }]);
+  S.reconfigure(w, ship.side, [{ kind: "dock", shipId: ship.id, targetId }], { inFlight: true });
   ship.docking.kind = "mutual-aid";
   ship.docking.rescue = { config, request, until: w.time + config.maxAwaySeconds,
     flightRevision: ship.flightRevision || 0, captainRevision: ship.captain?.revision || 0 };
@@ -58,6 +59,7 @@ function installDock(w, S, ship, targetId, config, request) {
 function forecast(packet, report, config, systemApi) {
   const own = packet.own;
   const blocked = reason => ({ feasible: false, reason });
+  if (Commands.captainFlightLocked(own, packet.time)) return blocked("captain-flight-locked");
   if (!packet.standingOrders.authority.dock) return blocked("dock-authority");
   if (!packet.standingOrders.authority.communicate) return blocked("communication-authority");
   if (!["coast", "station"].every(m => packet.standingOrders.authority.flightModes.includes(m)))
@@ -121,8 +123,7 @@ async function review(w, S, runtime, packetFor, at = w.time) {
       own: { id: ship.id, side: ship.side, layer: S.Space.layer(ship),
         x: ship.x, y: ship.y, vx: ship.vx, vy: ship.vy },
       intelligence: { messages: Fleet.ensure(ship).messages,
-        get friendly() { return navigation ||= S.storedRulesVersion(w) >= 19 ? Fleet.friendlyFrame(w, ship, at) :
-          Object.values(Fleet.friendliesOf(ship) || {}); } } }];
+        get friendly() { return navigation ||= Fleet.friendlyFrame(w, ship, at); } } }];
   }));
   for (const ship of subjects) {
     const packet = packets.get(ship.id), prior = stateOf(ship), config = response(ship)?.mutualAid;
@@ -206,8 +207,17 @@ async function review(w, S, runtime, packetFor, at = w.time) {
         delete state.bid;
       } else if (!state.bid || at >= state.bid.expiresAt) {
         if (state.bid) { edit(); delete state.bid; }
+        const flightLocked = Commands.captainFlightLocked(ship, at);
         for (const report of reports) {
           if (state.attempted?.[report.from] === report.aid.request) continue;
+          if (flightLocked) {
+            if (state.notice !== "captain-flight-locked") {
+              edit();
+              result = { status: "blocked", reason: "captain-flight-locked", targetId: report.from };
+              state.notice = result.reason;
+            }
+            break;
+          }
           edit();
           (state.attempted ||= {})[report.from] = report.aid.request; state.notice = report.aid.request;
           const plan = forecast(forecastPacket(), report, config, S);
@@ -278,7 +288,7 @@ function complete(w, S, ship, rescue) {
   const C = S.Captains, packet = C.observation(w, S, ship);
   const forecast = Safety.surfaceForecast(packet, { horizon: 30, requiredKm: rescue.config.minClearanceKm });
   let reason = "Docked; prior flight and clocks retained.", fallback;
-  if (ship.layer === 0 && forecast.status !== "clear") {
+  if (ship.layer === 0 && forecast.status !== "clear" && !Commands.captainFlightLocked(ship, w.time)) {
     const hold = Safety.recovery(packet, { own: ship, reason: "Merged hull needs public-surface clearance." });
     S.applyCommands(w, ship.side, { groups: [{ shipIds: [ship.id], flight: hold.flight }] },
       { assess: false, captain: true });

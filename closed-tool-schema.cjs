@@ -4,13 +4,28 @@ const Commands = require("./play-commands.js");
 const unsafe = new Set(["__proto__", "constructor", "prototype"]);
 const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const record = (properties, required = Object.keys(properties)) => ({
-  type: "object", properties, required, additionalProperties: false,
+  type: "object", properties, required: [...new Set(required)], additionalProperties: false,
 });
 const list = (items, minItems, maxItems) => ({ type: "array", items,
   ...(minItems !== undefined ? { minItems } : {}), ...(maxItems !== undefined ? { maxItems } : {}),
 });
-const enumeration = (...values) => ({ enum: values });
+function enumeration(...values) {
+  const type = !values.length ? null : values.every(Number.isInteger) ? "integer" :
+    values.every(Number.isFinite) ? "number" : values.every(v => typeof v === "string") ? "string" :
+      values.every(v => typeof v === "boolean") ? "boolean" : null;
+  return type ? { type, enum: values } : { enum: values };
+}
 const choice = options => ({ anyOf: options });
+
+// Keep the field constraints but not the reference manual repeated inside
+// multiple planning tools. A property named "description" is still a field.
+function syntaxOnly(node) {
+  if (!node || typeof node !== "object") return node;
+  if (Array.isArray(node)) return node.map(syntaxOnly);
+  return Object.fromEntries(Object.entries(node)
+    .filter(([key, value]) => key !== "description" || typeof value !== "string")
+    .map(([key, value]) => [key, syntaxOnly(value)]));
+}
 
 function wire(schema) {
   const intern = new Map(), memo = new WeakMap();
@@ -39,6 +54,7 @@ const pathFor = parts => parts.reduce((s, part) => typeof part === "number" ?
   `${s}[${part}]` : /^[a-zA-Z_$][\w$-]*$/.test(part) ? `${s}.${part}` : `${s}[${JSON.stringify(part)}]`, "input");
 const literals = node => node?.enum || (node && Object.hasOwn(node, "const") ? [node.const] : []);
 const recovery = "Correct the named field using the registered tool schema. No action was applied.";
+const captainPresetsExample = 'Use "presets": ["escape-on-pickup"] or "presets": [{ "name": "escape-on-pickup" }].';
 const discriminants = ["action", "stage", "verb", "mode", "kind", "type", "decision", "name", "system"];
 
 function issuesFor(value, definition, { types = false } = {}) {
@@ -69,6 +85,9 @@ function issuesFor(value, definition, { types = false } = {}) {
     const options = schema.anyOf || schema.oneOf;
     if (options) {
       let candidates = options.flatMap(branches);
+      const matchingType = candidates.filter(s => !s.type ||
+        (s.type === "integer" ? Number.isInteger(v) : s.type === typeOf(v)));
+      if (matchingType.length) candidates = matchingType;
       if (object(v)) for (const key of discriminants) {
         const tagged = candidates.map(s => literals(resolve(s.properties?.[key])));
         if (!tagged.every(tags => tags.length)) continue;
@@ -137,7 +156,11 @@ function issuesFor(value, definition, { types = false } = {}) {
       }
       for (const key of Object.keys(v)) {
         if (unsafe.has(key) || !Object.hasOwn(properties, key)) {
-          if (schema.additionalProperties !== false && !unsafe.has(key)) continue;
+          if (schema.additionalProperties !== false && !unsafe.has(key)) {
+            if (object(schema.additionalProperties))
+              problems.push(...walk(v[key], schema.additionalProperties, [...parts, key]));
+            continue;
+          }
           problems.push({ ...error(pathFor([...parts, key]), `Unknown field. Allowed: ${fields.join(", ") || "(none)"}.`,
             { ...typeDetails(v[key], { type: "absent" }), allowedFields: fields }), parts: [...parts, key], unknown: true });
         } else problems.push(...walk(v[key], properties[key], [...parts, key]));
@@ -196,6 +219,10 @@ function typo(actual, allowed) {
 function validate(value, definition, { tool, example, types = false } = {}) {
   const problems = issuesFor(value, definition, { types });
   if (!problems.length) return value;
+  for (const problem of problems) {
+    if (problem.parts.some((key, i, parts) => key === "program" && ["preset", "presets"].includes(parts[i + 1])))
+      problem.recovery = `${captainPresetsExample} Use params inside an object entry to tune its preset. No action was applied.`;
+  }
   const guess = (example && example(value, problems)) || (() => {
     const actionable = problems.filter(p => !p.missing);
     if (actionable.length !== 1 || !tool) return;
@@ -223,4 +250,4 @@ function validate(value, definition, { tool, example, types = false } = {}) {
   });
 }
 
-module.exports = { record, list, enumeration, choice, wire, validate };
+module.exports = { record, list, enumeration, choice, wire, validate, captainPresetsExample, syntaxOnly };

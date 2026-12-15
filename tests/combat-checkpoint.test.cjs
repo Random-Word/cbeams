@@ -19,7 +19,7 @@ function config() {
   return c;
 }
 test("v19 allied fixes follow maneuver, layer, loss and regroup truth at each query without radio work", async t => {
-  const c = config(); c.rulesVersion = 19;
+  const c = config(); c.rulesVersion = 21;
   const ally = structuredClone(c.bodies[0]);
   ally.id = "ally"; ally.x += 100; ally.vy = 3;
   ally.modules.forEach((m, i) => { m.id = `ally-${i}`; });
@@ -91,22 +91,6 @@ test("v19 allied fixes follow maneuver, layer, loss and regroup truth at each qu
   assert.deepEqual(await restored.advance({}, .5), await run.advance({}, .5));
 });
 
-test("explicit v18 retains retarded navigation, its queue, cadence and delivery events", async t => {
-  const c = config(); c.rulesVersion = 18;
-  const ally = structuredClone(c.bodies[0]); ally.id = "ally"; ally.x += 1000; ally.vy = 3;
-  ally.modules.forEach((m, i) => { m.id = `ally-${i}`; }); c.bodies.push(ally);
-  c.resourceLedger.defender.spentPoints *= 2; c.resourceLedger.defender.budgetPoints *= 2;
-  const run = C.createInteractiveRun(c);
-  t.after(() => run.close());
-  await run.start();
-  const out = await run.advance({}, 3);
-  const saved = Codec.unpack(run.checkpoint().state, v => ({ checkpoint: () => v }));
-  const obs = saved.observers.get(c.bodies[0].id), fix = obs.friendlyNavigation.find(n => n.id === "ally");
-  assert.ok(Array.isArray(saved.pendingNavigation));
-  assert.ok(Number.isFinite(obs.nextNavigation));
-  assert.ok(fix.epoch < saved.time);
-  assert.ok(out.events.some(e => e.type === "friendly-navigation"));
-});
 test("checkpoint graph preserves aliases, nonfinite clocks, prototype-safe keys and collection identity", () => {
   const shared = { x: undefined, a: Infinity, b: NaN, c: -0 };
   const original = { a: shared, b: shared, map: new Map([[shared, new Set([shared])]]) };
@@ -140,7 +124,7 @@ test("paused checkpoint restores every future frame, receipt, evidence and rando
   const checkpoint = JSON.parse(JSON.stringify(original.checkpoint()));
   const state = Codec.unpack(checkpoint.state, v => ({ checkpoint: () => v }));
   assert.ok(state.pulses.length, "pending finite-light pulses cross cutover");
-  assert.ok(state.pending.length || state.pendingCoordination.length || state.pendingNavigation.length, "delayed transport crosses cutover");
+  assert.ok(state.pending.length || state.pendingCoordination.length, "delayed contact transport crosses cutover");
   const restored = C.createInteractiveRun(c, { ...runtime, restoreCheckpoint: checkpoint });
   const start = await restored.start();
   assert.equal(start.time, 4.65);

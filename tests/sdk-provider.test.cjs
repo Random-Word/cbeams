@@ -42,7 +42,7 @@ async function fixture(t, options = {}) {
     state.directories.push(path.dirname(clientOptions.baseDirectory));
     assert.equal(clientOptions.env.HOME, clientOptions.baseDirectory);
     return {
-      start: async () => {}, stop: async () => {
+      start: async () => {}, forceStop: async () => { state.forceStops = (state.forceStops || 0) + 1; }, stop: async () => {
         state.stops++;
         if (state.stopError) throw new Error("Fixture SDK shutdown failed");
       },
@@ -68,7 +68,7 @@ async function fixture(t, options = {}) {
     const emit = e => { for (const l of listeners) l(e); };
     return {
       sessionId: record.id, on: callback => { listeners.add(callback); return () => listeners.delete(callback); },
-      abort: async () => {}, disconnect: async () => {},
+      abort: async () => state.abort?.(), disconnect: async () => state.disconnect?.(),
       setTools: async tools => { currentTools = tools; },
       rpc: { tools: {
         initializeAndValidate: async () => {},
@@ -87,6 +87,7 @@ async function fixture(t, options = {}) {
         sent.push(prompt);
         record.prompts.push(prompt);
         record.requestTools = currentTools.map(tool => tool.name);
+        if (state.sendAndWait) return state.sendAndWait(currentTools, { emit });
         const event = { type: "system.message", data: { role: "system",
           content: state.badPrompt ? config.systemMessage.content + "\nCoding scaffolding" : config.systemMessage.content } };
         record.events.push(event); if (!state.suppressPromptEvent) emit(event);
@@ -114,8 +115,30 @@ test("SDK pins installed package/runtime hashes", async () => {
   assert.equal(actual.sdkVersion, "1.0.22"); assert.equal(actual.runtimeVersion, "1.0.98");
   for (const key of ["sdkHash", "runtimeHash", "nativeHash"]) assert.match(actual[key], /^[a-f0-9]{64}$/);
 });
-test("commander phase contracts stay bounded and register unchanged refs in the actual pinned SDK/runtime without a model request", async t => {
+test("commander SDK reads do not count toward a completion limit", async t => {
+  const f = await fixture(t);
+  const commander = f.provider("player", { maxToolCalls: Player.COMMANDER_TOOL_CALLS, reasoningEffort: "high" });
+  f.input.tools.orders = { description: "Seal the decision.", completion: true, inputSchema: schema,
+    call: async () => ({ accepted: true }) };
+  f.state.mission = async tools => {
+    const inspect = tools.find(tool => tool.name === "game-inspect"), orders = tools.find(tool => tool.name === "game-orders");
+    for (let i = 0; i < 81; i++) {
+      const reply = await inspect.handler({});
+      assert.equal(reply.resultType, "success", reply.textResultForLlm);
+      assert.doesNotMatch(reply.textResultForLlm, /remainingToolCalls|remainingNonCompletionCalls|completionTools/);
+    }
+    assert.equal((await orders.handler({})).resultType, "success");
+  };
+  const { metadata } = await commander.run(f.input, { timing: { text: () => "Planning clock: 30 minutes.",
+    fields: () => ({ planningClock: { bankSecondsRemaining: 1800 } }) } });
+  assert.equal(metadata.toolCalls.length, 82);
+  assert.deepEqual(metadata.reasoningEffort, { requested: "high", effective: "high" });
+  assert.match(f.sent[0], /Batch independent reads in parallel\. Planning clock: 30 minutes\./);
+  assert.doesNotMatch(f.sent[0], /Tool-call budget:/);
+});
+test("commander phase contracts stay bounded and both wire formats register in the pinned SDK without a model request", async t => {
   const { serveTools } = require("../officer-acp.cjs");
+  const { geminiWireSchema } = require("../provider-schema.cjs");
   const { CopilotClient } = await import("@github/copilot-sdk");
   const dir = path.resolve(".test-work", `contract-native-${crypto.randomUUID()}`);
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
@@ -168,10 +191,19 @@ test("commander phase contracts stay bounded and register unchanged refs in the 
           if (!session) session = await client.createSession(options);
           else await session.setTools(callbacks);
           await session.rpc.tools.initializeAndValidate();
-          const native = (await session.rpc.tools.getCurrentMetadata()).tools;
-          assert.deepEqual(native.map(t => t.name).sort(), callbacks.map(t => t.name).sort());
-          for (const callback of callbacks) assert.deepEqual(native.find(t => t.name === callback.name).input_schema, callback.parameters,
-            "The pinned native transport preserves $defs/$ref rather than inlining them.");
+          const assertMetadata = async expected => {
+            const native = (await session.rpc.tools.getCurrentMetadata()).tools;
+            assert.deepEqual(native.map(t => t.name).sort(), expected.map(t => t.name).sort());
+            for (const callback of expected) assert.deepEqual(native.find(t => t.name === callback.name).input_schema, callback.parameters,
+              "The pinned native transport preserves $defs/$ref rather than inlining them.");
+          };
+          await assertMetadata(callbacks);
+          const gemini = callbacks.map(callback => ({ ...callback,
+            parameters: geminiWireSchema(tools[callback.name.slice(5)]?.inputSchema ?? callback.parameters, { objectRoot: true }),
+          }));
+          await session.setTools(gemini);
+          await session.rpc.tools.initializeAndValidate();
+          await assertMetadata(gemini);
           checked = true;
         } finally { await bridge.close(); }
         return {};
@@ -180,6 +212,49 @@ test("commander phase contracts stay bounded and register unchanged refs in the 
     assert.equal(checked, true);
   }
   assert.equal((await session.getEvents()).some(e => ["user.message", "session.usage_record"].includes(e.type)), false);
+});
+test("Gemini SDK callbacks publish normalized parameters but still enforce original closed commands", async t => {
+  const f = await fixture(t, { objectRootMetadata: true });
+  const { planning } = require("../order-tool-registry.cjs"), { geminiWireSchema } = require("../provider-schema.cjs");
+  const tool = planning({ rulesVersion: 21 }).edit_actions;
+  const makeInput = action => ({ snapshotId: "boundary", changes: [{ hulls: ["a-1"], actions: [action] }] });
+  let applied = 0;
+  f.state.mission = async tools => {
+    const callback = tools.find(row => row.name === "game-edit_actions");
+    assert.deepEqual(callback.parameters, geminiWireSchema(tool.inputSchema, { objectRoot: true }));
+    const rejected = await callback.handler(makeInput({ action: "intercept", contactId: "track", cargoId: "cargo" }));
+    assert.equal(rejected.resultType, "failure");
+    assert.match(rejected.textResultForLlm, /INVALID_COMMAND/);
+    assert.equal(applied, 0);
+    assert.equal((await callback.handler(makeInput({ action: "intercept", contactId: "track" }))).resultType, "success");
+  };
+  await f.provider("player", { model: "gemini-4-neon" }).run({ ...f.input, tools: {
+    [tool.name]: { ...tool, call: async () => ({ applied: ++applied }) },
+  } });
+  assert.equal(applied, 1);
+});
+test("Gemini SDK advertises and delivers numeric continue_orders duration", async t => {
+  const f = await fixture(t, { objectRootMetadata: true });
+  const { command } = require("../play-commands.js").forObservation({
+    decisionCadence: "fixed-planning", commandLimits: { durations: [60, 600], defaultDuration: 600 },
+  });
+  const inputSchema = { type: "object", additionalProperties: false, properties: {
+    snapshotId: { type: "string" }, duration: command.properties.duration,
+  }, required: ["snapshotId"] };
+  const applied = [];
+  f.state.mission = async tools => {
+    const callback = tools.find(row => row.name === "game-continue_orders");
+    const durations = callback.parameters.properties.duration.anyOf;
+    assert.deepEqual(durations.map(({ type, minimum, maximum }) => [type, minimum, maximum]),
+      [["integer", 60, 60], ["integer", 600, 600]]);
+    const args = { snapshotId: "boundary" };
+    assert.equal((await callback.handler({ ...args, duration: "600" })).resultType, "failure");
+    assert.equal((await callback.handler({ ...args, duration: 600 })).resultType, "success");
+  };
+  await f.provider("player", { model: "gemini-4-neon" }).run({ ...f.input, tools: {
+    continue_orders: { inputSchema, call: async ({ duration }) => { applied.push(duration); return { duration }; } },
+  } });
+  assert.deepEqual(applied, [600]);
 });
 test("SDK pins and confirms explicit effort across creation and cold resume", async t => {
   const f = await fixture(t);
@@ -506,6 +581,17 @@ test("SDK provider invalid tool schemas are permanent configuration failures wit
   }
   assert.equal(SDK.sdkError({ response: { status: 400 }, message: "socket hang up" }).code, "CAPTAIN_TRANSPORT");
 });
+test("Gemini SDK invalid request bodies block retry and surface a redacted repair diagnostic", () => {
+  for (const error of [new Error("Execution failed: 400 invalid request body"),
+    { response: { statusCode: "400", data: { error: { message: "Invalid request body: token=SECRET" } } } },
+    { cause: { code: 400, message: "invalid request body" } }]) {
+    const result = SDK.sdkError(error);
+    assert.equal(result.code, "CAPTAIN_CONFIGURATION");
+    assert.deepEqual(result.diagnostic, { category: "configuration" });
+    assert.match(result.message, /check the model and tool schema/);
+    assert.doesNotMatch(result.message, /SECRET/);
+  }
+});
 for (const fault of ["dns", "timeout"]) test(`SDK ${fault} recovery reloads the exact original session without replacing its conversation`, async t => {
   const f = await fixture(t), provider = f.provider();
   await provider.run(f.input);
@@ -522,6 +608,140 @@ for (const fault of ["dns", "timeout"]) test(`SDK ${fault} recovery reloads the 
   assert.equal(result.metadata.sessionId, "original-session");
   assert.equal(f.state.creates, 1); assert.equal(f.state.loads, 1);
 });
+test("SDK idle timeout bounds a wedged request and cleanup, then reloads the saved session", { timeout: 5000 }, async t => {
+  const f = await fixture(t), provider = f.provider("player", { idleTimeoutMs: 50 });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let releaseHang, markStarted, markAborted, markDisconnected, aborts = 0;
+  const hung = new Promise(resolve => { releaseHang = resolve; });
+  const started = new Promise(resolve => { markStarted = resolve; });
+  const aborted = new Promise(resolve => { markAborted = resolve; });
+  const disconnected = new Promise(resolve => { markDisconnected = resolve; });
+  f.state.sendAndWait = () => { markStarted(); return hung; };
+  f.state.abort = () => { aborts++; markAborted(); return hung; };
+  f.state.disconnect = () => { markDisconnected(); return hung; };
+  f.state.beforeClose = releaseHang;
+  const result = provider.run(f.input);
+  const rejection = assert.rejects(result, error => {
+    assert.equal(error.code, "CAPTAIN_TRANSPORT");
+    assert.deepEqual(error.diagnostic, { category: "timeout", reason: "sdk-idle-timeout" });
+    assert.equal(error.providerMetadata.sessionId, "original-session");
+    return true;
+  });
+  await Promise.race([started, result]);
+  t.mock.timers.tick(49);
+  await Promise.resolve();
+  assert.equal(aborts, 0);
+  t.mock.timers.tick(1);
+  await aborted;
+  t.mock.timers.tick(5000);
+  await disconnected;
+  t.mock.timers.tick(5000);
+  await rejection;
+  assert.equal(aborts, 1);
+  assert.equal(f.state.forceStops, 1);
+  assert.equal((await readJSON(path.join(f.dir, "session", "session.json"))).sessionId, "original-session");
+  f.state.sendAndWait = f.state.abort = f.state.disconnect = undefined;
+  assert.equal((await provider.run(f.input)).metadata.sessionId, "original-session");
+  assert.deepEqual([f.state.creates, f.state.loads, f.state.clients], [1, 1, 2]);
+});
+test("SDK idle timeout resets on any event and waits for local tool callbacks", { timeout: 5000 }, async t => {
+  const f = await fixture(t), provider = f.provider("player", { idleTimeoutMs: 50 });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let start, releaseTool, finish, markTool, markReturned;
+  const started = new Promise(resolve => { start = resolve; });
+  const toolStarted = new Promise(resolve => { markTool = resolve; });
+  const toolReturned = new Promise(resolve => { markReturned = resolve; });
+  const done = new Promise(resolve => { finish = resolve; });
+  f.state.beforeClose = () => { releaseTool?.({ own: true }); finish(); };
+  f.input.tools.inspect.call = () => new Promise(resolve => { releaseTool = resolve; markTool(); });
+  f.state.abort = () => assert.fail("An active stream or tool must not be aborted.");
+  f.state.sendAndWait = (tools, { emit }) => {
+    start({ emit, inspect: async () => {
+      const result = await tools.find(tool => tool.name === "game-inspect").handler({});
+      assert.equal(result.resultType, "success", result.textResultForLlm);
+      markReturned();
+    } });
+    return done;
+  };
+  const result = provider.run(f.input);
+  const { emit, inspect } = await Promise.race([started, result]);
+  for (let i = 0; i < 3; i++) {
+    t.mock.timers.tick(40);
+    emit({ type: "session.usage_info", data: {} });
+  }
+  t.mock.timers.tick(40);
+  const callback = inspect();
+  await Promise.race([toolStarted, result]);
+  t.mock.timers.tick(500);
+  releaseTool({ own: true });
+  await Promise.race([toolReturned, callback, result]);
+  t.mock.timers.tick(49);
+  finish({ data: { content: "Done." } });
+  assert.equal((await result).text, "Done.");
+  assert.equal(f.state.loads, 0);
+});
+test("SDK idle timeout makes the player back off and seal its retained draft in the same session", { timeout: 5000 }, async t => {
+  const f = await fixture(t), provider = f.provider("player", { idleTimeoutMs: 100 });
+  const playerFile = path.join(f.dir, "own.json"), controller = path.join(f.dir, "controller"), matchId = crypto.randomUUID();
+  await atomicJSON(playerFile, { side: "a", token: "sdk-private", matchId, url: "http://127.0.0.1:1" });
+  await Player.initialize({ dir: controller, playerFile, provider: "sdk", model: "fixture-model" });
+  const stateFile = path.join(controller, "state.json"), initial = await readJSON(stateFile);
+  await atomicJSON(stateFile, { ...initial, metrics: { ...initial.metrics, decisions: 1 } });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const observation = { side: "a", matchId, buildId: "idle-fixture", phase: "planning", turn: 1, time: 600,
+    own: [{ id: "a-1", alive: true, layer: 2, x: 0, y: 0, vx: 1, vy: 0, flight: { mode: "coast" },
+      inventory: [{ id: "drive", type: "drive", hp: 10 }], systems: {},
+      officerRouting: { available: { choice: false, conversation: false } } }], contacts: [], bodies: [], rules: {} };
+  let time = Date.now(), submissions = 0, markStaged, failStage, draftId, snapshotId;
+  const staged = new Promise((resolve, reject) => { markStaged = resolve; failStage = reject; });
+  const player = Player.playerRuntime(controller, { provider, now: () => time, request: async (url, options) => {
+    if (url.endsWith("/validate")) return Response.json({ valid: true });
+    if (url.endsWith("/orders")) {
+      assert.equal(options.method, "POST");
+      submissions++;
+    }
+    return Response.json({ ...observation, submitted: submissions > 0 });
+  } });
+  t.after(() => player.close());
+  const call = async (tools, name, args = {}) => {
+    const reply = await tools.find(tool => tool.name === `game-${name}`).handler(args);
+    assert.equal(reply.resultType, "success", reply.textResultForLlm);
+    return JSON.parse(reply.textResultForLlm.split("\n")[0]);
+  };
+  f.state.mission = async (tools, { emit }) => {
+    emit({ type: "assistant.turn_start", data: {} });
+    try {
+      ({ snapshotId } = await call(tools, "situation"));
+      ({ draftId } = await call(tools, "orders", { stage: true, snapshotId,
+        changes: [{ hulls: ["a-1"], actions: [{ action: "coast" }] }] }));
+    } catch (error) { failStage(error); throw error; }
+    markStaged();
+    await new Promise(() => {});
+  };
+  const first = player.step();
+  await Promise.race([staged, first.then(state => assert.fail(JSON.stringify(state.lastError)))]);
+  t.mock.timers.tick(100);
+  const recovering = await first;
+  assert.equal(recovering.phase, "recovering");
+  assert.equal(recovering.lastError.code, "CAPTAIN_TRANSPORT");
+  assert.deepEqual(recovering.lastError.diagnostic, { category: "timeout", reason: "sdk-idle-timeout" });
+  assert.equal(recovering.nextAttemptAt, time + 1000);
+  assert.equal(recovering.draft.id, draftId);
+  assert.equal(submissions, 0);
+  assert.equal((await player.step()).phase, "recovering");
+  assert.equal(f.sent.length, 1);
+  f.state.mission = async (tools, { record }) => {
+    assert.equal(record.id, "original-session");
+    assert.equal((await call(tools, "validate_draft", { draftId, snapshotId })).valid, true);
+    await call(tools, "seal_draft", { draftId, snapshotId });
+  };
+  time = recovering.nextAttemptAt;
+  const resumed = await player.step();
+  assert.equal(resumed.phase, "waiting", JSON.stringify(resumed.lastError));
+  assert.equal(resumed.sessionId, "original-session");
+  assert.equal(submissions, 1);
+  assert.deepEqual([f.state.creates, f.state.loads], [1, 1]);
+});
 test("SDK captain timing is operator metadata: phases, rounds, per-tool time, terminal completion and abort phase", async t => {
   const f = await fixture(t), provider = f.provider("captain", { operationTimeoutMs: 30000 });
   f.input.tools.submit_decision = { description: "Finish.", completion: true, inputSchema: schema, call: async () => ({ submitted: true }) };
@@ -537,7 +757,9 @@ test("SDK captain timing is operator metadata: phases, rounds, per-tool time, te
   };
   const { metadata } = await provider.run({ ...f.input, hostTiming: () => ({ validate: { calls: 1, ms: 2 } }) });
   assert.deepEqual(terminal, { "ship-inspect": false, "ship-submit_decision": true, "ship-read_context_result": false });
-  assert.match(f.sent.at(-1), /Tool-call budget: \d+ calls this invocation; every call counts, including parallel calls/);
+  assert.match(f.sent.at(-1), /Tool-call budget: \d+ calls available this invocation\. Each tool call counts toward the cap\./);
+  assert.match(f.sent.at(-1), /Nothing applies until ship-submit_decision completes; batch independent reads in parallel/);
+  assert.doesNotMatch(f.sent.at(-1), /every call counts|submit early/);
   const timing = metadata.timing;
   assert.equal(timing.modelRounds, 2); assert.equal(timing.toolCalls, 3);
   assert.equal(timing.tools.inspect.calls, 2); assert.equal(timing.tools.submit_decision.calls, 1);

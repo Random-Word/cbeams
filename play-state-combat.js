@@ -392,8 +392,8 @@ function guidanceWarnings(view, command = {}) {
           .map(ref => ({ ...ref, responseId: r.id })))];
     });
     if (!references.length) return [];
-    const contacts = [...view.contacts.map(c => view.scope === "receiver" ? { ...c, ownerId: view.own[0]?.id } : c),
-      ...view.own.flatMap(s => Object.values(s.receivedIntel?.contacts || {}).map(c => ({ ...c, ownerId: s.id })))];
+    const contacts = [...view.contacts, ...view.own.flatMap(s => Object.values(s.receivedIntel?.contacts || {}).map(c =>
+      ({ ...c, ownerId: acquisitionPicture(s) })))];
     const localView = { ...view, contacts };
     const origins = c => [c.origin, ...(c.lineage || []), ...(c.lineageOrigins || []),
       { observerId: c.ownerId ?? c.receiverId, trackId: c.id }].filter(o => o?.observerId && o.trackId)
@@ -418,7 +418,7 @@ function guidanceWarnings(view, command = {}) {
         (view.scope === "commander" ? ctx.canonicalContact(localView, ref.contactId) : null);
       if (ref.bound && !target) continue;
       const receivers = view.own.filter(r => r.alive !== false && (r.layer ?? 0) === (follower.layer ?? 0)).map(receiver => {
-        const local = ref.bound && receiver === follower ? target : contacts.find(c => (c.ownerId ?? c.receiverId) === receiver.id &&
+        const local = ref.bound && receiver === follower ? target : contacts.find(c => ctx.receiverHoldsContact(localView, receiver, c) &&
           (c.layer ?? 0) === (receiver.layer ?? 0) && !c.mergedInto && !c.supersededBy &&
           (c.deliveredAt ?? view.time) <= view.time && (ctx.measurementEpoch(c) ?? view.time) <= view.time &&
           sameEvidence(target, c));
@@ -428,10 +428,10 @@ function guidanceWarnings(view, command = {}) {
           let firstFailedSample;
           if (!reason) {
             const cue = s.targetId ? ctx.canonicalContact(localView, s.targetId, receiver.id) :
-              s.mode === "auto" ? contacts.find(c => c.ownerId === receiver.id && c.kind === "track" && (c.deliveredAt ?? 0) <= view.time) : null;
+              s.mode === "auto" ? deps.Targeting.autoTrack(engagementContacts(localView, receiver), receiver.layer ?? 0, view.time) : null;
             const body = view.bodies.find(b => b.id === s.targetId && (receiver.layer ?? 0) === 0);
             const tracked = ["auto", "track"].includes(s.mode) && (cue || body);
-            const width = s.mode === "auto" && tracked ? Math.min(s.width ?? 2 * Math.PI, s.focusWidth ?? .7) : s.width;
+            const width = s.mode === "auto" && !s.targetId && tracked ? Math.min(s.width ?? 2 * Math.PI, s.focusWidth || .7) : s.width;
             const dt = view.time - (local.stateEpoch ?? local.epoch ?? view.time);
             const x = local.x + (local.vx || 0) * dt - receiver.x, y = local.y + (local.vy || 0) * dt - receiver.y;
             const vx = (local.vx || 0) - (receiver.vx || 0), vy = (local.vy || 0) - (receiver.vy || 0);
@@ -537,12 +537,9 @@ function guidanceWarnings(view, command = {}) {
     }
     return warnings;
   }
-const passiveRangeRecovery = view => view.rules?.version >= 18 ?
-    "Rules v18 can cross-fix range from separated probes' fresh delivered passive rays when association and geometry permit; ambiguity revokes the fix. " +
+const passiveRangeRecovery = view => ("Fresh delivered passive rays from separated probes can fix range when association and geometry permit; ambiguity revokes the fix. " +
       `Inspect contact full for crossFix diagnostics and own ship geometry; ${view.scope === "commander" ?
-        "orders flight actions (burn, waypoint or formation)" : "stage_actions flight within delegated authority"} can change the baseline. No fix or fire eligibility is guaranteed.` :
-    ctx.finite(view.rules?.version) ? "More passive bearings from other observers do not create a fire-control range under these rules." :
-      "Use get_rules({topic:'combat'}) for this match's passive ranging capability; a bearing alone has no range.";
+        "orders flight actions (burn, waypoint or formation)" : "stage_actions flight within delegated authority"} can change the baseline. No fix or fire eligibility is guaranteed.`);
 function sensorRecovery(view, ship, contactId = null) {
     const installed = (ship.inventory || []).filter(m => m.type === "sensor" && m.hp > 0 && !m.payloadId);
     const active = rangingSensors(ship);
@@ -622,20 +619,20 @@ function bearingRangeDiagnosis(view, contact, { alliedHardware = true, includeRa
       ...(includeRanging && ship ? { ranging: rangingDiagnosis(view, ship, contact) } : {}) };
   }
 const boundaryFireForecast = (view, contact, ship = null) =>
-    (!ship || (contact?.ownerId ?? contact?.receiverId ?? ship.id) === ship.id) &&
+    (!ship || (contact?.ownerId ?? contact?.receiverId ?? (view.scope === "receiver" ? ship.id : null)) === ship.id) &&
       contact?.fireControl?.evaluatedAt === view.time ? contact.fireControl : null;
 function receiverFireTargets(view, ship, standing = [], { requireStanding = false } = {}) {
     const explicit = standing.filter(s => s.enabled !== false && s.mode === "track")
       .flatMap(s => s.targetIds || [s.targetId]).filter(Boolean)
       .map(id => ctx.canonicalContact(view, id, ship.id)?.id ?? id);
     const automatic = standing.some(s => s.enabled !== false && s.mode !== "track");
-    return view.contacts.filter(c => (c.ownerId ?? c.receiverId ?? (view.scope === "receiver" ? ship.id : null)) === ship.id &&
+    return view.contacts.filter(c => ctx.receiverHoldsContact(view, ship, c) &&
       !c.mergedInto && !c.supersededBy && (c.layer ?? 0) === (ship.layer ?? 0) &&
       ctx.finite(c.deliveredAt) && c.deliveredAt <= view.time && ctx.finite(ctx.measurementEpoch(c)) && ctx.measurementEpoch(c) <= view.time &&
       (automatic || !explicit.length || explicit.some(id => ctx.matchesContact(c, id))))
       .sort((a, b) => ctx.measurementEpoch(b) - ctx.measurementEpoch(a))
       .map(c => {
-        const forecast = boundaryFireForecast(view, c);
+        const forecast = boundaryFireForecast(view, c, ship);
         return { ...c, fireControl: forecast?.standing?.evaluatedAt === view.time ? forecast.standing : requireStanding ? null : forecast };
       });
   }
@@ -688,7 +685,7 @@ function unlistedFireTargets(view, ship, command, rows, assessed) {
     const listed = new Set(rows.map(r => r.localId).filter(Boolean)), found = [];
     for (const c of engagementContacts(view, ship)) {
       if (c.kind !== "track" || listed.has(c.id) || (c.layer ?? 0) !== (ship.layer ?? 0)) continue;
-      const forecast = assessed?.find(r => r.unlisted && r.contactId === c.id)?.forecast || boundaryFireForecast(view, c);
+      const forecast = assessed?.find(r => r.unlisted && r.contactId === c.id)?.forecast || boundaryFireForecast(view, c, ship);
       const fit = intents.filter(i => engagementForecast(view, ship, i, { ...c, fireControl: forecast }).status === "eligible");
       if (!fit.length) continue;
       const age = ctx.contactAge(view, c);
@@ -708,10 +705,9 @@ function unlistedFireTargets(view, ship, command, rows, assessed) {
       correctiveCall: { tool: "draft_edit", arguments: { ...(view.source?.side ? { snapshotId: ctx.snapshot(view) } : {}), shipId: ship.id, patch } },
       autoAlternative: { systems: { laser: { mode: "auto", targetId: null, targetIds: null } } } };
   }
-function engagementContacts(view, ship, sharedPicture = false) {
+function engagementContacts(view, ship) {
     return view.contacts.filter(c => !c.mergedInto && !c.supersededBy &&
-      (sharedPicture ? ctx.receiverHoldsContact(view, ship, c) :
-        (c.ownerId ?? c.receiverId ?? (view.scope === "receiver" ? ship.id : null)) === ship.id) &&
+      ctx.receiverHoldsContact(view, ship, c) &&
       ctx.finite(c.deliveredAt) && c.deliveredAt <= view.time &&
       ctx.finite(ctx.measurementEpoch(c)) && ctx.measurementEpoch(c) <= view.time);
   }
@@ -794,10 +790,8 @@ function engagementRecovery(view, ship, intent, contact, current, alternatives) 
 function engagementLineage(view, ship, requestedId, contact) {
     const resolved = ctx.resolveReceiverContact(view, requestedId, ship.id);
     const store = ship.receivedIntel || (view.scope === "receiver" ? view.source.intelligence : {}) || {};
-    let local = requestedId;
-    if (requestedId?.startsWith("fleet:")) {
-      try { const address = JSON.parse(requestedId.slice(6)); local = address[0] === ship.id ? address[1] : null; } catch { local = null; }
-    }
+    const ref = deps.Targeting.parseReference(requestedId);
+    let local = ref?.memberId === ship.id || ref?.scope === "local" ? ref.localId : resolved.lastLocalId;
     const edges = [], seen = new Set();
     while (local && !seen.has(local)) {
       seen.add(local);
@@ -812,8 +806,7 @@ function engagementLineage(view, ship, requestedId, contact) {
       edges.push({ from: local, into: contact.id, at: null });
     return { via: resolved.via, status: resolved.contact && resolved.contact.id === contact?.id ? "resolved" : "unresolved",
       requestedId, localId: resolved.contact?.id ?? null,
-      ...(resolved.candidates.length > 1 ? { candidates: resolved.candidates.slice(0, 8),
-        omittedCandidates: Math.max(0, resolved.candidates.length - 8) } : {}),
+      ...(resolved.ambiguous ? deps.Targeting.referenceDetails(resolved) : {}),
       ...(edges.length ? { history: edges.slice(0, 3), omittedHistory: Math.max(0, edges.length - 3) } : {}) };
   }
 function engagementMatrix(view, ship) {
@@ -821,7 +814,7 @@ function engagementMatrix(view, ship) {
     const report = ship.fireControl || view.source.turnReport?.ships?.[ship.id]?.fireControl;
     const designations = new Map();
     if (view.scope === "commander") for (const group of ctx.fleetPicture(view).rows)
-      for (const c of group.members) if (c.ownerId === ship.id) designations.set(c.id, group.id);
+      for (const c of group.members) if (ctx.receiverHoldsContact(view, ship, c)) designations.set(c.id, group.id);
     const resolved = new Map(), resolve = id => {
       if (!resolved.has(id)) resolved.set(id, ctx.canonicalContact(view, id, ship.id));
       return resolved.get(id);
@@ -835,7 +828,7 @@ function engagementMatrix(view, ship) {
     const rows = [], batteries = standing.flatMap(intent => {
       const groups = new Map();
       for (const id of intent.moduleIds) {
-        const key = contacts.map(c => c.fireControl?.batteries?.findIndex(b => b.moduleIds.includes(id)) ?? -1).join(",");
+        const key = contacts.map(c => boundaryFireForecast(view, c, ship)?.batteries?.findIndex(b => b.moduleIds.includes(id)) ?? -1).join(",");
         if (!groups.has(key)) groups.set(key, { ...intent, moduleIds: [] });
         groups.get(key).moduleIds.push(id);
       }
@@ -1041,15 +1034,19 @@ const acquisitionOrder = ["friendly-lane", "body-occlusion", "own-shield", "out-
 const receiverDiagHelpers = {
   canonicalContact: (view, ship, id) => ctx.canonicalContact(view, ship, id),
   engagementContacts,
+  retiredContacts: ship => ship.receivedIntel?.retiredContacts,
 };
 function sensorApertures(view, ship, command = {}) {
     return deps.ReceiverDiag.sensorApertures(view, ship, command, receiverDiagHelpers);
+  }
+function cueCard(view, ship) {
+    return deps.ReceiverDiag.cueCard(view, ship, receiverDiagHelpers);
   }
 function fresherCue(view, ship, aperture, current) {
     if (!current || !(ctx.contactAge(view, current) >= 20)) return null;
     const direction = cueDirection(view, ship, current);
     const candidates = engagementContacts(view, ship).filter(c => c.id !== current.id &&
-      c.kind === "track" && (c.layer ?? 0) === (ship.layer ?? 0) &&
+      deps.Targeting.preferAutoTrack(c, undefined, ship.layer ?? 0, view.time) &&
       (c.deliveredAt ?? c.receivedAt ?? view.time) <= view.time && (c.stateEpoch ?? c.epoch ?? view.time) <= view.time &&
       ctx.contactAge(view, c) >= 0 && ctx.contactAge(view, c) <= 10 &&
       ctx.contactAge(view, current) - ctx.contactAge(view, c) >= 10 &&
@@ -1068,7 +1065,8 @@ function fresherCue(view, ship, aperture, current) {
           "alternative-in-cued-window; identity-unconfirmed" : "alternative-near-cued-sector; identity-unconfirmed",
       coverage: inWindow ? "covers-delivered-3sigma" : "outside-or-partial-current-window",
       priority: shared ? 0 : overlapping ? 1 : inWindow ? 2 : 3 }];
-    }).sort((a, b) => a.priority - b.priority || ctx.contactAge(view, a.c) - ctx.contactAge(view, b.c));
+    }).sort((a, b) => a.priority - b.priority || ctx.contactAge(view, a.c) - ctx.contactAge(view, b.c) ||
+      acquisitionCompareId(a.c.id, b.c.id));
     if (!rows.length) return null;
     const { c, basis, coverage } = rows[0];
     return { contactId: c.id, receiverId: ship.id, originalMeasurementAt: ctx.measurementEpoch(c),
@@ -1083,7 +1081,7 @@ function sensorCueDiagnostics(view, ship, command = {}) {
     const gain = width => Math.min(law.maxGain ?? 8, 2 * Math.PI / Math.max(law.gainFloorWidth ?? .05, width));
     const n = value => ctx.finite(value) ? +value.toPrecision(6) : null;
     const patch = (command.groups || []).findLast(g => g.shipIds?.includes(ship.id) && g.systems?.sensor);
-    return apertures.filter(a => a.mode === "track" && a.cue).map(a => {
+    return apertures.filter(a => a.authoredCue).map(a => {
       const publicBody = view.bodies.find(b => b.id === a.cue);
       const c = ctx.canonicalContact(view, a.cue, ship.id), module = ship.inventory.find(m => m.id === a.moduleId);
       const s = deps.Commands.moduleSettings(ship, module, patch), group = (patch?.systems?.sensor?.groups ||
@@ -1095,9 +1093,11 @@ function sensorCueDiagnostics(view, ship, command = {}) {
       const duty = s.schedule?.duty ?? (view.rules?.sensing?.targeterDuty ?? .85);
       const owner = ship.systemOwners?.sensor || {}, writtenAt = group ? owner.groups?.at :
         Math.max(...["mode", "targetId", "heading", "width", "schedule"].map(k => owner[k]?.at ?? -Infinity));
-      const appliedAt = patch ? view.time : ctx.finite(writtenAt) ? writtenAt : null;
-      const received = [...(view.source.contacts || []), ...Object.values(ship.receivedIntel?.contacts || {})]
-        .filter(row => (!row.ownerId || row.ownerId === ship.id) && ctx.matchesContact(row, a.cue) &&
+      const appliedAt = patch ? view.time : ctx.finite(writtenAt) ? Math.max(writtenAt, a.cueOwner.at ?? -Infinity) :
+        a.cueOwner.at ?? null;
+      const received = [...(view.source.contacts || []).filter(row => ctx.receiverHoldsContact(view, ship, row, true)),
+        ...Object.values(ship.receivedIntel?.contacts || {})]
+        .filter(row => ctx.matchesContact(row, a.cue) &&
           !(row.deliveredAt > view.time) && !(ctx.measurementEpoch(row) > view.time));
       const addressed = received.filter(row => row.id === a.cue)
         .sort((a, b) => (ctx.measurementEpoch(b) ?? -Infinity) - (ctx.measurementEpoch(a) ?? -Infinity))[0] || c;
@@ -1122,6 +1122,7 @@ function sensorCueDiagnostics(view, ship, command = {}) {
         law.activeReferenceKm ** 2 * gain(a.width) ** 2 * count ** 2 * duty * law.signalScale *
         (law.sensorPower / 10) / direction.rangeKm ** 4 : null;
       const causes = [];
+      if (a.cueStatus === "stale-pinned") causes.push("stale-pinned-contact");
       if (a.status !== "active") causes.push(a.status);
       if (direction?.sigma === null || !direction) causes.push("coverage-uncertainty-unknown");
       else if (!overlap.covering.length) causes.push("aperture-does-not-cover-3sigma");
@@ -1131,6 +1132,7 @@ function sensorCueDiagnostics(view, ship, command = {}) {
       if (noise > 1) causes.push("delivered-noise-above-thermal");
       if (duty < 1) causes.push("duty-window-gaps");
       return { moduleId: a.moduleId, ...(a.groupId ? { groupId: a.groupId } : {}), cue: a.cue, localId: c?.id ?? null,
+        authoredCue: true, cueStatus: a.cueStatus, effectiveWriter: a.effectiveWriter,
         status, scope: publicBody ? "public-body-navigation" : "this-physical-aperture-and-authored-cue",
         cueMeasurementAt: ctx.finite(originalAt) ? originalAt : null, cueOriginalAgeSeconds,
         independentMeasurementAt: ctx.finite(independentAt) ? independentAt : null, independentAgeSeconds,
@@ -1160,25 +1162,28 @@ function sensorCueDiagnostics(view, ship, command = {}) {
           "Inspect the delivered measurement age/provenance separately; widen for reacquisition, re-cue fresh evidence or add off-angle coverage. Narrowing below pi/4 adds no gain." };
     });
   }
-function sensorCueSummary(view) {
+function sensorCueSummary(view, limit = 3) {
     const rows = view.own.filter(s => s.alive !== false).flatMap(s => sensorCueDiagnostics(view, s).filter(c =>
-      c.staleIndependentAcquisition || c.status === "own-aperture-refresh-unconfirmed" || c.fresherEvidence).map(c => ({ shipId: s.id, moduleId: c.moduleId, cue: c.cue,
+      c.cueStatus === "stale-pinned" || c.staleIndependentAcquisition || c.status === "own-aperture-refresh-unconfirmed" ||
+        c.fresherEvidence).map(c => ({ shipId: s.id, moduleId: c.moduleId, groupId: c.groupId, cue: c.cue,
+        localId: c.localId, cueStatus: c.cueStatus, effectiveWriter: c.effectiveWriter,
         status: c.status, scope: c.scope, settingsAppliedAt: c.settingsAppliedAt, lastMeasurementAt: c.lastMeasurementAt,
         evidenceAgeSeconds: c.evidenceAgeSeconds,
         cueOriginalAgeSeconds: c.cueOriginalAgeSeconds, independentAgeSeconds: c.independentAgeSeconds,
         ...(c.staleIndependentAcquisition ? { warning: "stale independent acquisition" } : {}),
-        ...(c.fresherEvidence ? { code: "SENSOR_CUE_STALE", fresherEvidence: c.fresherEvidence } : {}),
+        ...(c.fresherEvidence || c.cueStatus === "stale-pinned" ? { code: "SENSOR_CUE_STALE", fresherEvidence: c.fresherEvidence } : {}),
         likelyCauses: c.likelyCauses, inspect: { kind: "ship", id: s.id, facet: "acquisition" } })));
-    rows.sort((a, b) => Number(!!b.fresherEvidence) - Number(!!a.fresherEvidence));
-    return rows.length ? { count: rows.length, rows: rows.slice(0, 3), omitted: Math.max(0, rows.length - 3),
+    rows.sort((a, b) => Number(!!b.fresherEvidence) - Number(!!a.fresherEvidence) ||
+      Number(b.cueStatus === "stale-pinned") - Number(a.cueStatus === "stale-pinned"));
+    return rows.length ? { count: rows.length, rows: rows.slice(0, limit), omitted: Math.max(0, rows.length - limit),
       recovery: "Inspect this aperture/cue and delivered evidence separately. Fresh associated/relayed evidence is not excluded; widen, re-cue or add off-angle coverage." } : null;
   }
-const viewJamCeiling = view => view.rules.sensing?.jamCeiling ??
-    deps.OrdinaryRules?.forVersion(view.rules.version)?.spectralLaw.jamCeiling ?? 15;
+const spectralRules = deps.OrdinaryRules.law.spectralLaw;
+const viewJamCeiling = view => view.rules.sensing?.jamCeiling ?? spectralRules.jamCeiling;
 function jammingSummary(view, ship, command = {}) {
     command ??= {};
     const patch = command.groups?.findLast(g => g.shipIds?.includes(ship.id)), groups = new Map(),
-      spectralRules = deps.OrdinaryRules?.forVersion(view.rules.version)?.spectralLaw, ceiling = viewJamCeiling(view);
+      ceiling = viewJamCeiling(view);
     for (const m of ship.inventory || []) if (m.type === "deceiver" && m.hp > 0 && !m.payloadId) {
       const settings = deps.Commands.moduleSettings(ship, m, patch), owner = deps.Commands.moduleOwner(ship, m, "effect", patch, view.time);
       const key = JSON.stringify([settings, owner]);
@@ -1194,13 +1199,13 @@ function jammingSummary(view, ship, command = {}) {
       let phase = valid ? ((view.time - sch.phase) % sch.period + sch.period) % sch.period : null;
       if (valid && sch.period - phase < 1e-9) phase = 0;
       const on = valid ? sch.duty >= 1 || sch.duty > 0 && phase < sch.period * sch.duty - 1e-9 : null;
-      const configured = s.effect === "jam" && ["fixed", "track"].includes(s.mode) && valid && sch.duty > 0;
+      const configured = s.enabled !== false && s.effect === "jam" && ["fixed", "track"].includes(s.mode) && valid && sch.duty > 0;
       const cue = s.mode === "track" ? ctx.canonicalContact(view, s.targetId, ship.id) ||
         view.bodies.find(b => b.id === s.targetId) : null;
       const direction = cue && contactDirection(view, ship, cue);
       const heading = s.mode === "fixed" ? s.heading : direction?.bearing ??
         (cue && [cue.x, cue.y, ship.x, ship.y].every(ctx.finite) ? Math.atan2(cue.y - ship.y, cue.x - ship.x) : null);
-      const noise = configured && ctx.finite(heading) && ctx.finite(s.width) && deps.Spectral && view.rules.version >= 18 ?
+      const noise = (configured && ctx.finite(heading) && ctx.finite(s.width) && deps.Spectral) ?
         local.filter(c => c.kind === "track" && [c.x, c.y, c.vx, c.vy].every(ctx.finite) &&
           (c.layer ?? 0) === (ship.layer ?? 0))
           .map(c => {
@@ -1222,7 +1227,7 @@ function jammingSummary(view, ship, command = {}) {
         effect: s.effect ?? "none", mode: s.mode, targetId: s.targetId ?? null, heading: ctx.finite(heading) ? heading : null,
         width: s.width, schedule: sch, owner, configured, onNow: configured ? on : false,
         nextOnAt: !configured ? null : on ? view.time : view.time + sch.period - phase,
-        ...(configured && deps.Spectral && view.rules.version >= 18 && ctx.finite(s.width) ? { noiseReference: {
+        ...((configured && deps.Spectral) && ctx.finite(s.width) ? { noiseReference: {
           rangeKm: 10000, whenOnInsideArc: [2 * Math.PI, 2 * Math.PI / 8].map(rxWidth =>
             1 + deps.Spectral.jamNoise(deps.Spectral.jamAt(moduleIds.length, 10000, {
               jammerWidth: s.width, rxWidth, signalScale: view.rules.sensing?.signalScale ?? 2000000,
@@ -1265,23 +1270,24 @@ function jammingWarnings(view, command = {}) {
       payloadShipIds: inbound.slice(0, 8).map(s => s.id),
       omittedPayloadHulls: Math.max(0, inbound.length - 8),
       message: "Own payloads are inbound or assigned strike intent, but no surviving deceiver has a positive-duty jam order. Conditional captain choices are not a scheduled screen.",
-      recovery: "If you intend a screen, draft_edit patch.jamming:{targetId:DELIVERED_OR_PUBLIC_ID,width:0.35} or {heading:RADIANS,width:0.35}; validate_draft then seal_draft. Default continuous, flight unchanged. Inspect ship jamming for effective groups, clocks and conditional noise." }];
+      recovery: "For a screen use systems.deceiver:{mode:'jam',targetId:DELIVERED_OR_PUBLIC_ID,width:0.35}, or heading in radians. Validate then seal. Default continuous, flight unchanged. Inspect ship jamming for effective groups, clocks and conditional noise." }];
   }
 function sensingDiagnostics(view, ship) {
     const cues = new Map(sensorCueDiagnostics(view, ship).map(row => [row.moduleId, row]));
     return sensorApertures(view, ship).map(a => {
       const module = ship.inventory.find(m => m.id === a.moduleId), settings = deps.Commands.moduleSettings(ship, module);
       const owners = Object.fromEntries(["mode", "targetId", "active", "heading", "width", "schedule"]
-        .map(field => [field, ctx.pick(deps.Commands.moduleOwner(ship, module, field, null, view.time) || {}, ["kind", "at"])]));
+        .map(field => [field, ctx.pick(deps.Commands.moduleOwner(ship, module, field, null, view.time) || {}, ["kind", "id", "at"])]));
       const cue = cues.get(a.moduleId);
       if (cue) return { shipId: ship.id, mode: a.mode, activity: a.status, owners, ...cue };
-      const latest = view.contacts.filter(c => (c.ownerId ?? c.receiverId) === ship.id &&
+      const latest = view.contacts.filter(c => ctx.receiverHoldsContact(view, ship, c) &&
         ctx.finite(c.deliveredAt) && c.deliveredAt <= view.time && ctx.finite(ctx.measurementEpoch(c)) && ctx.measurementEpoch(c) <= view.time &&
         (c.sensorSourceId ?? c.sourceId ?? c.origin?.observerId) === ship.id &&
         ((c.measurement?.sensorModuleIds ?? c.sensorModuleIds)?.includes(module.id) || c.exposureId?.startsWith(`${module.id}:`)))
         .sort((a, b) => ctx.measurementEpoch(b) - ctx.measurementEpoch(a))[0];
       return { shipId: ship.id, moduleId: module.id, ...(a.groupId ? { groupId: a.groupId } : {}),
         mode: a.mode, activity: a.status, status: a.status, owners, cue: a.cue ?? null,
+        ...ctx.pick(a, ["cueStatus", "effectiveWriter"]),
         aperture: { headingRad: ctx.finite(a.heading) ? +a.heading.toPrecision(6) : null, widthRad: a.width,
           active: a.status === "active", schedule: settings.schedule ? ctx.pick(settings.schedule, ["period", "duty", "phase"]) : null,
           basis: "Own programmed/conditional pointing; automatic acquisition may change it. Not measured detector coverage." },
@@ -1299,9 +1305,40 @@ function jammedEchoReference(view, ship, noise, contact) {
 function receiverNoiseDiagnostic(view, ship) {
     return deps.ReceiverDiag.receiverNoiseDiagnostic(view, ship, receiverDiagHelpers);
   }
+function sensorTrustAnomalies(ship, view) {
+    const h = ship.sensorHealth, reasons = [];
+    if (!h) return reasons;
+    if (h.measuredNoise >= 5) reasons.push("jammed");
+    if (h.conflicting > 0) reasons.push("conflict");
+    if (!h.excluded && h.unpaired > 0) {
+      const peerTracks = ship.contactPictureOwnerId == null ? [] : view.own
+        .filter(peer => peer.id !== ship.id && peer.alive !== false && !peer.sensorHealth?.excluded &&
+          peer.contactPictureOwnerId === ship.contactPictureOwnerId)
+        .flatMap(peer => peer.sensorHealth?.contributingTracks || []);
+      if ((h.unpaired >= 2 || peerTracks.length) && view.contacts.some(c =>
+        c.kind === "track" && c.crossFix?.status === "localized" && c.crossFix.originCount >= 2 && !c.crossFix.suspect &&
+        c.crossFix.lastRayEpoch <= view.time && view.time - c.crossFix.lastRayEpoch <= 8 &&
+        ctx.receiverHoldsContact(view, ship, c) && (h.unpaired >= 2 || peerTracks.includes(c.id))))
+        reasons.push("unpaired");
+    }
+    return reasons;
+  }
 function receiverNoiseWarning(view) {
-    const rows = view.own.filter(s => s.alive !== false && ctx.operational(s, "sensor"))
-      .map(s => receiverNoiseDiagnostic(view, s)).filter(Boolean);
+    const live = view.own.filter(s => s.alive !== false && ctx.operational(s, "sensor") && !s.sensorHealth?.excluded);
+    const anomalous = live.flatMap(s => {
+      const reasons = sensorTrustAnomalies(s, view);
+      return reasons.length ? [{ shipId: s.id, reasons, contributingTracks: s.sensorHealth.contributingTracks || [] }] : [];
+    });
+    if (anomalous.length) return { code: "SENSOR_TRUST_ANOMALY", blocking: false, count: anomalous.length,
+      shipId: anomalous[0].shipId, [ctx.reviewSubjects]: anomalous.map(row => row.shipId),
+      message: anomalous.slice(0, 3).map(({ shipId, reasons, contributingTracks }) => {
+        const tracks = contributingTracks.slice(0, 3).join(", ");
+        const omitted = contributingTracks.length - 3;
+        return `${shipId}: ${reasons.join(", ")}; contributes to ${tracks || "no shared fixes"}${omitted > 0 ? ` (+${omitted} more)` : ""}.`;
+      }).join("\n"),
+      recovery: "Inspect sensing before excluding a receiver; listed fixes would lose its rays.",
+      inspect: { kind: "ship", id: anomalous[0].shipId, facet: "sensing" } };
+    const rows = live.map(s => receiverNoiseDiagnostic(view, s)).filter(Boolean);
     return rows.length ? { code: "RECEIVER_JAM_NOISE", blocking: false, count: rows.length,
       message: rows.slice(0, 3).map(r => `${r.shipId}: ${r.status}; noise ${ctx.r1(r.noiseMultiple)}× thermal at t=${r.observedAt} (age ${ctx.r1(r.ageSeconds)}s); ${r.rangedLaserSolution}`).join("\n"),
       omittedReceivers: Math.max(0, rows.length - 3),
@@ -1378,7 +1415,7 @@ function acquisitionDiagnostic(view, ship) {
         add("no-ranged-estimate", c.id, { ageSeconds: ctx.r1(age), ...(ctx.finite(direction?.bearing) ? { bearing: r2(direction.bearing), sigmaRad3: r2(direction.sigma) } : {}) });
         needsRefresh = true;
       } else {
-        const forecast = boundaryFireForecast(view, c);
+        const forecast = boundaryFireForecast(view, c, ship);
         if (ctx.finite(age) && age > cap) { add("stale-age", c.id, { ageSeconds: ctx.r1(age), fireCapSeconds: cap }); needsRefresh = true; }
         if (forecast?.eligible) eligibleNow++;
         else if (forecast) for (const reason of forecast.reasons || []) {
@@ -1410,14 +1447,19 @@ function acquisitionDiagnostic(view, ship) {
     for (const intent of enabled.filter(i => i.mode === "track"))
       for (const id of (intent.targetIds || [intent.targetId]).filter(Boolean)) if (!ctx.canonicalContact(view, id, ship.id)) {
         const holders = view.scope === "commander" ? view.own.filter(s => s.id !== ship.id && view.contacts.some(c =>
-          (c.ownerId ?? c.receiverId) === s.id && ctx.matchesContact(c, id))).map(s => s.id) : [];
+          ctx.receiverHoldsContact(view, s, c) && ctx.matchesContact(c, id))).map(s => s.id) : [];
         add("designated-not-on-receiver", id, { moduleIds: intent.moduleIds.slice(0, 4), ...(holders.length ? { heldBy: holders.slice(0, 3) } : {}) });
       }
     if (view.scope === "commander" && !contacts.some(c => c.kind === "track" && (ctx.contactAge(view, c) ?? Infinity) <= cap)) {
-      const other = view.contacts.find(c => c.kind === "track" && !c.mergedInto && !c.supersededBy && (c.layer ?? 0) === (ship.layer ?? 0) &&
-        (c.ownerId ?? c.receiverId) !== ship.id && view.own.some(s => s.id === (c.ownerId ?? c.receiverId)) &&
-        (ctx.contactAge(view, c) ?? Infinity) <= 8 && ctx.finite(c.deliveredAt) && c.deliveredAt <= view.time);
-      if (other) add("ranged-track-on-other-receiver", other.id, { heldBy: other.ownerId ?? other.receiverId, ageSeconds: ctx.r1(ctx.contactAge(view, other)) });
+      for (const c of view.contacts) {
+        if (c.kind !== "track" || c.mergedInto || c.supersededBy || (c.layer ?? 0) !== (ship.layer ?? 0) ||
+            ctx.receiverHoldsContact(view, ship, c) || (ctx.contactAge(view, c) ?? Infinity) > 8 ||
+            !ctx.finite(c.deliveredAt) || c.deliveredAt > view.time) continue;
+        const holder = view.own.find(s => ctx.receiverHoldsContact(view, s, c));
+        if (!holder) continue;
+        add("ranged-track-on-other-receiver", c.id, { heldBy: holder.id, ageSeconds: ctx.r1(ctx.contactAge(view, c)) });
+        break;
+      }
     }
     if (standing.length && !enabled.length) add("laser-disabled", null);
     const edit = view.scope === "commander" ? "draft_edit" : "stage_orders";
@@ -1436,7 +1478,7 @@ function acquisitionDiagnostic(view, ship) {
       "sensor-cue-misses": () => `No active aperture covers it: ${ex.moduleId} is ${ex.offsetRad} rad off (half-width ${ex.halfWidthRad}, 3σ ${ex.sigmaRad3}). ${edit} sensor mode:'track' on this hull's ID with a width covering offset+uncertainty, or keep a broad aperture for reacquisition.`,
       "sensor-cue-too-narrow": () => `${ex.moduleId} points at it but its half-width ${ex.halfWidthRad} rad is narrower than offset ${ex.offsetRad} + 3σ ${ex.sigmaRad3}${ex.bearingAgeSeconds ? `; the ${ex.bearingAgeSeconds} s bearing has unknown parallax` : ""}: ${edit} a wider sensor width (or 2π search) until a ranged return refreshes it.`,
       "no-active-ranging": () => `No active ranging aperture on ${ship.id}: ${edit} an installed sensor active:true (exposes it) or rely on delivered relays.`,
-      "no-ranged-estimate": () => `Bearing-only: no range, so lasers cannot fire. A covering active aperture, a delivered ranged relay${view.rules?.version >= 18 ? " or a v18 passive cross-fix" : ""} can supply range.`,
+      "no-ranged-estimate": () => "Bearing-only: no range, so lasers cannot fire. A covering active aperture, a delivered ranged relay or a qualified passive fix can supply range.",
       "no-current-forecast": () => "No boundary fire forecast for this track; preview_draft re-evaluates it.",
       "laser-disabled": () => `Lasers disabled: ${edit} systems.laser enabled:true.`,
     }[reason]?.() ?? null);
@@ -1470,7 +1512,7 @@ function acquisitionDiagnostic(view, ship) {
       basis: "Receiver-local delivered hypotheses ≤30 s old, own sensor/laser orders and this boundary's conditional fire forecasts. Aperture coverage is current geometry with 3σ, not a detection guarantee; bearing parallax is unknown.",
       ...(fireGates ? { fireGates } : {}),
       details: { kind: "ship", id: ship.id, facet: "engagement" } };
-    if (bottleneck) result.bottleneck = ctx.pick(bottleneck, ["missingMeasurement", "line", "sustained", "inspect", "ranging"]);
+    if (bottleneck) result.bottleneck = ctx.pick(bottleneck, ["missingMeasurement", "line", "measurementAt", "sustained", "inspect", "ranging"]);
     // Replace the envelope's four-byte null data with the diagnostic, retaining room for next.
     const budget = 4095 - ctx.bytes({ schemaVersion: 1, snapshotId: ctx.snapshot(view),
       kind: "ship", id: ship.id, facet: "acquisition", data: null, next: null }) + 4;
@@ -1492,8 +1534,9 @@ function acquisitionSummary(view) {
   }
 function sensorWriter(ship, module) {
     const explicit = ship.systems?.sensor?.groups?.find(g => g.moduleIds?.includes(module.id));
-    const mode = deps.Commands.moduleSettings(ship, module).mode;
-    const inactiveFields = mode === "track" ? ["heading"] : ["fixed", "auto"].includes(mode) ? ["targetId"] : [];
+    const { mode, targetId } = deps.Commands.moduleSettings(ship, module);
+    const inactiveFields = mode === "track" || mode === "auto" && targetId ? ["heading"] :
+      ["fixed", "auto"].includes(mode) ? ["targetId"] : [];
     const fields = Object.fromEntries(["mode", "targetId", "active", "heading", "width", "schedule"].map(field => {
       const owner = deps.Commands.moduleOwner(ship, module, field);
       return [field, owner?.kind === "preset" ? `${owner.source || "captain"}/${owner.id}` :
@@ -1772,12 +1815,11 @@ function acquisitionRecovery(view, ship, target = null) {
     }
     const liveCount = (s, type) => s.inventory.filter(m => m.hp > 0 && !m.payloadId && !m.burnt && m.type === type).length;
     const mobile = sensorHulls.filter(s => liveCount(s, "drive") > 0);
-    if ((view.rules.version ?? view.rules.rulesVersion ?? 0) >= 18 && mobile.length >= 2)
+    if (mobile.length >= 2)
       actions.push({ action: "cross-fix-baseline", shipIds: mobile.slice(0, 2).map(s => s.id),
         qualification: "Move off-axis; fresh separated rays still need association and useful intersection geometry. Extra bearings alone do not supply range." });
     else if (view.scope === "commander" && mobile.some(s => liveCount(s, "sensor") > 1 && liveCount(s, "drive") > 1)) {
       const helper = mobile.find(s => liveCount(s, "sensor") > 1 && liveCount(s, "drive") > 1);
-      if ((view.rules.version ?? view.rules.rulesVersion ?? 0) >= 18)
         actions.push({ action: "detach-sensor-and-drive", shipId: helper.id,
           qualification: "Separate then move off-axis; cross-fix still needs fresh associated rays and useful geometry." });
     }
@@ -1799,7 +1841,7 @@ function acquisitionGate(view, ship, intents, contact, locals) {
   }
 function rangingDiagnosis(view, ship, contact) {
     const law = view.rules.sensing;
-    if ((view.rules.version ?? view.rules.rulesVersion ?? 0) < 18 || !law) return null;
+    if (!law) return null;
     const candidates = activeEchoBeams(view, ship);
     const best = candidates[0], direction = contact && cueDirection(view, ship, contact);
     const channel = ctx.measurementChannel(contact);
@@ -1846,40 +1888,62 @@ function acquisitionLine(view, ship) {
     const window = [report?.startTime ?? null, report?.endTime ?? null];
     const noFireWindow = report?.pulsesEmitted === 0 && window.every(ctx.finite) && window[1] === view.time && window[1] - window[0] >= 10;
     const oldestBearingAge = freshBearings.length ? Math.max(...freshBearings.map(c => ctx.contactAge(view, c))) : null;
-    const writers = (ship.inventory || []).filter(m => m.hp > 0 && !m.payloadId && m.type === "sensor")
-      .map(m => { const writer = sensorWriter(ship, m);
-        return `${writer.explicitGroup || m.id}=${writer.setBy.join("+")}${writer.shadowsHull ? "(group shadows hull)" : ""}` +
-          (writer.conditionalWriters?.length ? `; conditional captain:${writer.conditionalWriters.map(r => r.id).join(",")}` : ""); });
+    const evidence = missing === "precision-below-fire-threshold" ?
+      contacts[gates.findIndex(g => g.reasons.includes("hit-probability-floor"))] : freshBearings[0] || ranged[0] || contacts[0];
+    const measurementAt = evidence ? ctx.measurementEpoch(evidence) : null;
+    const evidenceScope = fireEvidence(view, ship, evidence).source === "relayed" ? "relayed" : "own-local";
     const actions = missing === "target-not-delivered" ? [{ action: "resolve-target-address",
       inspect: { kind: "contact", facet: "lookup", id: requestedIds[0], shipId: ship.id },
       qualification: "Resolve a delivered address or explicitly retarget; designation does not supply range." }] :
-      missing ? acquisitionRecovery(view, ship, freshBearings[0] || ranged[0] || contacts[0]) : [];
-    const action = actions[0], recovery = action?.action === "active-cue" ?
-      `active cue ${action.shipId}/${action.groupId || action.moduleId} at ${action.targetId}` :
-      action?.action === "resolve-target-address" ? `inspect contact lookup for ${requestedIds[0]} on ${ship.id}` :
-      action?.action === "acquire-bearing" ? action.qualification : action?.action === "no-operational-sensor" ?
-        "no surviving sensor; need delivered range" : "inspect current fire gates";
-    const ranging = missing && rangingDiagnosis(view, ship, freshBearings[0] || ranged[0] || contacts[0]);
+      missing ? acquisitionRecovery(view, ship, evidence) : [];
+    const ranging = missing && rangingDiagnosis(view, ship, evidence);
+    const measured = ctx.eventTimeLabel(view, measurementAt), noise = ranging?.receiverNoise;
     return { shipId: ship.id, missingMeasurement: missing, status: ready ? "eligible" : missing ? "acquisition-blocked" : "inspect-fire-gate",
+      evidenceScope, measurementAt,
+      ...(missing === "no-bearing" ? { noDeliveredContacts: locals.size === 0 && !requestedIds.length } : {}),
       ...(ranging ? { ranging } : {}),
-      sensorWriters: writers, actions, oldestRetainedBearingAgeSeconds: ctx.r1(oldestBearingAge),
+      actions, oldestRetainedBearingAgeSeconds: ctx.r1(oldestBearingAge),
       sustained: !!missing && (noFireWindow || oldestBearingAge >= 10),
       pulsesLastWindow: ctx.finite(report?.pulsesEmitted) ? report.pulsesEmitted : null, window,
-      line: `${ship.id}: ${missing || (ready ? "eligible" : "fire gate unassessed/blocked")}${ranging?.receiverNoise ? `; blocked: ${ranging.receiverNoise.status} (${ranging.receiverNoise.noiseMultiple}× thermal)` : ""}; ${writers.slice(0, 2).join(", ") || "no sensor"}${writers.length > 2 ? ` +${writers.length - 2}` : ""}; ${ranging?.receiverNoise ? ranging.recovery : recovery}` +
-        (ranging ? `; coded echo needs SNR≥${ranging.threshold} (actual unknown; bright spectrum is not range)` : ""),
+      line: `${ship.id}: ${missing || (ready ? "eligible" : "fire gate unassessed/blocked")}` +
+        (measured ? `; measurement at ${measured}` : "") +
+        (noise ? `; ${noise.status} (${noise.noiseMultiple}× thermal)` : ""),
       inspect: { kind: "contact", facet: "apertures", shipId: ship.id } };
   }
 function acquisitionWarning(view) {
     if (view.scope !== "commander" || view.source.phase !== "planning") return null;
-    const lines = view.own.filter(s => s.alive !== false).map(s => acquisitionLine(view, s)).filter(row => row?.sustained);
+    let receivedFire;
+    const lines = view.own.filter(s => s.alive !== false).flatMap(s => {
+      if (ctx.holdStatus(view, s, s.flight?.startedAt)?.purpose) return [];
+      const row = acquisitionLine(view, s);
+      if (!row) return [];
+      let receivedAt = null;
+      if (!ctx.finite(row.measurementAt)) {
+        const since = view.source.turnReport?.startTime ?? row.window[0] ?? view.time - 10;
+        const inWindow = at => at > since && at <= view.time;
+        receivedFire ??= ctx.eventRecords(view).map(r => r.event).filter(e => e.type === "combat-light-received");
+        const epochs = [...(s.incomingBeams?.groups || []).map(g => g.lastAt),
+          ...receivedFire.filter(e => e.shipId === s.id).map(e => e.at ?? e.time)].filter(inWindow);
+        if (epochs.length) receivedAt = Math.max(...epochs);
+      }
+      if (row.missingMeasurement === "no-bearing" && row.noDeliveredContacts ? receivedAt === null : !row.sustained) return [];
+      const apertures = sensorApertures(view, s);
+      const sensorOff = apertures.length ? apertures.every(a => a.mode === "off") : s.systems?.sensor?.mode === "off";
+      const observed = ctx.eventTimeLabel(view, receivedAt ?? row.window[1]);
+      return sensorOff ? [] : [{ ...row, line: row.line + (!ctx.finite(row.measurementAt) && observed ?
+        `; ${receivedAt !== null ? "received fire at" : "window ended at"} ${observed}` : "") }];
+    });
     if (!lines.length) return null;
     const first = lines[0];
     return { code: "ACQUISITION_BLOCKED", blocking: false, count: lines.length,
+      evidenceScope: first.evidenceScope,
+      ...(lines.some(row => row.evidenceScope !== first.evidenceScope) ? { evidenceScopes: Object.fromEntries(
+        lines.slice(0, 8).map(row => [row.shipId, row.evidenceScope])) } : {}),
       shipIds: lines.slice(0, 8).map(row => row.shipId),
       message: lines.slice(0, 4).map(row => row.line).join("\n"),
-      recovery: "Inspect this receiver's apertures for the cue, blocker and next sensor edit.",
+      ...(lines.length > 4 ? { omittedLines: lines.length - 4 } : {}),
       correctiveCall: { tool: "inspect", arguments: first.inspect },
-      [ctx.reviewSubjects]: lines.map(row => `${row.shipId}:${row.missingMeasurement}:${row.ranging?.receiverNoise?.status ?? ""}`) };
+      [ctx.reviewSubjects]: lines.map(row => `${row.shipId}:${row.missingMeasurement}:${row.evidenceScope}:${row.ranging?.receiverNoise?.status ?? ""}`) };
   }
 function apertureMatrix(view, receiverId = null, targetId = null) {
     if (receiverId && !view.own.some(s => s.id === receiverId)) throw ctx.error("shipId", "Choose an own receiver ID.", view.own.map(s => s.id));
@@ -1891,7 +1955,7 @@ function apertureMatrix(view, receiverId = null, targetId = null) {
       if (!line && !apertures.length) return [];
       const contacts = engagementContacts(view, ship).filter(c => (c.layer ?? 0) === (ship.layer ?? 0))
         .sort((a, b) => ctx.measurementEpoch(b) - ctx.measurementEpoch(a));
-      const fresh = contacts[0];
+      const fresh = contacts.find(c => !deps.Targeting.expired(c, view.time));
       const intents = ctx.laserIntents(ship).filter(i => i.enabled !== false);
       const locals = new Map(contacts.map(c => [c.id, c]));
       const weaponContacts = receiverFireTargets(view, ship, intents, { requireStanding: true }).map(contact =>
@@ -1913,7 +1977,8 @@ function apertureMatrix(view, receiverId = null, targetId = null) {
         const writer = module && sensorWriter(ship, module);
         return [{ shipId: ship.id, moduleId: module?.id ?? null,
           cue: aperture ? { targetId: aperture.cue ?? null, mode: aperture.mode, widthRad: aperture.width, activity: aperture.status,
-            selection: aperture.mode === "auto" ? "automatic-acquisition-projection" : "authored",
+            selection: aperture.authoredCue ? "authored" : aperture.mode === "auto" ? "automatic-acquisition-projection" : "authored",
+            ...ctx.pick(aperture, ["cueStatus", "effectiveWriter"]),
             localId: cue?.id ?? null } : null,
           writer: writer || null, ownMeasurement: evidence(own),
           ownCueMeasurement: cue && module ? evidence(contacts.find(c => ctx.matchesContact(c, cue.id) &&
@@ -1936,8 +2001,8 @@ function contactAcquisition(view, receiverId, targetId) {
       const contact = ctx.canonicalContact(view, targetId, ship.id);
       if (!contact) return [];
       const direction = contactDirection(view, ship, contact), law = view.rules.sensing || {};
-      const received = [...view.contacts, ...Object.values(ship.receivedIntel?.contacts || {})].filter(c =>
-        (c.ownerId ?? c.receiverId ?? ship.id) === ship.id &&
+      const received = [...view.contacts.filter(c => ctx.receiverHoldsContact(view, ship, c)),
+        ...Object.values(ship.receivedIntel?.contacts || {})].filter(c =>
         (c.measurement?.originReceiverId ?? c.sensorSourceId ?? c.measurement?.sourceId ?? c.sourceId ?? c.origin?.observerId) === ship.id &&
         ctx.finite(ctx.measurementEpoch(c)) && ctx.measurementEpoch(c) <= view.time &&
         ctx.finite(c.deliveredAt) && c.deliveredAt <= view.time);
@@ -2114,7 +2179,7 @@ function fireControl(view, ship, full = false) {
       const blockerName = blocker?.kind === "public-body" ?
         view.bodies.find(b => b.id === blocker.id)?.name || blocker.id : blocker?.id;
       const allWithheld = !raw.pulsesEmitted && !raw.eligible && Object.values(raw.withheld || {}).some(n => n > 0);
-      const c = view.contacts.filter(c => (!c.ownerId || c.ownerId === ship.id) && ctx.matchesContact(c, raw.contactId))
+      const c = view.contacts.filter(c => ctx.receiverHoldsContact(view, ship, c, true) && ctx.matchesContact(c, raw.contactId))
         .sort((a, b) => ctx.measurementEpoch(b) - ctx.measurementEpoch(a))[0];
       const epoch = c ? ctx.measurementEpoch(c) : raw.evidenceEpoch;
       const currentAge = ctx.finite(epoch) ? Math.max(0, view.time - epoch) : raw.evidenceAge ?? null;
@@ -2170,11 +2235,11 @@ function fireControl(view, ship, full = false) {
       }
     }
     const named = [...occluders.values()].sort((a, b) => b.rejectedAimEvaluations - a.rejectedAimEvaluations);
-    const fresh = view.contacts.filter(c => (c.ownerId ?? c.receiverId ?? (view.scope === "receiver" ? ship.id : null)) === ship.id &&
+    const fresh = view.contacts.filter(c => ctx.receiverHoldsContact(view, ship, c) &&
       !c.mergedInto && !c.supersededBy && ctx.measurementEpoch(c) <= view.time &&
       (c.layer ?? 0) === (ship.layer ?? 0) &&
       c.kind === "track" && ctx.contactAge(view, c) !== null && ctx.contactAge(view, c) <= 10 && c.deliveredAt <= view.time)
-      .sort((a, b) => Number(boundaryFireForecast(view, b)?.eligible === true) - Number(boundaryFireForecast(view, a)?.eligible === true) ||
+      .sort((a, b) => Number(boundaryFireForecast(view, b, ship)?.eligible === true) - Number(boundaryFireForecast(view, a, ship)?.eligible === true) ||
         Number(b.weaponEvidence?.designationEligible === true) - Number(a.weaponEvidence?.designationEligible === true) ||
         ctx.contactAge(view, a) - ctx.contactAge(view, b));
     const warnings = [...shieldFireWarnings({ ...view, own: [ship] }), ...ctx.fireEvidenceWarnings(view, {}, [ship])];
@@ -2192,9 +2257,10 @@ function fireControl(view, ship, full = false) {
       omittedTargets: Math.max(0, (s.targetIds || [s.targetId]).filter(Boolean).length - 4),
       targets: (s.targetIds || [s.targetId]).filter(Boolean).slice(0, 4).map((id, index) => {
         const c = ctx.canonicalContact(view, id, ship.id);
+        const forecast = boundaryFireForecast(view, c, ship);
         return { priority: index + 1, requestedId: id, contactId: c?.id ?? null,
           evidence: fireEvidence(view, ship, c),
-          ...(boundaryFireForecast(view, c) ? { forecast: ctx.pick(c.fireControl, ["evaluatedAt", "eligible", "reasons", "conditional"]) } : {}) };
+          ...(forecast ? { forecast: ctx.pick(forecast, ["evaluatedAt", "eligible", "reasons", "conditional"]) } : {}) };
       }),
     }));
     const flightId = ctx.active(ship).contactId, flight = flightId ? ctx.canonicalContact(view, flightId, ship.id) : null;
@@ -2229,8 +2295,8 @@ function fireControl(view, ship, full = false) {
       freshReceiverTargets: fresh.slice(0, 4).map(c => ({ contactId: c.id, evidenceAge: ctx.contactAge(view, c),
         evidence: fireEvidence(view, ship, c),
         designationEligible: c.weaponEvidence?.designationEligible ?? null,
-        ...(boundaryFireForecast(view, c) ? { forecast: ctx.pick(c.fireControl, ["evaluatedAt", "eligible", "reasons", "estimatedHitProbability", "cadenceReadyAt", "conditional", "unchecked"]) } : {}),
-        inspect: { kind: "contact", id: c.id, facet: "full" } })),
+        ...(boundaryFireForecast(view, c, ship) ? { forecast: ctx.pick(c.fireControl, ["evaluatedAt", "eligible", "reasons", "estimatedHitProbability", "cadenceReadyAt", "conditional", "unchecked"]) } : {}),
+        inspect: { kind: "contact", id: c.id, shipId: ship.id, facet: "full" } })),
       omittedFreshReceiverTargets: Math.max(0, fresh.length - 4),
       eligibilityMeaning: "Fresh delivered evidence and last-rollout eligibility are not a current firing forecast; inspect reach, cadence and occlusion.",
       omittedEvaluations: report?.evaluationCoverage === "operator-only" ? null : report?.omittedEvaluations ?? 0,
@@ -2276,8 +2342,8 @@ const uniqueContacts = (contacts, at, aliases = {}) => {
       linkedSensorGroup, localAcquisitionContact, ownFire, ownFireHeadlines, ownNoiseReports,
       passiveRangeRecovery, patternOccupiedHulls, presentAge, rangingDiagnosis, rangingSensors,
       rankFireReasons, receiverDiagHelpers, receiverFireTargets, receiverNoiseDiagnostic,
-      receiverNoiseWarning, receiverTracks, sensingDiagnostics, sensorApertures,
-      sensorCueDiagnostics, sensorCueSummary, sensorRecovery, sensorShieldCoupling, sensorWriter,
+      receiverNoiseWarning, receiverTracks, sensingDiagnostics, sensorApertures, sensorTrustAnomalies,
+      cueCard, sensorCueDiagnostics, sensorCueSummary, sensorRecovery, sensorShieldCoupling, sensorWriter,
       sensorWriters, shieldCoverage, shieldCoverageWarnings, shieldFireWarnings, shieldLaserPlan,
       shieldRechargeClock, shieldTimeline, shieldTimelineWarnings, strikeRefreshAcquisition,
       strikeTerminalRefresh, uniqueContacts, unlistedFireTargets, viewJamCeiling,
