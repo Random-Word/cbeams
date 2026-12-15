@@ -3,7 +3,7 @@ const test = require("node:test"), assert = require("node:assert/strict");
 const S = require("../system-model.js"), B = require("../system-battle.js"), C = require("../combat-model.js");
 const Play = require("../play-state.js");
 const L = require("../spectral-law.js"), Rules = require("../ordinary-rules.js");
-const old = Rules.forVersion(20).spectralLaw, law = Rules.forVersion(21).spectralLaw;
+const law = Rules.forVersion(21).spectralLaw;
 const wide = 2 * Math.PI, focus = Math.PI / 4, cue = .7, p = S.SENSOR;
 const close = (value, expected, tolerance = 1e-10) => assert.ok(Math.abs(value - expected) <= tolerance, `${value} vs ${expected}`);
 const knifeFit = { drive: 3, sensor: 1, deceiver: 1, warhead: 2 };
@@ -79,7 +79,6 @@ test("jamming clips after sum and after own-share subtraction; transmit and rece
   assert.equal(L.otherJam(field.jamTotal, [...own, ...own], law).jam, 0);
   close(S.spectralField(receiver, { width: cue, heading: 0 }, rows, law).jamTotal, 720);
   close(S.spectralField(receiver, { width: cue, heading: 0 }, [jammer(1000, 0, Math.PI)], law).jam, 0);
-  for (const width of [wide, cue]) assert.equal(noise(1, 6000, width, false, wide, old), noise(1, 6000, width, false, wide, law));
   close(L.jammedActiveRadius(L.activeK4({ crossSection: 1.26, txWidth: wide }), 80e6, law),
     L.activeRange({ crossSection: 1.26, txWidth: wide, jam: 120 }, law));
 });
@@ -159,7 +158,7 @@ test("v21 emission preview uses the match cap and includes an active automatic s
 });
 
 test("only v21 admits seven distinct bands and automatic concealment in hull, group, and exact-module settings", () => {
-  for (const v of [20, 21]) {
+  for (const v of [21]) {
     const w = world(v), ship = w.ships.find(s => s.side === "b");
     const id = ship.inventory.find(m => m.type === "deceiver").id;
     const group = patch => ({ groups: [{ shipIds: [ship.id], ...patch }] });
@@ -171,10 +170,8 @@ test("only v21 admits seven distinct bands and automatic concealment in hull, gr
       group({ moduleMissions: { [id]: cloak } }),
     ];
     for (const command of wrapped) {
-      if (v === 21) assert.doesNotThrow(() => S.validateCommands(w, "b", command, { assess: false }));
-      else assert.throws(() => S.validateCommands(w, "b", command, { assess: false }), { code: "INVALID_COMMAND" });
+      assert.doesNotThrow(() => S.validateCommands(w, "b", command, { assess: false }));
     }
-    if (v !== 21) continue;
     S.applyCommands(w, "b", wrapped[0], { assess: false });
     assert.throws(() => S.validateCommands(w, "b", wrapped[1], { assess: false }),
       error => error.issues.some(r => r.field === "concealBands"));

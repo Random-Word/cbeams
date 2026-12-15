@@ -36,7 +36,7 @@ function deployed(p, options = {}) {
 test("opposite public quadrants are seed-independent and cover inclusive wrapped boundaries on both sides", () => {
   for (const seed of [0, 1, 2, 5, 1573, 73129]) {
     const w = S.create(seed, 12), other = S.create(seed, 43);
-    assert.equal(w.rulesVersion, 20);
+    assert.equal(w.rulesVersion, 21);
     assert.deepEqual(S.observe(w, "a").deploymentZones, S.observe(w, "b").deploymentZones);
     assert.deepEqual(w.deploymentZones, other.deploymentZones);
     assert.deepEqual(w.bodies, other.bodies);
@@ -187,7 +187,7 @@ test("both public zones survive observations/serialization without exposing anot
     if (side === "b") assert.ok(!JSON.stringify(observation).includes("private-a-entry"));
   }
   const restored = clone(w);
-  assert.equal(restored.rulesVersion, 20);
+  assert.equal(restored.rulesVersion, 21);
   assert.deepEqual(restored.deploymentZones, w.deploymentZones);
   assert.deepEqual(restored.plans, w.plans);
   assert.deepEqual(S.observe(restored, "a"), S.observe(w, "a"));

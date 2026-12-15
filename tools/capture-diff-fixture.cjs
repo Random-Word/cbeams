@@ -15,7 +15,7 @@ function scenario(seed) {
     seed % 20 === 2 ? "pickup-save" : seed % 20 === 3 ? seed % 40 === 3 ? "requalify-pin" : "requalify-explicit" : regular;
   const count = pick([1, 2, 3]), pin = pick([false, true]);
   const partial = pick([30, 100, 299, 30 + index(270)]);
-  return { name, count, pin, partial, rulesVersion: pick([19, 20]), move: pick(["split", "transfer", "merge"]), local: pick([0, .5]),
+  return { name, count, pin, partial, rulesVersion: 21, move: pick(["split", "transfer", "merge"]), local: pick([0, .5]),
     ready: pick([true, false]), save: seed % 4 === 0 || ["explicit-save", "pickup-save"].includes(name) };
 }
 
@@ -23,7 +23,7 @@ async function run(root, seed, directory, roundTrip = false) {
   const S = require(path.join(root, "system-model.js")), Store = require(path.join(root, "boundary-store.cjs"));
   const config = scenario(seed), { name, count, pin, partial } = config;
   if (name === "pickup-surface" || name === "retask-surface") {
-    const surface = surfaceScenario(S, require(path.join(root, "captain-safety.js")), seed, config.rulesVersion,
+    const surface = surfaceScenario(S, require(path.join(root, "captain-safety.js")), seed,
       name === "retask-surface", require(path.join(root, "fleet-intelligence.js")));
     return { config, steps: [{ step: "surface", at: name === "pickup-surface" ? 300 : 299, values: surface }] };
   }
@@ -150,8 +150,8 @@ async function run(root, seed, directory, roundTrip = false) {
   return { config, steps };
 }
 
-function surfaceScenario(S, Safety, seed, rulesVersion, retask = false, Fleet = require("../fleet-intelligence.js")) {
-  const w = S.create(1573, 12, { rulesVersion });
+function surfaceScenario(S, Safety, seed, retask = false, Fleet = require("../fleet-intelligence.js")) {
+  const w = S.create(1573, 12);
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.ships = plan.ships.slice(0, 1);
@@ -236,7 +236,7 @@ function surfaceScenario(S, Safety, seed, rulesVersion, retask = false, Fleet = 
 
 function inputFixture(S, kind, seed = null, Fleet = require("../fleet-intelligence.js"), modules = { drive: 2, capture: 2 }) {
   const bubble = kind === "hysteresis" || kind === "off-grid", collision = kind === "scope-id";
-  const w = S.create(1573 + (seed ?? 0), 12, { rulesVersion: bubble || Math.floor((seed ?? 0) / 17) % 2 === 0 ? 20 : 19,
+  const w = S.create(1573 + (seed ?? 0), 12, { rulesVersion: 21,
     decisionCadence: bubble ? "fixed-planning" : "standard", objectiveVisibility: "hidden-v1" });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);

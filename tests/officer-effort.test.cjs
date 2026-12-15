@@ -16,14 +16,14 @@ test("G37 generated recovery choices grade the accepted physical write, not the 
     await f.context.tools.validate(action.decision.orders);
   }
   const aid = Aid.build(f.packet, actions);
-  assert.match(aid.options.find(o => o.id.includes("home-on-jam")).purpose, /unprotected sensor/);
+  assert.match(aid.options.find(o => o.id.includes("home-on-jam")).purpose, /eligible sensor/);
   for (const precompute of [false, true]) {
     let choices = 0;
     const strategy = O.officers({ precompute, decision: { id: "jam-choices", version: "1", prepare: ({ states }) => states.next().value,
       choose: async ({ questions }) => {
         choices++;
         const options = questions.action.options;
-        assert.match(JSON.stringify(options), /Cue an unprotected sensor/);
+        assert.match(JSON.stringify(options), /Cue an eligible sensor/);
         assert.match(JSON.stringify(options), /no range or firing solution/);
         return { action: { choice: Object.entries(options).find(([, value]) => /Home-on-jam/.test(value))[0] } };
       } } });
@@ -44,8 +44,11 @@ test("G33 production aids separate stale own acquisition from fresh relays and r
     if (kind === "stale-cue") {
       assert.equal(aid.cueAges[0].originalAgeSeconds, 75);
       assert.equal(aid.cueAges[0].independentAgeSeconds, 75);
-      assert.equal(aid.cueAges[0].deliveredAgeSeconds, 0);
+      assert.equal(aid.cueAges[0].deliveredAgeSeconds, 75, "The exact standing cue has not changed.");
       assert.equal(aid.cueAges[0].staleIndependentAcquisition, true);
+      const Play = require("../play-state.js");
+      const cue = Play.sensorCueDiagnostics(Play.captain(f.packet), f.packet.own)[0];
+      assert.equal(cue.fresherEvidence?.contactId, "fresh-relay");
     } else {
       assert.equal(aid.own.shields.bank, 0);
       assert.ok(aid.own.shields.charges.every(m => m.charge === 0));

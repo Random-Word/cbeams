@@ -15,7 +15,7 @@ function descriptor(directory) {
   const manifest = path.join(directory, "fixture.json");
   if (!fs.existsSync(manifest)) return null;
   const bytes = fs.readFileSync(manifest), fixture = JSON.parse(bytes);
-  if (fixture.version !== VERSION || fixture.rulesVersion !== 20 || typeof fixture.matchId !== "string" ||
+  if (fixture.version !== VERSION || fixture.rulesVersion !== 21 || typeof fixture.matchId !== "string" ||
       !Number.isSafeInteger(fixture.turn) || fixture.expectedTurn !== fixture.turn + 1 || !Number.isFinite(fixture.expectedTime) ||
       fixture.captainStrategy?.id !== "standing-orders" || fixture.captainStrategy.version !== "1" ||
       fixture.captainStrategy.builtin !== true || !fixture.commands?.a || !fixture.commands?.b)
@@ -30,7 +30,7 @@ function descriptor(directory) {
 async function run(config) {
   const fixture = descriptor(config.fixtureDirectory);
   if (!fixture) return { status: "INCOMPLETE", code: "RELIC_FIXTURE_MISSING", windows: [],
-    fixture: { version: VERSION, rulesVersion: 20, saveSha256: null, fixtureHash: null } };
+    fixture: { version: VERSION, rulesVersion: 21, saveSha256: null, fixtureHash: null } };
   const Instrumentation = require("./cost-instrumentation.cjs");
   const instrumented = Instrumentation.install();
   // Match the ordinary host's yielding bootstrap without capture/persistence.
@@ -42,11 +42,11 @@ async function run(config) {
   const Fleet = require("../fleet-intelligence.js");
   Fleet.settleBubbles(world);
   if (boundary.native) await S.restoreRuntime(world, boundary.native);
-  if (world.turn !== fixture.turn || world.rules.version !== 20) throw new Error("RELIC_FIXTURE_BOUNDARY");
+  if (world.turn !== fixture.turn || world.rules.version !== 21) throw new Error("RELIC_FIXTURE_BOUNDARY");
   const doctrineResult=config.doctrineMode?require("./doctrine-recorded-cost.cjs").install(config.doctrineMode,S,world):null;
   save(config.commandsFile, { ...fixture, fixtureHash: undefined, descriptorSha256: undefined });
   const initial = Object.fromEntries(["a", "b"].map(side => [side, sha(S.observe(world, side))]));
-  process.send?.({ type: "ready", fixture: { version: fixture.version, rulesVersion: 20,
+  process.send?.({ type: "ready", fixture: { version: fixture.version, rulesVersion: 21,
     fixtureHash: fixture.fixtureHash, saveSha256: fixture.save.sha256 }, initialObservationHash: sha(initial) });
   const session = new inspector.Session();
   const post = (method, params = {}) => new Promise((resolve, reject) =>
@@ -107,7 +107,7 @@ async function run(config) {
       observationHash: sha(views), parity, ...(divergence ? { divergence } : {}) };
     save(config.progressFile, { status: "complete", windows: [row] });
     process.send?.({ type: "window", row });
-    return { status: "complete", fixture: { version: fixture.version, rulesVersion: 20,
+    return { status: "complete", fixture: { version: fixture.version, rulesVersion: 21,
       fixtureHash: fixture.fixtureHash, descriptorSha256: fixture.descriptorSha256, saveSha256: fixture.save.sha256 }, windows: [row],
       observationHashes: [row.observationHash], portableLogHash: fixture.fixtureHash, parity, profile,
       ...(doctrineResult?{doctrine:doctrineResult()}:{}),

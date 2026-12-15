@@ -1,13 +1,16 @@
 "use strict";
+const { replaceDeliveredContacts } = require("./helpers/delivered-contact.cjs");
 const restoreBoundary = require("./helpers/native-boundary.cjs");
 const test = require("node:test"), assert = require("node:assert/strict");
 const S = require("../system-model.js"), B = require("../system-battle.js");
+const Fleet = require("../fleet-intelligence.js");
 function world() {
-  const w = S.create(1573, 12, { rulesVersion: 19, relicCount: 1, victoryTarget: 1 });
+  const w = S.create(1573, 12, { rulesVersion: 21, relicCount: 1, victoryTarget: 1 });
   for (const side of ["a", "b"]) {
     const p = S.initialPlan(side, w.entryBearings[side], w.arrival); p.ships = p.ships.slice(0, 1);
     S.deploy(w, side, p);
   }
+  for (const ship of w.ships) ship.layer = 0;
   Object.assign(w.ships[0], { x: 4000000, y: 0, vx: 0, vy: 0 });
   return w;
 }
@@ -35,14 +38,8 @@ test("inert day-old orbital fixes do not affect a no-extractor coast preview", (
   };
   assert.deepEqual(preview(aged), preview(empty));
 });
-function couplingTieFixture(version = 20, single = false) {
-  const { w, ship, wing, track } = require("../tools/capture-diff-fixture.cjs").inputFixture(S, "public-sites", version === 19 ? 17 : 0);
-  if (single) {
-    [w.relic] = w.relics;
-    delete w.relics;
-    w.objectives.total = 1;
-    w.objectives.target = 1;
-  }
+function couplingTieFixture() {
+  const { w, ship, wing, track } = require("../tools/capture-diff-fixture.cjs").inputFixture(S, "public-sites");
   Object.assign(w.rules, { excavationDwell: 4, captureDwell: 4, looseCaptureDwell: 10 });
   Object.assign(wing, { layer: 0, x: ship.x, y: ship.y, vx: 0, vy: 0 });
   const order = (hull, mode) => S.applyCommands(w, hull.side, { groups: [{ shipIds: [hull.id],
@@ -296,6 +293,7 @@ test("a forecast-time bubble join rebinds an origin to the receiver's new shared
   const flight = { mode: "sequence", legs: [{ mode: "coast", duration: 8 },
     { mode: "capture", cargoId: track.id, timeout: 30 }] };
   const command = { duration: 60, groups: [{ shipIds: [wing.id], flight }] };
+  assert.equal(S.validateCommands(w, "a", command).valid, true);
   const { paths } = S.preview(w, "a", command, { horizon: 45, mandatorySafety: false });
   S.applyCommands(w, "a", command, { assess: false });
   while (w.time < 13) {
@@ -307,11 +305,11 @@ test("a forecast-time bubble join rebinds an origin to the receiver's new shared
 test("resubmitting a live sequence validates from its coast after a completed translation", () => {
   const { w, ship } = require("../tools/capture-diff-fixture.cjs").inputFixture(S, "survey-only");
   Object.assign(ship, { layer: 2, x: 1e5, y: 1e5 });
-  const flight = { mode: "sequence", legs: [{ mode: "crash-translate", toLayer: 1, timeout: 2 },
+  const flight = { mode: "sequence", legs: [{ mode: "crash-translate", toLayer: 1, timeout: 10 },
     { mode: "coast", duration: 60 }] };
   const command = { duration: 60, groups: [{ shipIds: [ship.id], flight }] };
   S.applyCommands(w, "a", command, { assess: false });
-  S.moveShips(w, 1); S.afterStep(w, 1);
+  S.moveShips(w, 10); S.afterStep(w, 10);
   S.activeFlight(ship, ship.flight, w.bodies, w.time);
   assert.equal(ship.layer, 1);
   assert.equal(ship.flightProgress.index, 1);
@@ -434,32 +432,23 @@ test("async preview yields while propagating an old ordered cargo fix", async ()
     assert.ok(beats > 1, `${beats} event-loop turns during preview`);
   } finally { clearImmediate(immediate); }
 });
-test("the selected browser forecast shows clearance and the capture assumption", () => {
+test("the selected browser forecast displays only applicable warnings while edits are pending", () => {
   const { readFileSync } = require("node:fs"), { runInNewContext } = require("node:vm");
   const source = readFileSync(require.resolve("../system.js"), "utf8");
   const uiFunction = name => source.match(new RegExp(`^  function ${name}\\(.*?^  }`, "ms"))[0];
-  const warning = { code: "PREDICTED_SURFACE_IMPACT", message: "Surface impact predicted." };
+  const warning = { shipId: "a-1", code: "PREDICTED_SURFACE_IMPACT", message: "Surface impact predicted." };
   const state = { groups: [{ flight: { mode: "coast" }, shipIds: ["a-1"] }], selected: new Set(["a-1"]),
     reconfigure: [], invalidDrafts: new Set(), previewWarnings: [warning, { shipId: "a-2" }], standingWarnings: [{ shipId: "a-1" }] };
-  const { selectedForecastWarnings, forecastSummary } = runInNewContext(
-    ["changedCourses", "currentDraftWarnings", "selectedForecastWarnings", "forecastSummary"].map(uiFunction)
-      .concat("({ selectedForecastWarnings, forecastSummary })").join("\n"),
-    { state, number: n => Number(n.toFixed(2)).toString() });
-  const result = { start: 4, end: 84, paths: [{ id: "a-1", status: "arrived", milestones: { pickupAt: 20, pickups: [{ assumes: "relic-present" }] },
-    surfaceAssessment: { status: "impact", hazard: { time: 44.93 } } },
-  { id: "a-2", status: "arrived", surfaceAssessment: { status: "clear-through-preview", through: 84 } }] };
+  const selectedForecastWarnings = runInNewContext(
+    ["changedCourses", "draftCoursePending", "currentDraftWarnings", "selectedForecastWarnings"].map(uiFunction)
+      .concat("selectedForecastWarnings").join("\n"), { state });
   assert.deepEqual(Array.from(selectedForecastWarnings()), [warning]);
   state.previewing = true;
   assert.deepEqual(Array.from(selectedForecastWarnings()), [], "a pending edit has neither the old draft nor its standing warning");
-  assert.doesNotMatch(forecastSummary("Draft", result), /a-2/);
-  assert.match(forecastSummary("Draft", result), /impact.*40\.93 s/i);
-  assert.match(forecastSummary("Draft", result), /assumes relic present/);
-  result.paths[0].surfaceAssessment = { status: "clear-through-preview", through: 54 };
-  assert.match(forecastSummary("Draft", result), /clear.*50 s/i);
 });
 test("seeded pickup forecasts match the executed coast into a surface", () => {
   const { surfaceScenario } = require("../tools/capture-diff-fixture.cjs");
-  const { ahead, preview, captain, execution } = surfaceScenario(S, require("../captain-safety.js"), 51, 19);
+  const { ahead, preview, captain, execution } = surfaceScenario(S, require("../captain-safety.js"), 51);
   assert.equal(ahead, "match");
   assert.equal(preview, "match");
   assert.equal(captain, "match");
@@ -499,7 +488,7 @@ test("an ordered loose relic's impact resets forecast excavation like execution"
 });
 test("retasking the sole extractor at second 299 does not forecast a pickup or surface impact", () => {
   const { surfaceScenario } = require("../tools/capture-diff-fixture.cjs");
-  const { ahead, preview, captain, execution } = surfaceScenario(S, require("../captain-safety.js"), 51, 19, true);
+  const { ahead, preview, captain, execution } = surfaceScenario(S, require("../captain-safety.js"), 51, true);
   assert.equal(execution.at, null);
   assert.equal(ahead, "match");
   assert.equal(preview, "match");
@@ -595,7 +584,7 @@ test("a received settlement retires the retained cargo contact until newer evide
   w.time = 12;
   const picture = F.ensure(ship), row = picture.survey.mobile.tracks[0];
   picture.contacts[track.id] = track;
-  w.intel.a.contacts.push(track);
+  replaceDeliveredContacts(w, "a", [...w.intel.a.contacts, track]);
   row.settlement = { bodyId: "site-2", confirmedAt: 10 };
   picture.contacts[track.id] = { ...track, deliveredAt: 11 };
   assert.throws(() => S.validateCommands(w, "a", command, { assess: false }),
@@ -708,7 +697,7 @@ test("a low-orbit body change forecasts the actual impacts; an explicit escape c
   const prior = S.bodyPose(priorGeometry, "planet-2-moon-1", w.time);
   const current = S.bodyPose(w.bodies, "planet-2-moon-1", w.time);
   for (const f of fixtures) Object.assign(w.ships.find(s => s.id === f.id), {
-    x: f.x + current.x - prior.x, y: f.y + current.y - prior.y,
+    layer: 0, x: f.x + current.x - prior.x, y: f.y + current.y - prior.y,
     vx: f.vx + current.vx - prior.vx, vy: f.vy + current.vy - prior.vy });
   const simulate = (state, seconds) => {
     const end = state.time + seconds;
@@ -891,7 +880,7 @@ test("orbit immediately before same-body capture completes at capture-ready geom
   assert.equal(ship.flightProgress.goal.altitude, null);
   ship.layer = 0;
   delete ship.flightProgress;
-  w.intel.a.bodyEvidence = { [body.id]: { bodyId: body.id, status: "surveyed", epoch: 0 } };
+  Fleet.ensureSurvey(ship).bodyEvidence = { [body.id]: { bodyId: body.id, status: "surveyed", epoch: 0 } };
   assert.throws(() => S.validateCommands(w, "a", orders({ mode: "sequence",
     legs: [{ ...orbit, arrivalAngle: Math.PI, timeout: 1 }, { ...flight.legs[1], timeout: 10 }] })), error => {
     const issue = error.issues[0];
@@ -1050,7 +1039,7 @@ test("capture-then-extract is conditional on actual pickup and interrupts tactic
   const p = S.bodyPose(w.bodies, body.id, 0), speed = Math.sqrt(body.mu / (body.radius + 80));
   Object.assign(a, { x: p.x + body.radius + 80, y: p.y, vx: p.vx, vy: p.vy + speed });
   Object.assign(b, { x: p.x + body.radius + 3000, y: p.y, vx: p.vx, vy: p.vy });
-  w.intel.a.fix = { kind: "body", bodyId: body.id };
+  Fleet.ensureSurvey(a).fix = { kind: "body", bodyId: body.id, epoch: w.time };
   w.sites[body.id] = { excavation: S.RULES.excavationDwell, lastWorkedAt: 0 };
   a.extraction = { bodyId: body.id, excavation: S.RULES.excavationDwell, active: true, lastAt: 0, coupling: S.RULES.captureDwell - 20 };
   S.applyCommands(w, "a", orders({ mode: "sequence", legs: [
@@ -1070,8 +1059,9 @@ test("capture-then-extract is conditional on actual pickup and interrupts tactic
 });
 test("intercept position prediction uses target motion rather than requested arrival velocity", () => {
   const w = world(), ship = w.ships[0];
-  const contacts = [{ id: "track", kind: "track", epoch: 0, x: ship.x + 100, y: ship.y, vx: 10, vy: 0 }];
-  w.intel.a.contacts = contacts;
+  const contacts = [{ id: "track", kind: "track", ownerId: ship.id, layer: ship.layer,
+    epoch: 0, deliveredAt: 0, x: ship.x + 100, y: ship.y, vx: 10, vy: 0 }];
+  replaceDeliveredContacts(w, "a", contacts);
   const f = { mode: "intercept", contactId: "track", approachBearing: 0, range: 100, relativeSpeed: 20 };
   const target = S.flightTarget(f, w.bodies, 10, contacts, null);
   assert.equal(target.x, ship.x + 300); assert.equal(target.vx, -10); assert.equal(target.motionVx, 10);
@@ -1124,11 +1114,11 @@ test("delivered beacon changes trim tactical rollout and survive a paused native
 test("body-bound capture stops visibly when delivered mobile evidence invalidates its target", async () => {
   const w = world(), a = w.ships[0], body = w.bodies.find(b => b.id === w.relic.bodyId), p = S.bodyPose(w.bodies, body.id, 0);
   Object.assign(a, { x: p.x + body.radius + 80, y: p.y, vx: p.vx, vy: p.vy + Math.sqrt(body.mu / (body.radius + 80)) });
-  w.intel.a.fix = { kind: "body", bodyId: body.id };
+  Fleet.ensureSurvey(a).fix = { kind: "body", bodyId: body.id, epoch: w.time };
   S.applyCommands(w, "a", orders({ mode: "sequence", legs: [
     { mode: "capture", bodyId: body.id, timeout: S.RULES.excavationDwell + S.RULES.captureDwell + 700 }, { mode: "escape", heading: 0 },
   ] }));
-  w.intel.a.fix = { kind: "mobile", x: a.x + 10000, y: a.y, vx: 10, vy: 0, epoch: w.time };
+  Fleet.ensureSurvey(a).fix = { kind: "mobile", x: a.x + 10000, y: a.y, vx: 10, vy: 0, epoch: w.time };
   await S.advance(w, 60);
   assert.equal(a.flightProgress.failure.code, "CAPTURE_TARGET_MOVED");
   assert.ok(S.observe(w, "a").rollout.causes.some(c => c.reason === "flight-plan-failed"));

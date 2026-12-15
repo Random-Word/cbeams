@@ -290,6 +290,13 @@ Module overlays use `opacity` and `transform` transitions
 animations/transitions and smooth scrolling; replay also disables position
 interpolation without disabling playback.
 
+Use `TacticalUI.frameRect` to pad a control overlay evenly before clipping it
+to the viewport. For a growing frame, animate a single pixel `inset`,
+`outline-offset`, or shadow spread, not `scale()`: a wide button would grow
+farther sideways and its stroke would distort. Keep an effective
+`prefers-reduced-motion: reduce` reset in the same stylesheet, including on
+animated pseudo-elements. `npm run lint` checks these rules across root CSS files.
+
 **The Sharp Core Rule.** Retain a crisp geometric stroke beneath its halo;
 do not glow reference geometry or substitute bloom for legibility.
 
@@ -337,6 +344,12 @@ Use glass for callouts, bounded edge instruments, menus and dialogs. Lead with a
 cyan top stroke and the glass shadow; avoid nested cards. The selected-ship
 callout has a fine unglowed cyan tether when separated from its subject, a move
 grip, re-dock/close glyphs, and fixed Flight / Relic / Layer command groups.
+
+Modal dialogs share a 2px cyan top rule, 8px registration ticks and a ruled
+title band with a reserved close-button column. Footer bars keep quiet secondary
+actions on the left and one primary or coral destructive action on the right.
+The simulation result uses a full-width forward action above its utility row;
+when no next simulation exists, the utility row sits directly under the header.
 
 ### Inputs / Fields
 Use square blue-black fields, cool ink, a fine interactive-teal stroke and compact

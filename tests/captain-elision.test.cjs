@@ -4,7 +4,7 @@ const S = require("../system-model.js"), C = require("../captain-model.js");
 const Fleet = require("../fleet-intelligence.js");
 
 function fixture() {
-  const w = S.create(1573, 12, { rulesVersion: 19 });
+  const w = S.create(1573, 12, { rulesVersion: 21 });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.speed = 0; plan.ships = plan.ships.slice(0, 1);
@@ -49,7 +49,19 @@ test("inert continuations preserve private output but never dispatch or record r
     replay.time = at; replay.ships[0].flightRevision = at;
     await C.review(replay, S, runtime({ replay: true, entries: [] }));
   }
+  Fleet.settleBubbles(replay);
   assert.deepEqual(replay, w);
+});
+
+test("quiet builtin reviews with delegated authority regenerate without an unused recording", async () => {
+  const live = fixture();
+  C.assign(live.ships[0], { ...C.standingOrders(), authority: { flightModes: ["coast"], systems: [] } });
+  const replay = S.clone(live);
+  const r = runtime({ record() { assert.fail("A quiet builtin review has no dispatch to record."); } });
+  await C.review(live, S, r);
+  assert.deepEqual(r.entries, []);
+  await C.review(replay, S, runtime({ replay: true, entries: r.entries }));
+  assert.deepEqual(replay, live);
 });
 
 test("first damage, worsening severity, failure, capability, cargo, proximity and surface alerts retain effects and clocks", async () => {
@@ -124,6 +136,59 @@ test("provider strategies, even impersonating the built-in identity, are never e
     recordedStrategy: { id: "provider", version: "1" } })), { code: "CAPTAIN_REPLAY" });
   await assert.rejects(C.review(fixture(), S, runtime({ replay: true, entries: [],
     recordedStrategy: { id: "standing-orders", version: "1", builtin: false } })), { code: "CAPTAIN_REPLAY" });
+});
+
+test("watch-absent reviews with both recorders hash only dispatched packets and retain material alerts", async () => {
+  const Module = require("node:module"), fs = require("node:fs");
+  const filename = require.resolve("../captain-model.js"), nativeRequire = Module.createRequire(filename);
+  const json = nativeRequire("./json-snapshot.js"), mod = new Module(filename, module);
+  let packetHashes = 0, calls = 0;
+  mod.filename = filename;
+  mod.require = id => id === "./json-snapshot.js" ? { ...json, hashValue(value) {
+    if (value?.version === 1 && value.own && Array.isArray(value.actions)) packetHashes++;
+    return json.hashValue(value);
+  } } : nativeRequire(id);
+  mod._compile(fs.readFileSync(filename, "utf8"), filename);
+  const Captains = mod.exports, w = fixture(), [ship] = w.ships, journal = [], recorded = [];
+  const strategy = { id: "watch-route-test", version: "1", async decide(packet) {
+    assert.ok(Object.isFrozen(packet));
+    calls++;
+    return { kind: "continue" };
+  } };
+  require("../officer-watch-policy.cjs").registerFirstPartyDecider(strategy.decide, { choice: true, conversation: false });
+  const runtime = Object.assign(Captains.createRuntime({ strategy,
+    recordProvider: async entries => journal.push(...entries), record: async entries => recorded.push(...entries) }), { turn: 0 });
+  await Captains.review(w, S, runtime);
+  const initialRows = w.captainLog.length;
+  for (const at of [.5, 1, 1.5, 2]) {
+    w.time = at;
+    ship.captain.program.reviewSeconds = .5;
+    ship.flightRevision = at; // Retain a different local flight revision without dispatching a watch.
+    await Captains.review(w, S, runtime);
+  }
+  assert.equal(w.captainLog.length, initialRows);
+  assert.equal(packetHashes, 0);
+  assert.equal(calls, 0);
+  assert.deepEqual(recorded, []);
+  w.time = 2.5;
+  ship.inventory[0].hp -= .1;
+  await Captains.review(w, S, runtime);
+  assert.ok(w.captainLog.some(row => row.time === 2.5 && row.triggers.some(t => t.event === "damage")));
+  assert.equal(packetHashes, 0);
+  w.time = 3;
+  Captains.assign(ship, { ...Captains.standingOrders(), authority: { flightModes: ["coast"], systems: [] },
+    responses: [{ id: "local-coast", when: "orders", description: "Retain coast.", orders: { flight: { mode: "coast" } } }] });
+  await Captains.review(w, S, runtime);
+  assert.ok(w.captainLog.some(row => row.time === 3 && row.decision.actionId === "local-coast"));
+  assert.equal(packetHashes, 0);
+  w.time = 4;
+  Captains.assign(ship, { ...Captains.standingOrders(), watch });
+  await Captains.review(w, S, runtime);
+  assert.equal(packetHashes, 1);
+  assert.equal(calls, 1);
+  assert.equal(journal[0].shipId, ship.id);
+  assert.deepEqual(recorded, journal);
+  assert.equal(typeof journal[0].requestHash, "string");
 });
 
 

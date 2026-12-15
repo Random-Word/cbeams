@@ -47,7 +47,7 @@ test("conceal rings are the public fool/convincing radii and scale by √N", () 
   assert.ok(wide.rings.find(r => r.kind === "fool").radius < fool[0].radius);
   assert.ok(wide.rings.find(r => r.kind === "reflection").radius < reflection[0].radius);
   assert.throws(() => UI.deceptionRings({ amplitudes, effect: "conceal", concealBands: ["drive", "laser", "sensor"],
-    projectBands: ["warhead"] }, L));
+    projectBands: ["sensor"] }, L));
 });
 
 test("jam rings are burn-through radii under the jam ceiling and the jammer is never self-masked", () => {
@@ -70,8 +70,7 @@ test("jam rings are burn-through radii under the jam ceiling and the jammer is n
   }
   const lock = result.rings.filter(r => r.kind === "lock" && !r.jammed), jammedLock = result.rings.filter(r => r.kind === "lock" && r.jammed);
   close(lock[1].radius / lock[0].radius, Math.SQRT2, 1e-6);
-  // Lock burn-through sits inside the saturation radius: exactly ¼ of the clear range.
-  for (const [i, ring] of jammedLock.entries()) close(ring.radius, lock[i].radius / Math.sqrt(1 + cap), 1e-9);
+  for (const [i, ring] of jammedLock.entries()) solves(ring.radius, lock[i].radius ** 2);
   const conspicuity = result.rings.filter(r => r.kind === "conspicuity");
   assert.deepEqual(conspicuity.map(r => r.sensors), [1, 2, 3]);
   close(result.jamAmplitude, amplitudes.deceiver + 5 * Gj - leak * 6);
@@ -90,7 +89,7 @@ test("jam rings are burn-through radii under the jam ceiling and the jammer is n
     const clear = small.rings.find(r => r.kind === "lock" && r.sensors === n && !r.jammed);
     const jammed = small.rings.find(r => r.kind === "lock" && r.sensors === n && r.jammed);
     close(clear.radius, k4 ** .25, 1e-9);
-    close(jammed.radius, clear.radius / (1 + cap) ** .25, 1e-9);
+    close(jammed.radius ** 4 * (1 + Math.min(J0 / jammed.radius ** 2, cap)), k4, k4 * 1e-10);
   }
 });
 
@@ -107,8 +106,11 @@ test("band strip reports delivered evidence only and never claims absence or con
   const html = UI.bandStripHTML(strip);
   assert.match(html, /class="band-chip present"[^>]*data-band="drive"/);
   assert.match(html, /class="band-chip weak"[^>]*data-band="sensor"/);
-  assert.match(html, /Not detected: [^"]*≤ 8% of the return/);
-  assert.equal((html.match(/tabindex="0"/g) || []).length, 4);
-  assert.doesNotMatch(html, /absent|concealed/i);
+  assert.match(html, /aria-label="Drive · detected · /);
+  assert.match(html, /aria-label="Sensor · weak \(near threshold\) · /);
+  assert.doesNotMatch(html, /band-state|Drive seen|Sensor weak/);
+  assert.equal((html.match(/tabindex="0"/g) || []).length, 3);
+  assert.doesNotMatch(html, /band-chip quiet|not detected|absent|concealed/i);
+  assert.equal(UI.bandStripHTML(UI.bandStrip({ laser: bands.laser }, 110, L)), "");
   assert.equal(UI.bandStripHTML(UI.bandStrip(undefined, 0, L)), "");
 });

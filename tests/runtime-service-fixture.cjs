@@ -11,7 +11,7 @@ module.exports={
   runtimeCacheVersion:1,RULES:{relicCount:1,victoryTarget:1},clone,
   Captains:{algorithms:{id:"fixture",version:1}},
   creates:0,advances:0,recordCalls:0,
-  create(){this.creates++;return{phase:"planning",mode:"strategic",decisionCadence:"fixed-planning",turn:0,time:0,
+  create(){this.creates++;return{rulesVersion:21,phase:"planning",mode:"strategic",decisionCadence:"fixed-planning",turn:0,time:0,
     ships:[{id:"a-1",side:"a",x:0},{id:"b-1",side:"b",x:0}]};},
   observe(w,side){return{phase:w.phase,mode:w.mode,turn:w.turn,time:w.time,own:clone(w.ships.filter(s=>s.side===side))};},
   validateCommands(){},

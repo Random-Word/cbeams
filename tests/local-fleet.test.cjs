@@ -9,11 +9,12 @@ function proof(name, data) {
   fs.mkdirSync(root, { recursive: true });
   fs.writeFileSync(path.join(root, `${name}.json`), JSON.stringify(data, null, 2));
 }
-function pair() {
-  const w = S.create(1573, 12, { rulesVersion: 19 });
+function pair({ sensorless = false } = {}) {
+  const w = S.create(1573, 12, { rulesVersion: 21 });
   for (const side of ["a", "b"]) {
     const p = S.initialPlan(side, w.entryBearings[side], w.arrival);
-    p.ships = [p.ships[0]]; p.ships[0].modules = { drive: 4, sensor: 2, laser: 2, shield: 2, capture: 2 };
+    p.ships = [p.ships[0]];
+    p.ships[0].modules = { drive: 4, sensor: sensorless ? 0 : 2, laser: 2, shield: sensorless ? 4 : 2, capture: 2 };
     p.speed = 0; S.deploy(w, side, p);
   }
   const a = w.ships[0];
@@ -31,7 +32,7 @@ function totals(w) {
     return sum;
   }, {});
 }
-function transfer(a, b, ids) { return { reconfigure: [{ kind: "transfer", shipId: a.id, targetId: b.id, moduleIds: ids }] }; }
+function transfer(a, b, ids) { return { reconfigure: [{ kind: "dock", shipId: a.id, targetId: b.id, moduleIds: ids }] }; }
 function physicalSteps(w, intervals) {
   let boundary = w.time, steps = 0;
   for (const seconds of intervals) {
@@ -61,14 +62,14 @@ test("scoped local-fleet work uses explicit epochs and preserves unrelated coupl
   assert.equal(w.time, 0);
 });
 test("persistent far or cross-layer memberships and distant friendly rendezvous retain bounded strategic step counts", () => {
-  const far = pair(); far.b.x += 1e6;
+  const far = pair({ sensorless: true }); far.b.x += 1e6;
   assert.equal(S.stepSize(far.w, 30), 30);
   const farSteps = physicalSteps(far.w, [3600]); assert.equal(farSteps, 120);
   assert.equal(far.a.localFleetId, far.b.localFleetId);
-  const layers = pair(); layers.b.layer = 1;
+  const layers = pair({ sensorless: true }); layers.b.layer = 1;
   assert.equal(S.stepSize(layers.w, 30), 30);
   assert.equal(physicalSteps(layers.w, [300]), 10);
-  const approach = pair(); approach.b.x += 1e7;
+  const approach = pair({ sensorless: true }); approach.b.x += 1e7;
   delete approach.a.localFleetId; delete approach.b.localFleetId;
   S.applyCommands(approach.w, "a", { groups: [{ shipIds: [approach.b.id],
     flight: { mode: "rendezvous", shipId: approach.a.id } }] });
@@ -86,10 +87,10 @@ test("reachable closing speed and acceleration trigger close precision before co
   assert.equal(S.stepSize(closing.w, 30), .25);
   const powered = pair(); powered.b.x += 30;
   assert.equal(S.stepSize(powered.w, 30), .25);
-  const unpowered = pair(); unpowered.b.x += 30;
+  const unpowered = pair({ sensorless: true }); unpowered.b.x += 30;
   for (const ship of [unpowered.a, unpowered.b]) for (const m of ship.inventory.filter(m => m.type === "drive")) m.hp = 0;
   assert.equal(S.stepSize(unpowered.w, 30), 30);
-  const far = pair(); far.b.x += 100000; far.b.vx = 2; far.a.vx = 100;
+  const far = pair({ sensorless: true }); far.b.x += 100000; far.b.vx = 2; far.a.vx = 100;
   delete far.a.localFleetId; delete far.b.localFleetId;
   S.applyCommands(far.w, "a", { groups: [{ shipIds: [far.b.id], flight: { mode: "rendezvous", shipId: far.a.id } }] });
   const full = S.clone(far.w), paused = S.clone(far.w), initialCache = S.clone(far.b.docking.guidance);
@@ -120,7 +121,7 @@ test("numerical moving friendly rendezvous matches velocity and associates disti
   assert.equal(coordination.status, "goal-reached-in-forecast");
   assert.equal(coordination.arrivalAt, rescue.earliestTransferAt);
   assert.deepEqual(coordination.rendezvous, rescue.rendezvous);
-  assert.equal(rescue.rendezvous.transferRequiresCoupledBoundary, true);
+  assert.equal(rescue.rendezvous.transferAt, null);
   for (let i = 0; i < 20 && !b.localFleetId; i++) await S.advance(w, 60);
   assert.ok(b.localFleetId); assert.equal(b.localFleetId, a.localFleetId);
   assert.ok(a.alive && b.alive && b.inventory.length);
@@ -137,17 +138,17 @@ test("numerical moving friendly rendezvous matches velocity and associates disti
     event: w.events.find(e => e.type === "local-fleet-joined") });
 });
 test("queued following flight suppresses automatic association; serialized guidance and irregular pauses preserve physical result", async () => {
-  const { w, a, b } = pair();
+  const { w, a, b } = pair({ sensorless: true });
   delete a.localFleetId; delete b.localFleetId;
   b.x += 20; b.vy = .5;
   S.applyCommands(w, "a", { groups: [{ shipIds: [b.id], flight: { mode: "sequence", legs: [
     { mode: "rendezvous", shipId: a.id, timeout: 300 }, { mode: "burn", heading: 1, power: .3, duration: 20 }
   ] } }] });
-  const restored = S.clone(w);
+  const restored = await restoreBoundary(w);
   await S.advance(w, 100); await S.advance(restored, 100);
-  assert.equal(hash(w), hash(restored)); assert.equal(b.localFleetId, undefined);
+  assert.deepEqual(restored, w); assert.equal(b.localFleetId, undefined);
   assert.ok(b.flightProgress.transitions.some(t => t.mode === "rendezvous"));
-  const fixture = pair(); delete fixture.a.localFleetId; delete fixture.b.localFleetId;
+  const fixture = pair({ sensorless: true }); delete fixture.a.localFleetId; delete fixture.b.localFleetId;
   fixture.b.x += 20; fixture.b.vy = .5;
   S.applyCommands(fixture.w, "a", { groups: [{ shipIds: [fixture.b.id], flight: { mode: "rendezvous", shipId: fixture.a.id } }] });
   const full = S.clone(fixture.w), paused = S.clone(fixture.w);
@@ -179,12 +180,14 @@ test("sealed transfer conserves COM momentum damaged/dead hardware banks clocks 
   proof("transfer-conservation", { before, after: totals(w), movedHardware: hardware,
     dissipated: w.dockingDissipation, cargoOwner: S.cargoOwner(w, w.relics[0]).id });
 });
-test("v19 regrouping ends the emptied hull and publishes the merged kinematics at the current epoch", async () => {
+test("a coupled dock without moduleIds merges immediately and publishes at the current epoch", async () => {
   const { w, a, b } = pair();
   await S.advance(w, 60);
-  S.applyCommands(w, "a", transfer(b, a, b.inventory.map(module => module.id)));
+  S.applyCommands(w, "a", { reconfigure: [{ kind: "dock", shipId: b.id, targetId: a.id }] });
   assert.equal(b.alive, false);
   assert.equal(b.inventory.length, 0);
+  assert.equal(b.mergedInto, a.id);
+  assert.equal(w.events.findLast(e => e.type === "groups-merged").time, w.time);
   const commander = S.observe(w, "a").own.find(ship => ship.id === a.id).receivedIntel.friendly;
   const captain = require("../captain-model.js").observation(w, S, a).intelligence.friendly;
   for (const hull of [a, b]) {
@@ -193,6 +196,43 @@ test("v19 regrouping ends the emptied hull and publishes the merged kinematics a
       radius: hull.radius, epoch: w.time, accelerationBound: 0, ended: !hull.alive });
     assert.deepEqual(captain.find(row => row.id === hull.id), fix);
   }
+});
+test("coupled partial dock supplies the receiver's drives for same-boundary validation", async () => {
+  const { w, a, b } = pair();
+  await S.advance(w, 60);
+  for (const drive of b.inventory.filter(m => m.type === "drive")) drive.hp = 0;
+  const drive = a.inventory.find(m => m.type === "drive");
+  const command = { ...transfer(a, b, [drive.id]), groups: [{ shipIds: [b.id],
+    flight: { mode: "burn", power: .1, heading: 0, duration: 5 } }] };
+  assert.throws(() => S.validateCommands(w, "a", { groups: command.groups }, { assess: false }),
+    e => e.issues.some(issue => issue.code === "NO_PROPULSION"));
+  S.applyCommands(w, "a", command, { assess: false });
+  assert.equal(a.alive, true);
+  assert.equal(b.inventory.find(m => m.id === drive.id), drive);
+  assert.equal(b.flight.mode, "burn");
+  assert.equal(w.events.findLast(e => e.type === "modules-transferred").time, w.time);
+});
+test("an uncoupled partial dock survives restore, then moves only surviving selected hardware at coupling", async () => {
+  const { w, a, b } = pair();
+  const [drive, doomed] = [a.inventory.find(m => m.type === "drive"), a.inventory.find(m => m.type === "laser")];
+  const command = transfer(a, b, [drive.id, doomed.id]);
+  const forecast = S.preview(w, "a", command, { horizon: 20 });
+  assert.equal(forecast.paths.find(row => row.id === a.id).docking.status, "transferred");
+  S.applyCommands(w, "a", command);
+  assert.deepEqual(S.observe(w, "a").own.find(s => s.id === a.id).docking.moduleIds, [drive.id, doomed.id]);
+  assert.ok(a.inventory.includes(drive));
+  const restored = await restoreBoundary(w), source = restored.ships.find(s => s.id === a.id),
+    target = restored.ships.find(s => s.id === b.id);
+  assert.deepEqual(source.docking.moduleIds, [drive.id, doomed.id]);
+  source.inventory.find(m => m.id === doomed.id).hp = 0;
+  physicalSteps(restored, [9.75]);
+  assert.ok(source.inventory.some(m => m.id === drive.id));
+  physicalSteps(restored, [.25]);
+  assert.equal(source.docking, undefined);
+  assert.ok(source.alive && target.alive);
+  assert.ok(source.inventory.some(m => m.id === doomed.id));
+  assert.ok(target.inventory.some(m => m.id === drive.id));
+  assert.deepEqual(restored.events.findLast(e => e.type === "modules-transferred").moduleIds, [drive.id]);
 });
 test("coincident paid deployment groups and split children associate but require dwell; no-drive far rendezvous rejects", async () => {
   const w = S.create(1573, 12);
@@ -206,7 +246,7 @@ test("coincident paid deployment groups and split children associate but require
   }
   const [a, b] = w.ships.filter(s => s.side === "a");
   assert.equal(a.localFleetId, b.localFleetId);
-  assert.throws(() => S.applyCommands(w, "a", transfer(a, b, [a.inventory[0].id])));
+  assert.equal(S.observe(w, "a").own[0].localFleet.members[0].ready, false);
   await S.advance(w, 60);
   assert.ok(S.observe(w, "a").own[0].localFleet.members[0].ready);
   b.x += 20; const before = hash(w);
@@ -214,8 +254,8 @@ test("coincident paid deployment groups and split children associate but require
     e => e.issues[0].code === "DOCK_NO_PROPULSION");
   assert.equal(hash(w), before);
 });
-test("wrong side layer range velocity dwell unknown IDs and invalid later operations rollback entire command", async () => {
-  for (const kind of ["side", "layer", "range", "speed", "dwell", "unknown", "later"]) {
+test("wrong side, layer, unknown IDs and invalid later docks roll back the entire command", async () => {
+  for (const kind of ["side", "layer", "unknown", "later"]) {
     const { w, a, b } = pair();
     if (kind !== "dwell") await S.advance(w, 60);
     if (kind === "side") b.side = "b";
@@ -223,7 +263,7 @@ test("wrong side layer range velocity dwell unknown IDs and invalid later operat
     if (kind === "range") b.x += 2;
     if (kind === "speed") b.vx += .2;
     const command = transfer(a, b, [kind === "unknown" ? "unknown" : a.inventory[0].id]);
-    if (kind === "later") command.reconfigure.push({ kind: "transfer", shipId: a.id, targetId: b.id, moduleIds: ["missing"] });
+    if (kind === "later") command.reconfigure.push({ kind: "dock", shipId: a.id, targetId: b.id, moduleIds: ["missing"] });
     const before = hash(w);
     assert.throws(() => S.applyCommands(w, "a", command), e => !!e.issues);
     assert.equal(hash(w), before, kind);
@@ -234,7 +274,7 @@ test("wrong side layer range velocity dwell unknown IDs and invalid later operat
     }
   }
 });
-test("real departure under independent flight disables transfers without dissolving fleet or secretly retasking receiver", async () => {
+test("real departure defers a new dock transfer without dissolving fleet or retasking the receiver", async () => {
   const { w, a, b } = pair(); await S.advance(w, 60);
   const sourceFlight = S.clone(a.flight), fleetId = a.localFleetId;
   S.applyCommands(w, "a", { groups: [{ shipIds: [b.id], flight: { mode: "burn", heading: 0, power: 1, duration: 20 } }] });
@@ -242,10 +282,11 @@ test("real departure under independent flight disables transfers without dissolv
   assert.equal(a.localFleetId, fleetId); assert.equal(b.localFleetId, fleetId);
   assert.deepEqual(a.flight, sourceFlight); assert.ok(b.vx > a.vx + .1);
   assert.equal(S.observe(w, "a").own.find(s => s.id === a.id).localFleet.members[0].ready, false);
-  const before = hash(w);
-  assert.throws(() => S.applyCommands(w, "a", transfer(a, b, [a.inventory[0].id])),
-    e => e.issues[0].code === "TRANSFER_NOT_READY");
-  assert.equal(hash(w), before);
+  const receiverFlight = S.clone(b.flight), module = a.inventory[0];
+  S.applyCommands(w, "a", transfer(a, b, [module.id]));
+  assert.deepEqual(a.docking.moduleIds, [module.id]);
+  assert.ok(a.inventory.includes(module));
+  assert.deepEqual(b.flight, receiverFlight);
 });
 test("close dwell remains ten physical seconds and a real departure/reattachment restarts it; CLI brief retains readiness", async () => {
   const { w, a, b } = pair();
@@ -276,7 +317,10 @@ test("all hardware transfer leaves historical inactive shell that cannot be resu
   assert.equal(S.observe(fixture.w, "a").own.find(s => s.id === fixture.a.id).localFleet.members[0].status, "separated");
   await S.advance(fixture.w, 60);
   fixture.b.x = fixture.a.x;
-  assert.throws(() => S.applyCommands(fixture.w, "a", transfer(fixture.a, fixture.b, [fixture.a.inventory[0].id])));
+  const [pending] = fixture.a.inventory;
+  S.applyCommands(fixture.w, "a", transfer(fixture.a, fixture.b, [pending.id]));
+  assert.deepEqual(fixture.a.docking.moduleIds, [pending.id]);
+  assert.ok(fixture.a.inventory.includes(pending));
 });
 test("tactical transfer retains in-flight pulses through a paused native save", async () => {
   const { w, a, b } = pair();

@@ -4,7 +4,7 @@
 const path = require("node:path"), crypto = require("node:crypto"), fs = require("node:fs");
 const { spectralReadoutContract, bandReadoutMeasurement } = require("../../performance-contracts.cjs");
 
-async function spectralDuel({ root = path.resolve(__dirname, "../.."), rulesVersion = 18 } = {}) {
+async function spectralDuel({ root = path.resolve(__dirname, "../.."), rulesVersion = 21 } = {}) {
   const S = require(path.join(root, "system-model.js")), B = require(path.join(root, "system-battle.js"));
   const Law = require(path.join(root, "spectral-law.js")), contract = spectralReadoutContract(), wl = contract.workload;
   const w = S.create(wl.seed, wl.relicSeed, { rulesVersion });
@@ -52,7 +52,7 @@ async function spectralDuel({ root = path.resolve(__dirname, "../.."), rulesVers
     identity: { build: build.digest("hex"), policy: `spectral-law:${Law.LAW?.id ?? "none"}@${Law.LAW?.version ?? 0}`,
       worker: "ordinary-main-isolate" },
     coverage: { status: w.time - startTime === wl.durationSeconds ? "complete" : "incomplete",
-      counters: known ? "complete" : "unknown", quality: "complete", rulesVersion: w.rulesVersion ?? 17,
+      counters: known ? "complete" : "unknown", quality: "complete", rulesVersion: w.rulesVersion,
       actualSimulatedSeconds: w.time - startTime },
     metrics, metricCoverage: Object.fromEntries(Object.keys(metrics).map(name =>
       [name, Number.isFinite(metrics[name]) ? "complete" : "unknown"])),

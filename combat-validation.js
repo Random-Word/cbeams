@@ -343,8 +343,7 @@
     return c;
   }
   function validateConfig(c) {
-    const law = OrdinaryRules.forVersion(c.rulesVersion);
-    if (c.rulesVersion !== undefined && !law)
+    if (c.rulesVersion !== undefined && !OrdinaryRules.forVersion(c.rulesVersion))
       throw new Error(OrdinaryRules.versionError);
     if (c.signalStrategy !== undefined) {
       const strategy = (SignalStrategyMod || globalThis.SignalStrategy).resolve(c);
@@ -353,10 +352,10 @@
     }
     if (c.signalPropagation !== undefined && !["finite-v1", "instant-v1"].includes(c.signalPropagation))
       throw new Error("signalPropagation must be finite-v1 or instant-v1.");
-    const spectralId = (law ?? OrdinaryRules.legacy).spectralLaw.id;
+    const { law } = OrdinaryRules, spectralId = law.spectralLaw.id;
     if (c.spectralLaw !== undefined && (c.spectralLaw !== spectralId || c.moduleGroups !== true))
-      throw new Error(`spectralLaw must be ${spectralId} and requires moduleGroups:true (rules v18+ module sensing).`);
-    const fusePolicies = law?.fusePolicies.length ? law.fusePolicies : OrdinaryRules.FUSE_POLICIES;
+      throw new Error(`spectralLaw must be ${spectralId} and requires moduleGroups:true.`);
+    const fusePolicies = OrdinaryRules.FUSE_POLICIES;
     if (c.fusePolicy !== undefined && !fusePolicies.includes(c.fusePolicy))
       throw new Error(`fusePolicy must be ${fusePolicies.join(" or ")}.`);
     for (const key of ["laserCapacity", "laserRecharge"])
@@ -372,8 +371,8 @@
       for (const group of taskGroups(body, "deceiver")) {
         if (group.signalTargetId !== "self" && !c.bodies.some(b => b.id === group.signalTargetId && b.team === body.team))
           throw new Error("Signal assignment requires a deployed allied vessel.");
-        if (group.effect === "jam" && !["self", body.id].includes(group.signalTargetId))
-          throw new Error("Jamming emits from its own modules, not an assigned vessel.");
+        if ((group.effect === "jam" || group.effect === "project") && group.signalTargetId !== "self" && group.signalTargetId !== body.id)
+          throw new Error("Jam and project emit from their own modules, not an assigned vessel.");
       }
     }
     for (const key of Object.keys(DEFAULTS)) {
@@ -383,7 +382,7 @@
     if (c.dt > 0.25) throw new Error("Integration step cannot exceed 0.25.");
     if (typeof c.noDefense !== "boolean" || typeof c.experimentShield !== "boolean") throw new Error("Boolean controls must be boolean.");
     if (!["legacy", "fleet-only", "warning-picket", "rear-picket", "sensor-relay"].includes(c.layout) ||
-      !["local", "em", "quantum"].includes(c.reportLink) || !["legacy", "cv", "gravity"].includes(c.trackerMode) ||
+      !["local", "em", "quantum"].includes(c.reportLink) || !["cv", "gravity"].includes(c.trackerMode) ||
       !["coast", "jink"].includes(c.attackerMode)) throw new Error("Unsupported experiment mode.");
     if (c.picketLead <= 0 || c.picketLead >= 1 || c.picketWidth <= 0 || c.picketWidth > TAU ||
       c.jinkForce < 0 || c.jinkForce > LIMITS.maxThrust || c.jinkDuration <= 0 || c.jinkInterval <= 0 ||
@@ -393,7 +392,6 @@
     for (const key of ["scoutWidth", "targeterWidth", "shieldWidth", "deceptionWidth"]) if (c[key] > TAU) throw new Error(`${key} cannot exceed 2π.`);
     if (!Number.isInteger(c.seed) || c.seed < 0 || c.seed > 4294967295) throw new Error("Seed must be an unsigned 32-bit integer.");
     if (c.maxSpeed >= c.c) throw new Error("Maximum speed must be below propagation speed.");
-    if (c.proximityRange < 0 || c.proximityRange > c.blastRadius || c.proximityArmingDelay < 0) throw new Error("Proximity range must fit the blast radius and arming delay must be nonnegative.");
     if (c.duration > LIMITS.maxDuration || Math.ceil(c.duration / c.dt) > LIMITS.maxSteps || Math.ceil(c.duration / c.sampleInterval) + 1 > LIMITS.maxFrames) throw new Error("Scenario exceeds step, duration or frame safety limit.");
     if (!FIRE_POLICIES.includes(c.priority) || !["none", "conceal", "displace", "jam"].includes(c.deceptionMode) || !["fixed", "contact"].includes(c.shieldHeadingMode)) throw new Error("Unsupported control mode.");
     if (!Array.isArray(c.bodies) || !c.bodies.length) throw new Error("Invalid body count.");
@@ -417,7 +415,9 @@
       const ablated = c.moduleGroups && b.alive === false && Array.isArray(b.modules) && b.modules.every(m => m.hp <= 0);
       if ((ablated ? b.radius < 0 || b.hullMass < 0 : !(b.radius > 0) || !(b.hullMass >= 0)) ||
         b.signature < 0 || Math.hypot(b.vx, b.vy) > c.maxSpeed) throw new Error("Invalid body geometry, mass, signature or speed.");
-      if (b.deceptionMode !== undefined && !["none", "conceal", "displace", "jam"].includes(b.deceptionMode)) throw new Error("Unsupported body deception mode.");
+      if (b.deceptionMode !== undefined &&
+          !(c.spectralLaw ? spectralLawApi().EFFECTS : ["none", "conceal", "displace", "jam"]).includes(b.deceptionMode))
+        throw new Error("Unsupported body deception mode.");
       for (const key of ["shieldHeading", "deceptionHeading"]) if (b[key] !== undefined && !Number.isFinite(b[key])) throw new Error(`Invalid body ${key}.`);
       if (!Array.isArray(b.modules) || (!c.moduleGroups && b.modules.length > 16) || c.moduleGroups && !b.modules.length) throw new Error("Invalid modules.");
       for (const m of b.modules) if (!Number.isFinite(m.hp) || !Number.isFinite(m.mass) || m.hp < 0 || m.mass < 0) throw new Error("Invalid module health or mass.");
@@ -513,12 +513,18 @@
       width: body.sensorWidth || TAU, active: true, targetId: null } :
       { mode: "fixed", heading: body.deceptionHeading || 0, width: body.deceptionWidth || 2.5,
         effect: body.deceptionMode || "none", signalTargetId: body.deceptionTargetId || "self", targetId: null };
-    return [{ ...fallback, ...part, id: `${type}-all`, name: `All ${type}s`, moduleIds }];
+    const task = { ...fallback, ...part, id: `${type}-all`, name: `All ${type}s`, moduleIds };
+    if (type === "sensor" && part?.excludeFromFusion !== undefined) delete task.excludeFromFusion;
+    return [task];
   }
   function groupStrength(body, group) {
     return moduleInventory(body).filter(m => group.moduleIds.includes(m.id) && m.hp > 0).length;
   }
   function validateLaserEvidenceAge(order, path = "laser") {
+    if (order?.pinExpiresAt != null && (!Number.isFinite(order.pinExpiresAt) || order.pinExpiresAt < 0))
+      throw orderSettingError(`${path}.pinExpiresAt`, order.pinExpiresAt, { min: 0, nullable: true },
+        "Laser pin expiry must be a nonnegative finite simulated epoch or null.",
+        `Set ${path}.pinExpiresAt to an absolute simulated epoch or null.`);
     if (order?.maxEvidenceAge != null && (!Number.isFinite(order.maxEvidenceAge) || order.maxEvidenceAge < 0 ||
       order.maxEvidenceAge > 86400))
       throw orderSettingError(`${path}.maxEvidenceAge`, order.maxEvidenceAge, { min: 0, max: 86400, nullable: true },
@@ -590,7 +596,7 @@
       const installed = type === "laser" ? moduleInventory(body).some(m => m.type === type && m.hp > 0) :
         group && groupStrength(body, group) > 0;
       const active = !!installed && (type === "laser" ? group.enabled :
-        type === "sensor" ? group.mode !== "off" : group.effect !== "none") &&
+        type === "sensor" ? group.mode !== "off" : group.enabled !== false && group.effect !== "none") &&
         scheduleOn(group.schedule || (type === "sensor" ? { period: 2, duty: DEFAULTS.targeterDuty, phase: 0 } : undefined), time);
       return shield.strategy === "sync-open" ? !active : active;
     }
@@ -627,8 +633,12 @@
           message: `${key}.heading must be finite world-space radians in -1000000..1000000, including in auto mode.`,
           recovery: `Set ${key}.heading:0 (world radians), or copy the template heading; keep the other ${key} settings.` });
       if (!part) continue;
+      if (key === "sensor" && part.excludeFromFusion !== undefined)
+        boolean("sensor.excludeFromFusion", part.excludeFromFusion);
       if (part.targetId != null && (typeof part.targetId !== "string" || part.targetId.length > 512))
         reject(`${key}.targetId`, part.targetId, { maxLength: 512 }, "must be null or a contact/allied-vessel ID of at most 512 characters");
+      if (key === "sensor" && part.pinExpiresAt != null && (!Number.isFinite(part.pinExpiresAt) || part.pinExpiresAt < 0))
+        reject(`${key}.pinExpiresAt`, part.pinExpiresAt, { min: 0, nullable: true }, "must be a nonnegative finite simulated epoch or null");
       if (key !== "navigation") range(`${key}.width`, part.width, 0.05, TAU);
     }
     if (order.navigation?.emergencyPower !== undefined && typeof order.navigation.emergencyPower !== "boolean")
@@ -638,7 +648,8 @@
     boolean("sensor.active", order.sensor?.active);
     boolean("shield.enabled", order.shield?.enabled);
     boolean("laser.enabled", order.laser?.enabled);
-    choice("deceiver.effect", order.deceiver?.effect, ["none", "conceal", "displace", "jam"]);
+    if (order.deceiver?.enabled !== undefined) boolean("deceiver.enabled", order.deceiver.enabled);
+    choice("deceiver.effect", order.deceiver?.effect, spectralRules ? spectralLawApi().EFFECTS : ["none", "conceal", "displace", "jam"]);
     if (typeof order.deceiver?.signalTargetId !== "string")
       reject("deceiver.signalTargetId", order.deceiver?.signalTargetId, { expectedType: "string" }, "must be a string");
     choice("laser.priority", order.laser?.priority, ["time-to-impact", "nearest", "threat-utility"]);
@@ -648,7 +659,7 @@
     if (spectralRules) {
       const spectral = spectralLawApi();
       const check = (task, path) => {
-        const issue = spectral.allocationIssue(task, spectralRules);
+        const issue = spectral.deceptionIssue(task, spectralRules);
         if (issue) throw orderSettingError(`${path}.${issue[0]}`, task[issue[0]], {}, issue[1], issue[1]);
         if (task.effect === "conceal" && (task.concealBands != null || task.projectBands != null)) {
           try { spectral.taskBands(task, spectralRules); }
@@ -688,10 +699,13 @@
         ids.add(g.id);
         if (type === "sensor") {
           boolean(`${path}.active`, g.active);
+          if (g.pinExpiresAt != null && (!Number.isFinite(g.pinExpiresAt) || g.pinExpiresAt < 0))
+            reject(`${path}.pinExpiresAt`, g.pinExpiresAt, { min: 0, nullable: true }, "must be a nonnegative finite simulated epoch or null");
           choice(`${path}.policy`, g.policy, ["coverage", "precision", "pursuit"]);
           range(`${path}.focusWidth`, g.focusWidth, .05, Number.isFinite(g.width) ? g.width : TAU);
         } else {
-          choice(`${path}.effect`, g.effect, ["none", "conceal", "displace", "jam"]);
+          if (g.enabled !== undefined) boolean(`${path}.enabled`, g.enabled);
+          choice(`${path}.effect`, g.effect, spectralRules ? spectralLawApi().EFFECTS : ["none", "conceal", "displace", "jam"]);
           if (typeof g.signalTargetId !== "string")
             reject(`${path}.signalTargetId`, g.signalTargetId, { expectedType: "string" }, "must be a string");
         }
@@ -732,16 +746,19 @@
   // v18 home-on-jam (cap > 0): the return carries its own jam as signal, so
   // its bearing tightens with SNR: ÷√min(max(1, SNR/minSNR), cap) beyond the
   // threshold law, still widened by the other jam √(1 + J_other).
+  // Home-on-active focuses only on the active transmission's share of the return.
   // `flux` is the v20 received-flux readout factor: detection stays on the
   // physical SNR, while the reported SNR and the SNR-focused bearing σ use the
   // receiver's noisy measurement, so σ cannot reveal the clean SNR.
-  function homingSensorResponse(input, cap, c = DEFAULTS, flux = 1) {
+  function homingSensorResponse(input, cap, c = DEFAULTS, flux = 1, focusStrength = input.strength) {
     const response = sensorResponse(input, c);
     if (!response) return response;
-    if (!(cap > 0)) return flux === 1 ? response : { snr: response.snr * flux, sigma: response.sigma };
+    if (!(cap > 0) || !(focusStrength > 0)) return flux === 1 ? response : { snr: response.snr * flux, sigma: response.sigma };
     const { count, width, duty = 1, jam = 0 } = input, snr = response.snr * flux;
     const dwell = duty * Math.min(8, TAU / Math.max(width, 0.05));
-    const focus = Math.min(Math.max(1, snr / c.minSNR), cap);
+    const focusSnr = focusStrength === input.strength ? snr :
+      focusStrength * c.signalScale / Math.max(1, (input.range ?? 1) ** 2) * dwell / (1 + jam) * count * flux;
+    const focus = Math.min(Math.max(1, focusSnr / c.minSNR), cap);
     return { snr, sigma: Math.max(0.0005, c.bearingNoise / Math.sqrt(Math.max(0.1, dwell) * focus)) * Math.sqrt((1 + jam) / count) };
   }
   function sensorResponse({ range, strength, count, width, duty = 1, jam = 0, attenuation = 1, active = false }, c = DEFAULTS) {

@@ -1,11 +1,11 @@
 "use strict";
-const { launch } = require("./helpers/browser.cjs");
+const { launch, findMapObject, openShipTask } = require("./helpers/browser.cjs");
 const { deliverContact } = require("./helpers/delivered-contact.cjs");
 const test = require("node:test"), assert = require("node:assert/strict"), fs = require("node:fs/promises"), path = require("node:path");
 const S = require("../system-model.js"), { createGameServer } = require("../game-server.cjs");
 let chromium;
 try { ({ chromium } = require(process.env.PLAYWRIGHT || "playwright")); } catch (e) { if (e.code !== "MODULE_NOT_FOUND") throw e; }
-test("desktop contextual laser edits require explicit staging and match exact-module/private commands", { skip: !chromium }, async () => {
+test("desktop contextual laser edits draft immediately and match exact-module/private commands", { skip: !chromium }, async () => {
   const root = path.resolve(".test-work/laser-engagement-validation"), logs = path.join(root, `logs-${process.pid}`);
   await fs.mkdir(logs, { recursive: true });
   const server = createGameServer({ logDir: logs }); let browser;
@@ -24,14 +24,15 @@ test("desktop contextual laser edits require explicit staging and match exact-mo
     deliverContact(w, enemy);
     deliverContact(w, { ...enemy, id: "navigation-only", observations: undefined });
     deliverContact(w, { ...enemy, id: "fleet-only", ownerId: scout.id, estimateReceiverId: scout.id });
-    Object.assign(ship.systems.laser, { mode: "track", targetId: "delivered-enemy" });
+    S.applyCommands(w, "a", { groups: [{ shipIds: [ship.id],
+      systems: { laser: { mode: "track", targetId: "delivered-enemy" } } }] }, { assess: false });
     browser = await launch({ chromium });
     {
       const name = "desktop", viewport = { width: 1920, height: 1080 };
       const page = await browser.newPage({ viewport }), errors = [], requests = [];
       page.on("pageerror", e => errors.push(e.message));
       await page.addInitScript(player => localStorage.setItem("cbeams-system-player", JSON.stringify(player)),
-        { matchId: "engagement-fixture", token: "fixture-private", url });
+        { matchId: "engagement-fixture", side: "a", token: "fixture-private", url });
       await page.route("**/api/system/matches/engagement-fixture**", async route => {
         const action = new URL(route.request().url()).pathname.split("/").pop();
         try {
@@ -47,50 +48,40 @@ test("desktop contextual laser edits require explicit staging and match exact-mo
       await page.waitForFunction(() => window.__systemUI.state.view?.phase === "planning");
       assert.equal(await page.locator("#laserEngagement").isVisible(), false);
       await page.locator("canvas").focus(); await page.keyboard.press("2");
-      await page.selectOption("#mapObject", ship.id);
+      await findMapObject(page, ship.id);
       await page.locator("canvas").focus(); await page.keyboard.press("f");
-      await page.click("#laserEngagement > summary");
+      await openShipTask(page, "weapons");
       const pictureOwner = await page.evaluate(id =>
         window.__systemUI.state.view.own.find(s => s.id === id).contactPictureOwnerId, ship.id);
       assert.notEqual(pictureOwner, ship.id, "exercise a standing target from a non-representative bubble member");
-      const targetId = id => `fleet:${JSON.stringify([pictureOwner, id])}`;
-      assert.equal(await page.inputValue("#laserTarget"), targetId("delivered-enemy"), "load the actual standing local target through its fleet option");
-      await page.selectOption("#laserTarget", `fleet:${JSON.stringify([scout.id, "fleet-only"])}`);
-      assert.match(await page.textContent("#laserTargetEvidence"), /None yet · standing intent/);
-      assert.equal(await page.isDisabled("#stageLaser"), false, "a known fleet contact can be staged before receiver delivery");
-      await page.selectOption("#laserTarget", targetId("navigation-only")); await page.selectOption("#laserFirePolicy", "eliminate");
-      assert.equal(await page.isDisabled("#stageLaser"), false);
-      assert.match(await page.textContent("#laserTargetEvidence"), /waiting:.*weapon-ranging-observations-required/);
+      const target = page.locator("#shipLaserTarget");
+      const choose = async name => {
+        await target.click({ button: "right" });
+        await page.getByRole("menuitem", { name }).click();
+      };
+      assert.equal(await target.getAttribute("aria-pressed"), "false");
+      assert.match(await target.getAttribute("data-tip"), /^C·1 · Target/, "the grip identifies the standing local target by its map alias");
+      await choose(/^C·2\b/);
+      assert.equal(await page.evaluate(() => window.__systemUI.state.groups[0].systems.laser.targetId),
+        `fleet:${JSON.stringify([scout.id, "fleet-only"])}`, "a known fleet contact can be drafted before receiver delivery");
+      await choose(/^C·3\b/);
+      await page.click("#shipLaserPolicy");
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-      await page.selectOption("#laserTarget", targetId("delivered-enemy"));
-      await page.selectOption("#laserFirePolicy", "eliminate");
+      await choose(/^C·1\b/);
+      const wholeShip = await page.evaluate(() => window.__systemUI.state.groups);
       await page.selectOption("#laserHardware", ship.inventory.find(m => m.type === "laser").id);
-      await page.selectOption("#laserTarget", targetId("delivered-enemy")); await page.selectOption("#laserFirePolicy", "eliminate");
-      assert.equal(await page.evaluate(() => window.__systemUI.state.groups.length), 0, "toggling policy/hardware/target issues no draft or standing order");
-      assert.match(await page.locator("#stageLaser").getAttribute("title"), /expose.*speculative/);
-      assert.doesNotMatch(await page.locator("#stageLaser").getAttribute("title"), /bank|recharge/i);
-      await page.locator("#stageLaser").press("Enter");
+      assert.deepEqual(await page.evaluate(() => window.__systemUI.state.groups), wholeShip, "selecting hardware alone does not draft an order");
+      await page.fill("#laserMaxEvidenceAge", "20");
       await page.waitForFunction(() => !window.__systemUI.state.previewing);
       const groups = await page.evaluate(() => window.__systemUI.state.groups);
-      assert.deepEqual(groups, [{ shipIds: [ship.id], moduleMissions: {
-        [ship.inventory.find(m => m.type === "laser").id]: { mode: "track", targetId: targetId("delivered-enemy"), firePolicy: "eliminate" } } }]);
+      assert.equal(groups[0].systems.laser.targetId, "delivered-enemy");
+      assert.equal(groups[0].moduleMissions[ship.inventory.find(m => m.type === "laser").id].maxEvidenceAge, 20);
       assert.ok(requests.some(c => JSON.stringify(c.groups) === JSON.stringify(groups)));
       assert.equal(ship.systems.laser.firePolicy, "standard", "local previews do not commit");
-      assert.equal(await page.inputValue("#laserFirePolicy"), "eliminate", "preview rerender preserves edit state");
+      assert.equal(await page.locator("#shipLaserPolicy").getAttribute("aria-pressed"), "true", "preview rerender preserves edit state");
       assert.equal(await page.locator("#error").isVisible(), false, await page.textContent("#error"));
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await page.screenshot({ path: path.join(root, `laser-engagement-${name}.png`) });
-      deliverContact(w, { ...enemy, x: 100000 });
-      await page.click('#missionToolbar [data-mission="intercept"]');
-      await page.click('#interceptProfileButtons [data-profile="least-time"]');
-      await page.click("#interceptProfiles > details > summary");
-      await page.fill("#interceptHorizon", "1");
-      await page.waitForFunction(() => !window.__systemUI.state.previewing &&
-        window.__systemUI.state.paths.some(p => p.intercept?.status === "not-found"));
-      const note = await page.locator("#missionNote").textContent();
-      assert.match(note, /No intercept found within 1 s/);
-      assert.match(note, /Current range .* relative speed .* available acceleration/);
-      assert.match(note, /No optimal best miss computed/);
       assert.deepEqual(errors, []); await page.close();
     }
     const workbench = await browser.newPage();
@@ -128,7 +119,7 @@ test("1920x1080 contextual laser panel stays above the commit strip and does not
     let reads = 0; const sealed = [];
     page.on("pageerror", e => errors.push(e.message));
     await page.addInitScript(player => localStorage.setItem("cbeams-system-player", JSON.stringify(player)),
-      { matchId: "stable-fixture", token: "fixture-private", url });
+      { matchId: "stable-fixture", side: "a", token: "fixture-private", url });
     await page.route("**/api/system/matches/stable-fixture**", async route => {
       const action = new URL(route.request().url()).pathname.split("/").pop();
       try {
@@ -148,73 +139,41 @@ test("1920x1080 contextual laser panel stays above the commit strip and does not
     const marker = await page.evaluate(id => window.__systemUI.state.markers.find(m => m.kind === "ship" && m.id === id), ship.id);
     const canvas = await page.locator("canvas").boundingBox();
     await page.mouse.click(canvas.x + marker.x, canvas.y + marker.y);
-    const summary = await page.locator("#laserEngagement > summary").boundingBox();
-    await page.mouse.click(summary.x + 20, summary.y + summary.height / 2);
+    await openShipTask(page, "weapons");
     const rect = sel => page.locator(sel).evaluate(e => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, bottom: r.bottom }; });
-    const select = await rect("#laserTarget-combobox"), panel = await rect(".planner");
+    const select = await rect("#laserMaxEvidenceAge"), panel = await rect("#planning");
     const commit = await rect("#commitStrip");
     assert.ok(panel.bottom <= commit.y, `expanded panel stays above commit: ${JSON.stringify({ panel, commit })}`);
-    await page.locator("#laserTarget-combobox").focus();
+    await page.locator("#laserMaxEvidenceAge").focus();
     // Ordinary map hover and redraws during the edit must not move the focused control.
     await page.mouse.move(canvas.x + 40, canvas.y + 300); await page.mouse.move(canvas.x + 60, canvas.y + 320);
     await page.evaluate(() => window.__systemUI.draw());
-    assert.deepEqual(await rect(".planner"), panel);
-    assert.equal((await rect("#laserTarget-combobox")).x, select.x);
-    // Type-ahead browses the instrument list; Enter makes the explicit choice without staging orders.
-    await page.keyboard.type("track-h");
-    await page.keyboard.press("Enter");
-    const pictureOwner = await page.evaluate(id =>
-      window.__systemUI.state.view.own.find(s => s.id === id).contactPictureOwnerId, ship.id);
-    assert.equal(await page.inputValue("#laserTarget"), `fleet:${JSON.stringify([pictureOwner, "track-enemy"])}`);
-    assert.match(await page.locator("#laserTarget option:checked").textContent(), /^track-enemy · own · age \d[\d,.]* s$/,
-      "receiver source and original evidence age remain beside the chosen fleet target");
-    assert.equal(await page.evaluate(() => window.__systemUI.state.groups.length), 0, "choosing a track stages nothing");
-    assert.equal(await page.isDisabled("#stageLaser"), false);
-    const policy = await page.locator("#laserFirePolicy").boundingBox();
-    await page.mouse.move(policy.x + 20, policy.y + 5); await page.mouse.wheel(0, 600);
-    await page.waitForFunction(() => { const p = document.querySelector(".planner"); return p.scrollTop + p.clientHeight >= p.scrollHeight - 1; });
-    const stage = await page.locator("#stageLaser").boundingBox();
-    assert.equal(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.id, [stage.x + stage.width / 2, stage.y + stage.height / 2]), "stageLaser",
-      "Stage laser mission is reachable by pointer inside the bounded panel");
-    // Keyboard focus on Stage, or a pointer-focused disclosure, must also survive same-subject redraws.
-    await page.locator("#laserFirePolicy-combobox").focus();
-    await page.keyboard.press("Tab");
-    assert.equal(await page.evaluate(() => document.activeElement.id), "laserMaxEvidenceAge");
-    await page.keyboard.press("Tab");
-    assert.equal(await page.evaluate(() => document.activeElement.id), "stageLaser");
-    const focusedStage = await rect("#stageLaser"), scrolledPanel = await rect(".planner");
-    await page.evaluate(() => window.__systemUI.draw());
-    assert.deepEqual(await rect(".planner"), scrolledPanel); assert.deepEqual(await rect("#stageLaser"), focusedStage);
-    // A changed camera point moves the ship on screen; the focused Stage button still does not chase it.
+    assert.deepEqual(await rect("#planning"), panel);
+    assert.deepEqual(await rect("#laserMaxEvidenceAge"), select);
     await page.evaluate(() => { window.__systemUI.state.camera.x += window.__systemUI.state.camera.radius * .2; window.__systemUI.draw(); });
-    assert.deepEqual(await rect("#stageLaser"), focusedStage);
-    const sensors = page.locator("#laserEngagement ~ details > summary").first();
-    await sensors.click();
-    await page.waitForFunction(() => document.querySelector("#systemSettings").open &&
-      !document.querySelector("#laserEngagement").open);
-    await sensors.click();
-    await page.waitForFunction(() => !document.querySelector("#systemSettings").open);
-    const focusedSummary = await sensors.evaluate(e => e.getBoundingClientRect().y);
-    await page.evaluate(() => window.__systemUI.draw());
-    assert.equal(await sensors.evaluate(e => e.getBoundingClientRect().y), focusedSummary);
-    await page.locator("#laserEngagement > summary").click();
-    await page.waitForFunction(() => document.querySelector("#laserEngagement").open);
-    assert.equal(await page.getAttribute("#stageLaser", "aria-disabled"), "false",
-      await page.getAttribute("#stageLaser", "aria-description"));
-    await page.locator("#stageLaser").focus(); await page.keyboard.press("Enter");
+    assert.deepEqual(await rect("#laserMaxEvidenceAge"), select, "focused precision remains stable across camera changes");
+    await page.locator("#shipLaserTarget").press("Shift+F10");
+    await page.getByRole("menuitem", { name: /^C·1\b/ }).press("Enter");
+    const tip = () => page.locator("#shipLaserTarget").getAttribute("data-tip");
+    assert.match(await tip(), /^C·1 · Target/);
+    assert.doesNotMatch(await tip(), /age|% hit|track-enemy/i);
+    assert.equal(await page.evaluate(() => window.__systemUI.state.groups.length), 1, "choosing a track updates the draft");
+    await openShipTask(page, "sensor");
+    await openShipTask(page, "weapons");
+    assert.equal(await page.locator("#planning [data-socket-panel]:visible").count(), 1);
     assert.ok(await page.evaluate(() => window.__systemUI.state.groups.length),
       JSON.stringify(await page.evaluate(() => ({ error: document.querySelector("#error").textContent,
         draftError: window.__systemUI.state.draftError, selected: [...window.__systemUI.state.selected],
         active: document.activeElement?.id }))));
     await page.waitForFunction(() => !window.__systemUI.state.previewing && window.__systemUI.state.groups.length);
-    const target = `fleet:${JSON.stringify([pictureOwner, "track-enemy"])}`;
+    const target = "track-enemy";
     assert.deepEqual(await page.evaluate(() => window.__systemUI.state.groups),
-      [{ shipIds: [ship.id], systems: { laser: { mode: "track", targetId: target, firePolicy: "standard" } } }]);
+      [{ shipIds: [ship.id], systems: { laser: { mode: "track", targetId: target, targetIds: null } } }]);
     assert.ok(requests.some(c => c.groups?.[0]?.systems?.laser?.targetId === target));
     assert.equal(ship.systems.laser.targetId ?? null, null, "staging previews only; sealing still commits");
     assert.equal(await page.locator("#error").isVisible(), false, await page.textContent("#error"));
-    assert.equal(await page.inputValue("#laserTarget"), target,
-      "staging keeps the chosen later contact through fleet-target reconciliation");
+    assert.match(await tip(), /^C·1 · Target/,
+      "staging keeps the chosen contact through fleet-target reconciliation");
     await page.screenshot({ path: path.join(root, "laser-engagement-stable-1920.png") });
     await page.locator("#continueRemaining").click();
     await page.waitForFunction(() => !window.__systemUI.state.previewing &&

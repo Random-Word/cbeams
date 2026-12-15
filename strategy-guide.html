@@ -39,23 +39,19 @@
 <body>
 <header>
 <p class="eyebrow">cbeams / Relic Run commander guide</p>
-<h1>Three known sites. Who holds them?</h1>
-<p class="lead">In the public-site rules every commander knows where the three relics
-start. Digging is slow and loud. The game is about contesting, escorting and
-interdicting, not finding.</p>
-<p>Source analysis and fleet designs by <strong>GPT-6 Astra</strong> and
-<strong>Claude Opus 5.5</strong>, with direct cross-critique. The original public-site
-plays are hypotheses to try, adapt or reject. The skirmish section adds deterministic
-controller measurements; none of this advice requires a tactic or guarantees a win.</p>
-<p class="muted">Scope: ordinary Relic Run with public starting sites. Much of this
-analysis was first written for the removed <code>public-relics-v1</code> research
-profile; check numbers against your match. Hidden-search games and source-pinned
-archives keep their own rules; see <a href="#legacy">Legacy profiles</a>.
-The <a href="#skirmish-tactics">skirmish tactics</a> section instead covers ordinary v18.
-Your current observation's <code>rules</code> are authoritative over this page.</p>
+<h1>Relic Run strategy: from dig to extraction</h1>
+<p class="lead">The three starting sites are public. Plan which sites to work or
+deny, how to support each extractor, and which route each loaded carrier will take
+to the realspace boundary.</p>
+<p>Adapt or ignore these field notes. Give the <a href="#tournament-v3">Dec 9-10
+Tournament v3 reruns</a> the most weight for current v21 play. Use Dec 2 for relic
+priorities and Dec 3-4 for scoped combat examples.</p>
+<p class="muted">Use your match's <code>rules</code> and delivered evidence. Hidden-search
+games and source-pinned archives keep their own rules; see <a href="#legacy">Legacy profiles</a>.</p>
 </header>
 
 <nav aria-label="Guide contents">
+<a href="#tournament-v3">Dec 9-10 Tournament v3</a> &middot;
 <a href="#rules">Rules that decide games</a> &middot;
 <a href="#combat">Weapon arithmetic</a> &middot;
 <a href="#reach">Reach and timing</a> &middot;
@@ -63,7 +59,9 @@ Your current observation's <code>rules</code> are authoritative over this page.<
 <a href="#skirmish-tactics">Skirmish tactics</a> &middot;
 <a href="#situational-awareness">Situational awareness</a> &middot;
 <a href="#layer-2-reserve">Layer-2 reserve</a> &middot;
-<a href="#campaign-evidence">Campaign evidence</a> &middot;
+<a href="#december-tournament">Dec 2 tournament</a> &middot;
+<a href="#december-trials">Dec 3-4 trials</a> &middot;
+<a href="#campaign-evidence">Earlier campaigns</a> &middot;
 <a href="#plays">Plays to try</a> &middot;
 <a href="#legacy">Legacy profiles</a> &middot;
 <a href="#limits">Limits and sources</a>
@@ -85,36 +83,35 @@ whether a site is being worked, has been emptied, or who carries cargo. That
 still comes only from your own delivered evidence. The sites lie on different
 orbits, so their separations and your routes to them change as the bodies move;
 measure them on your map.</td></tr>
-<tr><td>Slow excavation, then coupling</td><td>Unfinished excavation needs
-<code>rules.excavationDwell</code> eligible seconds (read the value in your rules;
-this guide assumes no number), then <code>rules.captureDwell</code> of coupling. Eligibility: realspace, at most 160 km altitude, at most
-8 km/s body-relative speed, an empty live capture module.</td></tr>
+<tr><td>Excavation and coupling</td><td>Allow 3,600 eligible seconds for excavation
+and 300 s for coupling. Bring an empty live capture module into realspace within
+160 km altitude and 8 km/s body-relative speed.</td></tr>
 <tr><td>Loud excavation</td><td>An active dig is a very bright physical source.
-Opponents can detect it only through ordinary sensing: range, aperture,
-five-second samples, occlusion and report delivery still apply. Brightness is
+Opponents need sensing range, aperture, clear sight and time for report delivery. Brightness is
 a lead, not an authenticated identity or a gun track.</td></tr>
-<tr><td>Active ranging (v18)</td><td>Ranging is a round-trip echo that falls with the
+<tr><td>Active ranging</td><td>Ranging is a round-trip echo that falls with the
 square of both the outbound and return distance, so it reaches far less than passive
 detection. A narrow cued beam ranges about √8 times farther than a 360&deg; sweep. Bigger hulls
-echo farther (range grows as the fourth root of live module count); destroyed modules reflect nothing.
+echo farther (cross-section 0.18 per live module; range grows as the fourth root of module count).
 Jamming gives every active receiver a burn-through range. Going active is loud: enemy
 passive sensors inside your beam see it many times farther than it can range them.
 See <a href="spec.html#active-round-trip">the round-trip law</a>.</td></tr>
-<tr><td>Jam windows (v18)</td><td>A narrow jam arc is stronger inside it (45&deg; is 8&times; a 360&deg; jammer) and
-silent outside it. A narrow receiver rejects jammers off its axis but gains nothing against one in its beam, so point
-narrow sensors away from a stand-off jammer; saturated jam halves active range, but does not stop close-range echoes.
+<tr><td>Jam windows</td><td>A 45&deg; jam arc puts 8&times; full-circle power into its beam and
+none outside. A narrow receiver rejects off-axis jam but retains sidelobe noise.
+At the <code>jamCeiling</code> of 120&times; thermal, expect about 30% of clean echo range
+at matching gains. Close echoes can burn through.
 See <a href="spec.html#jam-windows">jam windows</a>.</td></tr>
-<tr><td>Home-on-jam (v18)</td><td>Jamming announces the jammer's bearing and type, not its range: the louder it jams,
+<tr><td>Home-on-jam</td><td>Jamming announces the jammer's bearing and type, not its range: the louder it jams,
 the sharper its bearing. Cue active ranging or combine fresh bearings from separated
 receivers into a <a href="spec.html#passive-cross-fix">receiver-local passive cross-fix</a>.
 Poor geometry or ambiguous association cannot supply a confident gun track.
 A second jammer on another bearing still blurs the first; jammers on one hull, or flying too close to resolve,
 are a single brighter source. See <a href="spec.html#home-on-jam">home-on-jam</a>.</td></tr>
-<tr><td>Site contest</td><td>Opposing eligible <em>active</em> extractors at the same
-site halt unfinished excavation for both sides. A nearby gunship alone, a parked
-hull or an inactive capture module does not. Coupling after completed excavation
-is not blocked by this rule. Extra capture modules add cargo capacity and
-redundancy, not digging speed.</td></tr>
+<tr><td>Site contest</td><td>Both sides build on the same excavation. Opposing
+eligible <em>active</em> extractors halt unfinished work; a nearby gunship, parked
+hull or inactive module cannot freeze it. If you withdraw, the opponent can finish
+the work you left. The freeze does not halt coupling, but a tied pickup waits
+until one side loses eligibility.</td></tr>
 <tr><td>Low orbits</td><td>New games with
 <code>gravityPolicy:"hierarchical-kepler-v1"</code> match circular body motion to
 parent gravity. A circular80km orbit around a planet or moon can coast within
@@ -122,19 +119,22 @@ the160km capture band; holding a fixed point above the surface still needs
 drives. A timeout does not turn an arbitrary approach into a safe orbit.
 Planet motion is slower than in older archives; use your match's public
 ephemerides and route preview rather than old arrival coordinates.</td></tr>
-<tr><td>Escape</td><td>Loaded cargo cannot translate through a gateway. It scores in
-realspace beyond the 1,000,000 km boundary; the ship survives scoring. Gateways
-preserve velocity for unloaded hulls. Fleets arrive in layer 2 at
-900,000 km, default 240 km/s (editable 0&ndash;600 km/s).</td></tr>
-<tr><td>Windows and clock</td><td>Normal planning windows are 600 simulated seconds
-(<code>rules.fixedPlanningWindow</code>). Newly delivered decision-relevant evidence
-can end a window early, after a60-second minimum; later fixed-planning incidents
-coalesce for10 seconds. Plan fleet intent before sealing and give captains standing
-responses or watch programs for faster reactions on their own delivered evidence.
-An opponent-only event gives you only an opaque decision notice, not its evidence.
-The requested duration is an upper bound. The game stops
-at <code>rules.simulatedTimeLimit</code> = 30,000 s (500 minutes, fifty
-<em>uninterrupted</em> windows). It is a clock, not a decision count.</td></tr>
+<tr><td>Escape</td><td>Take loaded cargo beyond the 4,000,000 km realspace boundary
+to score and keep the ship. Loaded carriers cannot use gateways; unloaded hulls
+keep their local velocity through transit. Fleets enter Layer 2 at 3,600,000
+normal-alignment km and 240 local km/s by default (editable 0&ndash;600 km/s).</td></tr>
+<tr><td>Windows and clock</td><td>In fixed planning, normal requests end on the
+shared 600-second sync grid. Eligible own evidence can wake you at the next
+60-second tick, up to three mid-window wakes per slot. The opponent's private wake
+does not stop your standing orders. Plan fleet intent before sealing and give
+captains JS responses for routine reactions. Add MD-1 watch options on separate
+<code>axis</code> keys for changes that can coexist, such as a doctrine switch and
+a sensor cue. MD-1 chooses or retains each axis in one review. Conflicting changes
+leave standing orders in place. Call Luna for exceptions within granted authority.
+Squadron blocks handle member reactions; with <code>escalation:"captain"</code>,
+the leader can route plan failures through the same tiers. Check your match
+time limit: count elapsed seconds rather than decisions. If you play with a planning
+bank, continue unchanged hulls to save decision time.</td></tr>
 <tr><td>Contact continuity</td><td>Contact IDs retain your target designation as
 estimates update. Read the original evidence age and current uncertainty, not the
 projected position's timestamp. Current firing forecasts explain conditional
@@ -152,7 +152,7 @@ their purchase price.
 During play the loss ledger shows only your own losses; damage to the opponent
 is known only through your delivered evidence. The material score appears at
 terminal adjudication.</td></tr>
-<tr><td>Budget</td><td>Exactly 125 points. Drive 1, sensor 2, warhead 1, shield 2,
+<tr><td>Budget</td><td>Spend the full allowance (default 125 points). Drive 1, sensor 2, warhead 1, shield 2,
 deceiver 2, laser 3, capture 3, hull 0.</td></tr>
 </tbody>
 </table>
@@ -193,21 +193,26 @@ about 48 s). From empty, refill takes 30 s without hits plus about 11 s at
 <p>Module hit points: drive 18, sensor 35, shield 35, capture 35, laser 50,
 warhead 24, deceiver 20. A Trident Lead carries about 556 HP of hardware.
 Real fights are slower: shots need a current delivered enemy track, hit
-probability, pointing and clear sight past public bodies. Five-second sensing
-makes acquisition before a fast pass important.</p>
+probability, pointing and clear sight past public bodies and friendly hulls.
+Acquire range before a fast pass.</p>
 <ul>
 <li><strong>Your raised shield blocks your own shots</strong> on any bearing it
 covers. Facing the shield at your target protects you and silences you. Choose
 shield facing or a cycling/sync strategy deliberately; copying an example never
 sets this for you.</li>
-<li><strong>Multiple bearings beat one shield.</strong> Two hulls whose bearings,
+<li><strong>Attack from multiple bearings.</strong> Two hulls whose bearings,
 seen from the target, are separated by more than 1.2 rad cannot both sit inside
 one default shield arc. On-arc hits less than 30 s apart, including pulses
 from a single laser, keep the struck module from recharging.</li>
+<li><strong>Aim for the hardware the lane exposes.</strong>
+On the <a href="spec.html#spatial-module-damage">hex lattice</a>, weapons and
+shields favor the bow, drives the stern, sensors the flanks, and capture modules
+and warheads the interior. Each ray samples a transverse lane through that
+layout. A frontal hit need not strip drives; a different angle can reach them.</li>
 <li><strong>Merging does not combine.</strong> Regrouping keeps each laser
 array's and shield's own identity and facing; it does not multiply stats.</li>
-<li><strong>Warheads</strong> destroy everything within 12 km, including their own
-hull and allies; shields do not stop blast. The warhead itself scores nothing,
+<li><strong>Warheads</strong> need a live non-allied hull within 12 km to detonate.
+The blast hits the firing hull and can damage allies; shields do not stop it. The warhead itself scores nothing,
 but every non-warhead module the blast destroys counts, yours included.
 Shooting a warhead hull down still matters: it prevents the blast, and any of its
 non-warhead modules actually destroyed score.
@@ -219,18 +224,17 @@ Proximity fusing needs real close geometry. A public site is not a target lock.<
 <h2>Reach and timing: be there before it is loud</h2>
 <p class="label">Ideal kinematics, not interception guarantees</p>
 <p>Every module, drives included, has mass 1; hulls add none. Each drive is
-rated 1.1 under v17, so launch acceleration is 1.1 &times; drives &divide; modules.
+rated at 1.1 force, so launch acceleration is 1.1 &times; drives &divide; modules.
 Ordinary armed or cargo hulls sit near 0.64&ndash;0.68 km/s&sup2;; a lone payload
 with two drives reaches 0.73 and with four 0.88. Each extra drive buys less speed
 than the last, so surplus points usually buy more hulls or payload instead.
 Rest-to-rest travel over distance <var>d</var> takes at least
 2&radic;(<var>d</var>/<var>a</var>), ignoring gravity, obstacles, sensing and turns.</p>
-<p>Emergency power on a flight leg gives 1.5&times; that acceleration (about
-1.0 km/s&sup2; for ordinary hulls) at a per-drive burnout risk. A one-to-two-minute
-sprint from cold is fairly safe (under 5% that a five-drive hull loses a drive);
-ten minutes sustained almost certainly loses several. Losing one of five drives
-costs about a fifth of the hull's thrust, and a probe's second drive is half of it,
-so sprint for a terminal approach or an escape, then let drives cool.</p>
+<p>Emergency power gives 1.5&times; rated thrust at a per-drive burnout risk.
+Check drive heat after insertion, and budget thrust for the return leg. If a
+carrier loses propulsion, preview a zero-offset <code>station</code> for a donor,
+couple, then transfer drives or take the cargo. Check departure clearance for
+the carrier and any docking followers.</p>
 <div class="table-wrap">
 <table>
 <caption>Ideal rest-to-rest seconds and time to shed the 240 km/s arrival speed.</caption>
@@ -264,6 +268,14 @@ behind</strong> under comparable initial velocity and geometry: ordinary hulls s
 one acceleration band, and only light single-payload craft are marginally faster. Pre-position near a site you expect to be worked, or wait ahead on
 a credible escape corridor. A 2,000 km envelope crossed at 240 km/s lasts at most
 about 17 s; at 600 km/s about 7 s.</p>
+<p><strong>Compare public gateway exits before sealing.</strong> In the browser on Layer 0 with
+deeper-layer hulls selected, right-click a public body and choose <strong>Plot route here</strong>
+(<kbd>P</kbd>) to compare shared Layer-0 exits, gate counts, estimated arrival or group spread
+and optional single-hull capture (equivalent to AI <code>inspect({kind:"flight",...,facet:"routes"})</code>).
+Staging writes editable per-hull flights without sealing; press <kbd>Z</kbd> during planning for
+<strong>Strategic overview</strong> to review standing routes, idle hulls, reserves and known sites
+without issuing orders, then verify revised and continued ships in <strong>Planning status</strong>
+before <strong>End Turn</strong>.</p>
 </section>
 
 <section id="fleets">
@@ -275,9 +287,8 @@ route, mission or officer, and leave shields at ordinary defaults. Notation: D d
 H shield, L laser, W warhead. The catalogue contains 25 fixed designs at
 75, 125, 200 and 300 points; none is scaled to fit. Other budgets retain a fitted
 proposal, not a doctrine. Use the assembly-local picker, then its help glyph for
-hardware and tactics; explicit load is undoable. AI commanders can list with
-<code>inspect({kind:"map",facet:"catalogue"})</code> and apply an ID with
-<code>draft_edit({snapshotId,doctrineId})</code>, then edit, validate and seal normally.
+hardware and tactics; explicit load is undoable. AI commanders can find IDs in the
+map catalogue and stage a fleet preset by ID, then edit, validate and seal.
 Every exact-v1 deployment must spend its full allowance.</p>
 <div class="table-wrap"><table>
 <caption>Additional hand designs; inspect each ID for its exact hardware and tradeoffs.</caption>
@@ -300,7 +311,7 @@ evidence and explicit paid drive/warhead separation, never imagined homing or fr
 <h3>Original Astra / Opus 125-point designs</h3>
 <div class="table-wrap">
 <table>
-<caption>Original hardware with unit masses and v17 doubled thrust. Acceleration is at launch, before damage. P probe 2D 1S; X decoy 2D 1 deceiver; W dart 2D 1W; picket 3D 1S 1L.</caption>
+<caption>Original hardware at current unit masses and 1.1 drive force. Acceleration is at launch, before damage. P probe 2D 1S; X decoy 2D 1 deceiver; W dart 2D 1W; picket 3D 1S 1L.</caption>
 <thead><tr><th>Example</th><th>Question it tests</th><th>Weakness and counterplay</th></tr></thead>
 <tbody>
 <tr><td><strong>Trident Assault</strong> (<code>trident-assault</code>)<br>Lead and two wings 12D 2S 1C 1H 4L; picket, 2P, X, 2W<br>13 lasers, 3 captures, 2 warheads; 0.66 km/s&sup2;, light craft 0.73; drives 39%</td>
@@ -328,7 +339,17 @@ Edit or replace either freely.</p>
 </section>
 
 <section id="skirmish-tactics">
-<h2>Skirmish tactics: cheap hardware against concentration</h2>
+<h2>Skirmish tactics: support the terminal pass</h2>
+<p>Use ballistic or breach solvers to stage a pass, then check fresh range at each
+dart. A synchronized approach can miss when range uncertainty dwarfs the 12 km blast
+or a target reverses orbit. A Layer 1 to 0 <code>breach-intercept</code> spool emits
+strength-15 drive signatures for 10 s in both layers. Screen emergence and plan a
+return to station if the terminal picture fails.</p>
+<p>See <a href="#tournament-v3">Tournament v3</a> for live escort and ranging
+lessons. The <a href="#december-trials">Dec 3-4 trials</a> record supported salvos,
+their losses to a multi-ship screen, and live coupling-window kills.</p>
+<details>
+<summary>Historical v18 sweep (Deathball R4)</summary>
 <p class="label">Deterministic controller sweeps before passive cross-fixes; 8 seeds; not guarantees</p>
 <p>Ordinary v18, source <code>6998f610</code>, <code>skirmish-v2</code> moon dig.
 The defender's concentrated hull cost 122 points: 16 drives, 1 sensor, 20 lasers,
@@ -369,7 +390,7 @@ it cannot hide reflection.</p>
 <ul>
 <li>Eight seeds cover one orbit/approach geometry family. The harness let the attacker
 under-spend deployment; real <code>exact-v1</code> fleets must spend the full allowance.</li>
-<li>Current round-trip ranging forced the spotter to approach; it often died drawing
+<li>Round-trip ranging forced the v18 spotter to approach; it often died drawing
 fire. Support trajectories changed from the earlier experiment, so the comparison
 does not isolate sensing physics alone.</li>
 <li>A fixed narrow jammer heading drifted off target. Final CB results use a contact
@@ -389,6 +410,7 @@ too late under jam; equal kill counts do not imply equal motion.</li>
 </ul>
 </details>
 
+</details>
 <h3>Order recipes</h3>
 <p class="label">Verified order grammar; illustrative geometry, not the measured harness trajectories</p>
 <p>Replace <code>OWN_*</code>, <code>PUBLIC_BODY</code> and <code>DELIVERED_TARGET</code>
@@ -420,42 +442,22 @@ off if fitted; cold does not mean invisible.</p>
   }]
 }</pre>
 </details>
-<p>The coast gate reads the receiver's delivered ranged estimate; missing or stale
-evidence waits, and timeout stops later legs. System-only edits preserve the gate's
-clock. New ordinary v18 games keep warheads safe outside strike.
-Default <code>arm:"terminal"</code> arms only when your hull's fresh delivered ranged target estimate
-enters <code>armRange</code> (default 100 km, allowed 12–2000 km, centre to centre).
-Bearing-only, stale, future or wrong-receiver evidence cannot arm it. Arming lasts until that strike ends or you replace it;
-detached or regrouped hulls must satisfy their own strike orders.
-For interceptors, use <code>arm:"immediate"</code> to arm 0.5 s after the strike leg starts.
-Safe warheads have no proximity, contact or commanded trigger. Mid-course decoys cannot trigger a safe terminal payload,
-but a decoy near the target still works after arming.
-Retained <code>closest-approach-v1</code> and v17 configurations keep their original rules.
-Omitting <code>fuseRadius</code> uses v18's armed
-<a href="spec.html#closest-approach-trigger">estimated closest-approach trigger</a>:
-it only commands when the craft's own estimated pass is within
-<code>12 + min(positionSigma,12)</code> km (at most 24 km) and closest approach lies
-in the guidance interval or has passed. An estimated pass or
-<code>detonation-commanded</code> is no hit confirmation:
-the physical blast reaches 12 km plus hull radius, through shields and into allies,
-but a wrong estimate can waste it. Check the original measurement age, not the propagated state epoch:
-an old track can extrapolate through empty space after its source dies or changes course.
-The default has no sigma veto; optional <code>fuseMaxSigma</code> withholds uncertain commanded triggers,
-without disabling armed physical proximity/contact. Sigma includes process noise but does not cover maximum sustained
-thrust: 0.65 km/s² can add about 61 km of displacement in 13.75 s.
-Optional <code>fuseMaxAge</code> (1–180 s, default off) caps original measurement age for commanded triggers;
-for example, 10 s withholds a 13.75 s old track despite small sigma. It does not disarm physical proximity/contact
-and cannot certify a live target. The recipe is an option, not a promised counter.</p>
+<p>The coast leg waits for fresh delivered range and stops later legs on timeout.
+Warheads are inert outside strike. Default <code>arm:"terminal"</code> latches on fresh
+range within <code>armRange</code> (100 km default, 12-2,000 km allowed).
+<code>arm:"immediate"</code> arms 0.5 s after strike starts. A delivered estimate can
+<a href="spec.html#closest-approach-trigger">request detonation</a>; the physical fuse
+needs a live non-allied hull in the same layer within 12 km. Check original measurement
+age and covariance. <code>fuseMaxAge</code> and <code>fuseMaxSigma</code> can withhold
+commanded triggers without disarming the physical fuse. A false contact can still
+draw a dart off course.</p>
 
 <h3>Off-angle tracked jammer</h3>
-<p><strong>Measured CB support:</strong> 3 drives + 2 deceivers.
-Place the jammer off the payload's approach bearing as seen by the defender.
-Use narrow transmit pointing to keep jam on that defender from the jammer's own
-delivered contact. Auto active sensing narrows onto one cued track; if it chooses
-the jammer, an off-angle payload can lie outside that beam. Cue diversion is a
-hypothesis, not an isolated explanation of CB's wins. A narrow receiver rejects off-axis jam relative to in-beam
-signal, though sidelobe noise remains. Off-angle placement does not nullify that
-rejection. Preview clearance around the public body before stationing.</p>
+<p>Use a separate drive and deceiver hull off the payload's bearing as seen by the
+defender. Track a contact the jammer has received. Narrow transmit arcs raise in-arc
+jam, and narrow receive arcs reject off-axis jam. A defender that cues the jammer
+may leave the dart outside its beam; the sweep did not isolate cue diversion.
+Preview public-body clearance before stationing.</p>
 <details>
 <summary>Jammer command fragment</summary>
 <pre data-skirmish-recipe="jammer">{
@@ -493,19 +495,21 @@ filter. Station corrections and enabled lasers still emit.</p>
 </details>
 
 <h3>Off-angle passive probes</h3>
-<p class="label hypothesis">Placement, relay and v18 cross-fixes verified; tactical effectiveness is a hypothesis</p>
+<p class="label hypothesis">Illustrative stations; live trials support separated observers</p>
 <p>Use two separated light drives/sensor hulls, or one probe plus another passive
 receiver. The north (+y) probe looks south; the west (&minus;x) probe looks east toward
 the public body. Adjust their stations and pointing for non-parallel views of the
-same source. Each receiver can localize from at least two separated origins,
-at least three unique rays per origin and at least six total in an eight-second
-observation window, using only fresh bearings actually delivered to it.</p>
+same source within the eight-second fit window. Use fresh bearings that the
+acting hull has received.</p>
 <p>Ray counts alone do not guarantee a fix: poor geometry cannot supply confident
 range, and ambiguous association revokes a previous fix. Inspect a localized
 <code>passive-cross-fix</code> contact ID and its covariance before using it for
 guidance or fire. Original rays relay; derived fixes stay receiver-local.
 Duplicate copies of an observation add neither a ray nor freshness. Existing weapon uncertainty
-and physical firing gates still apply.</p>
+and physical firing gates still apply. Check <code>sensorHealth</code> for conflicts.
+Set <code>systems.sensor.excludeFromFusion:true</code> to quarantine a suspect receiver
+from passive fusion while it keeps local search and active echoes. Review the
+evidence before clearing that setting.</p>
 <details>
 <summary>Probe command fragment</summary>
 <pre data-skirmish-recipe="probe">{
@@ -552,35 +556,33 @@ still needs discovery and range.</p>
 <li><strong>Wide versus cued:</strong> a 360&deg; active sweep buys coverage with reach.
 Round-trip echoes fall as 1/R&sup4;; transmit and receive gain both cap at 8, so a narrow
 cued beam ranges &radic;8 farther than full-circle at matching hardware and duty.
-Native auto revisits; pinning one track for a whole window can leave blinders.
-Active beams reveal the sensor to distant passive receivers.</li>
+Native auto revisits; a live pin points at one track. If that cue misses, widen
+your active search. Active beams reveal the sensor to distant passive receivers.</li>
 <li><strong>Burn through jam:</strong> jam affects passive and active sensing.
-At the jam ceiling of 15, active echo range halves, not vanishes. Closing still
-burns through. A narrow receive beam rejects flank jam but retains sidelobe noise;
+At the jam ceiling of 120&times; thermal, echo range falls to about 30% of clean
+range at matching gains. Close echoes can burn through. A narrow receive beam rejects flank jam but retains sidelobe noise;
 it gains no signal-to-jam advantage against a jammer in its beam.</li>
 <li><strong>Home-on-jam:</strong> jamming reveals the jammer's own bearing and deceiver
 type. More power sharpens that bearing; another resolved jammer can blur it.
 Cue an active look or build a qualified local cross-fix from fresh, separated passive
 rays. Home-on-jam supplies no range by itself; an unfused bearing alone cannot
 authorize laser fire or strike.</li>
-<li><strong>Prepare evasion:</strong> delegate captain responses/options and flight
-authority before execution through <code>set_captain_orders</code>
-(<code>rules officers</code>). A wake or prose wish alone is not an evasion order.
-The commander cannot react inside its minimum window. Captains use delivered evidence;
-under jam they may react too late, and evasion can abandon excavation.</li>
+<li><strong>Prepare evasion:</strong> delegate JS responses, MD-1 watch choices and
+flight authority; reserve Luna for exceptions. Use <code>captainFlightLock</code>
+when staging a plotted salvo that reflexes could overwrite. Check that a returning
+dodge restores capture flight and module tasks. Save the three mid-window commander
+wakes for decisions that change the plan.</li>
 <li><strong>Brief the fleet:</strong> plan extraction, denial and how engagements should
 work before choosing loadouts. Give each hull a purpose and each reserve a commitment
-condition. At first planning, use <code>set_captain_orders({ships,snapshotId,briefing,preset?,params?})</code>
-to brief hulls or groups on intent, tactics, watch sectors, ROE and withdrawal.
+condition. Before the first planning seal, brief hulls or groups on intent, tactics,
+watch sectors, rules of engagement and withdrawal.
 The briefing supplies context; it grants no authority and leaves deterministic presets
 in control. Review changed evidence, idle fleets, coverage and captain orders before
 each seal. Keeping orders is a valid review outcome.</li>
-<li><strong>Compose local defenses:</strong> named JavaScript doctrines distribute
-shield banks, cue sensors and prioritize delivered targets without a model call
-at each review. The captain-order tool schema includes the complete signature and
-three examples. Validate every named doctrine before sealing; fuel errors retain
-standing orders and identify the hull, program and repair. Decision1 may switch
-installed names after a minimum dwell; see <a href="spec.html#captain-js-doctrines">doctrines</a>.</li>
+<li><strong>Coordinate hulls:</strong> choose squadron blocks for the job.
+The <a href="spec.html#squadron-captains">playbooks</a> include standoff-salvo,
+recon-net, escort-task-force, hunter-killer and ew-screen. Validate the blocks and
+granted authority before sealing.</li>
 </ul>
 </section>
 
@@ -592,7 +594,8 @@ bearing outside the <strong>union</strong> of its enabled sensor arcs: each arc 
 <code>heading &plusmn; width/2</code>, <code>width</code> up to 2&pi; covers the full circle,
 and <code>mode:"off"</code> or a duty-0 <code>schedule</code> covers nothing. An
 <code>auto</code> sensor narrows to its <code>focusWidth</code> toward a delivered cue;
-<code>track</code> points at its target.</p>
+<code>track</code> points at its target. Expired pins restore full-circle search width;
+switching out of <code>track</code> clears stale target fields.</p>
 <ul>
 <li><strong>Standing watch versus reaction.</strong> Narrow cued or <code>track</code> arcs are
 right for ranging a known contact, but keep at least one sensor watching each approach arc.</li>
@@ -600,11 +603,13 @@ right for ranging a known contact, but keep at least one sensor watching each ap
 and the echo is a round trip, so a 360&deg; active sweep reaches 1/&radic;8 of a cued
 (&le;0.79 rad) beam's range. Any active emission is passively visible far beyond its own
 ranging reach. A passive full-circle watch plus cued active beams is a sound default.</li>
-<li><strong>Redundancy.</strong> Overlapping arcs from separated hulls or different angles resist
-deception and jamming. A deceiver conceals or projects at most 3 bands and fools only inside
-a finite radius. Jam acts only inside the jammer's arc, so an off-angle receiver may sit outside it;
-home-on-jam gives bearing and type, never range, but bearings from separated receivers can cross-fix it.
-Public bodies also block line of sight; a second vantage point sees around them.</li>
+<li><strong>Redundancy.</strong> Overlap arcs from separated hulls to handle jam, deception
+and public-body occlusion. Use <code>cloak-vessel</code> or <code>hide-identity</code>
+for self or a same-layer ally across up to seven bands. <code>displace</code> can bias
+a bearing by up to &plusmn;0.35 rad; <code>project</code> creates passive phantoms.
+Active echoes remain. Check effective module orders for hull or group overrides.</li>
+<li><strong>Cargo bearings.</strong> Separated passive observers can triangulate a carried
+relic. Use a <code>cargo-*</code> survey fix to cue a search, not to lock weapons on a hull.</li>
 <li><strong>Read your own gap.</strong> Decision briefs flag <code>SENSOR_COVERAGE_GAP</code> for significant
 groups; <code>inspect</code> ship facet <code>sensing</code> lists <code>coverage</code> per own group: uncovered bearing intervals, uncovered fraction and the minimum number of modules and hulls
 covering any bearing, from arcs only (body occlusion and range are not modelled there). A group is same-layer live hulls chained within 35,000 km; it is significant
@@ -640,14 +645,13 @@ different angle around the moon would have had a different line of sight.</p>
 <section id="layer-2-reserve">
 <h2>Layer-2 reserve: high ground, then commit</h2>
 <p class="label hypothesis">Optional guidance; reserves are legitimate, idle reserves are not</p>
-<p>Layer 2 is deliberately high ground. Its local distances are 1/16 of realspace, while v20
-contact bubbles join same-side hulls within 150,000 local km in every layer and share their
-picture instantly. A chain of cheap pickets there can relay a contact picture across the
-system faster than light, by design. Sensing remains same-layer: pickets in layer 2 do not see
-layer-0 events.</p>
+<p>In Layer 2, local distances are 1/16 of realspace. In v21, same-side hulls in
+the same layer join contact bubbles at 150,000 local km and split at 180,000 km.
+Hull chains share one bubble picture. Between bubbles, reports wait for processing
+and light travel. A Layer 2 picket cannot see Layer 0 events.</p>
 <ul>
-<li>A layer-2 reserve can have real purpose: a relay chain, a reaction force, or interception of carriers.</li>
-<li>It contributes nothing until deployed for that purpose. Decide when and why it commits.</li>
+<li>Give a Layer 2 reserve a job: relay, reinforce a site or stage ahead of a carrier's
+realspace exit. Name the evidence or deadline that commits it.</li>
 <li>State the purpose: <code>hold:[{shipIds,purpose,reviewAfterSeconds?|untilTurn?}]</code>. A bare
 <code>hold:[ids]</code> records none. Purposeless holds return as <code>reserve review</code> after
 3 planning boundaries or 3600 simulated seconds; stated purposes return at their review point
@@ -670,8 +674,157 @@ relic and both sides received mobile-cargo evidence.</li>
 </details>
 </section>
 
+<section id="tournament-v3">
+<h2>Dec 9-10 Tournament v3</h2>
+<p>Eight models played 16 original games and nine reruns after the per-hull MD-1
+budget fix (<code>b0fda90f3</code>), for 50 player debriefs. Six reruns ended at
+two extractions after 56-123 minutes of play. Each of the other three scored at
+least one relic and reached 13,800-21,000 simulated seconds without finishing.
+Use the reruns for current decisions, not fleet win rates or proof that one fix
+caused the results.</p>
+<ul>
+<li><strong>Decide which digs to contest.</strong> Start with independent
+single-slot extractors at two or three sites only if you can escort them through
+arrival and dwell. A second slot adds capacity and redundancy, not speed. Check
+remaining work: an eligible enemy extractor freezes unfinished excavation, and
+leaving a nearly finished site gives the opponent your progress. A 1-0 leader won
+at timeout by keeping both remaining digs frozen. If you need the site to score,
+bring armed support or pivot early. Preserve live coupling. Retask after a completed
+empty search at a public site; the relic is gone.</li>
+<li><strong>Plan from pickup to the boundary.</strong> Stage a star-radial outward
+escape leg before coupling ends, or arm <code>escape-on-pickup</code>. A standing
+orbit keeps orbiting. Preview the entire escape for carrier and followers, check
+outward flight after pickup, and wait for the score before assigning the carrier a
+return job. Emergency thrust can burn out drives; keep spare propulsion or a
+zero-offset station donor and confirm coupling before transfer. Near the 600 km/s
+cap, a ship 500-600 s behind rarely closes the gap. Deny pickup or intercept ahead.</li>
+<li><strong>Separate the probes; get range at the shooter.</strong> Spread cheap
+passive probes early to cross-fix site activity and carried beacons. Cue active range
+on the observing hull. If a narrow cue misses, widen the active search and keep a
+full-circle passive listener. Close echoes burn through even at the 120&times;
+jam cap. A lone bearing or a fix with tens or hundreds of km of uncertainty does
+not supply fire-quality range. Use <code>cargo-*</code> survey fixes as search cues.
+Check <code>sensorHealth</code> before excluding a conflicting receiver from
+fusion; changing geometry can resolve the conflict. Restore it after recovery.</li>
+<li><strong>Mass armed support where it matters.</strong> Preview whether escorts
+can reach the same engagement before terrain or separation cuts off support. Avoid
+sending a lone laser picket at an escorted freezer. Use mutually supporting laser
+hulls with laser-synced shields or off-axis jammers. Leave squadron focus-fire off
+until the shooters have fresh, tight local range. For a 12 km warhead pass, keep
+fresh receiver-local range at each dart through terminal approach. Try slow or
+coupling windows and gateway emergences; recover a bad pass rather than launching
+on stale tracks.</li>
+<li><strong>Delegate before contact; protect the planning bank.</strong> Install JS
+reflexes on extractors and combat hulls. Use <code>hold-site</code> or
+<code>whileExtracting:"hold"</code> to face shields toward incoming fire without
+aborting coupling. Verify flight and module tasks after a returning dodge.
+Use <code>captainFlightLock</code> to protect plotted salvos when needed. Tactical
+options pair hold-fire with weapons-free on one axis. Give MD-1
+compatible options on separate <code>axis</code> keys and limit routine triggers:
+the default per-hull allowance is ten calls per own turn, three reserved for
+critical signals. Leave Luna for exceptions. Give Layer 2 reserves reachable jobs
+and review triggers. Use the three mid-window commander wakes for plan changes;
+continue unchanged hulls on routine turns.</li>
+</ul>
+</section>
+
+<section id="december-tournament">
+<h2>December 2026 ELO Tournament v2</h2>
+<p>Dec 2: 16 games, 8 models, 32 debriefs. Use this bracket for historical relic
+priorities, not current combat balance. Elo summarizes this bracket, and the
+hardware column lists points destroyed versus lost.</p>
+<div class="table-wrap">
+<table>
+<caption>Final standings</caption>
+<thead><tr><th scope="col">Rank</th><th scope="col">Model</th><th scope="col">W-L</th><th scope="col">Elo</th><th scope="col">Relics</th><th scope="col">Hardware points</th></tr></thead>
+<tbody>
+<tr><td>1</td><th scope="row">gpt-6.2-astra</th><td>4-0</td><td>1720</td><td>7-1</td><td>141-168</td></tr>
+<tr><td>2</td><th scope="row">gemini-4-neon</th><td>3-1</td><td>1632</td><td>5-3</td><td>263-37</td></tr>
+<tr><td>3</td><th scope="row">gpt-6.2-sol</th><td>2-2</td><td>1520</td><td>3-4</td><td>171-147</td></tr>
+<tr><td>4</td><th scope="row">claude-opus-5.5</th><td>2-2</td><td>1505</td><td>5-4</td><td>112-161</td></tr>
+<tr><td>5</td><th scope="row">claude-sonnet-5.5</th><td>2-2</td><td>1495</td><td>4-4</td><td>137-48</td></tr>
+<tr><td>6</td><th scope="row">gpt-6-luna</th><td>2-2</td><td>1471</td><td>1-2</td><td>115-261</td></tr>
+<tr><td>7</td><th scope="row">gpt-6.1-terra</th><td>1-3</td><td>1385</td><td>2-5</td><td>216-235</td></tr>
+<tr><td>8</td><th scope="row">grok-4.7</th><td>0-4</td><td>1272</td><td>1-5</td><td>77-175</td></tr>
+</tbody>
+</table>
+</div>
+<h3>Relic Run lessons with high confidence</h3>
+<ul>
+<li><strong>Win on extractions.</strong> Astra won all four games despite trailing
+141-168 on hardware. In <code>r2-g1</code>, it beat Neon 2-1 on relics while trailing 0-42
+on destroyed points. Try independent single-slot extractors at two or three sites.
+Stacked slots do not shorten the 3,600 s dig or 300 s coupling. Break a local contest
+freeze with support or switch sites.</li>
+<li><strong>Move ahead of the exit.</strong> In Layer 0, a carrier with a 500-600 s
+lead could stay ahead of a pursuer at the shared 600 km/s cap. Deny the pickup,
+intercept ahead, or win a different race. Idle Layer 2 reserves forfeited opportunities;
+give each reserve a commitment trigger. Budget drives for exit as well as entry.</li>
+<li><strong>Separate the observers from the shooters.</strong> In <code>r2-g1</code> and
+<code>r2-g3</code>, stale pins and fixed narrow cones degraded coverage on that build.
+Cross-fix from separated sensors. Bring heavy hulls into mutual firing support
+instead of sending them one by one against multi-laser batteries.</li>
+</ul>
+<h3>Give the old combat results less weight</h3>
+<p>Tournament darts recorded zero kills before spatial damage, ballistic and breach
+salvos, and seven-band EW. Do not infer today's dart kill rate or expect uniform drive
+stripping. Later builds added mobile cargo triangulation, resolved
+<code>CAPTAIN_WRITE_BLOCKED</code> friction, and added JS, MD-1 and Luna routing and
+multi-hull squadrons. Use Tournament v3 for current play and the trials below for
+specific combat setups.</p>
+</section>
+
+<section id="december-trials">
+<h2>December 3-4 Post-Tournament Trials</h2>
+<p>Use these earlier trials for specific examples of salvo support and failure.
+Give Tournament v3 more weight for live fleet choices.</p>
+<h3>Salvo Scaling Sweep: 162 primary duels and 54 extras</h3>
+<p><strong>Observed:</strong> Against 21-70 point laser defenders, <code>breach-fit</code>
+(shielded lead, two darts, three off-angle passive probes and a jammer) scored 3/3 kills
+at each of Tiers 1-8 in the primary sweep. Attackers lost 3-9 points for 17-37 defender points.
+In extras, the salvo scored 2/3 to 3/3 through Tier 6 and 0/3 against a 55-point Tier 7
+multi-ship screen. <code>coast</code> scored 3/3 at Tiers 1-2 and 2-3/3 against holding
+Tiers 3-7, but 0/3 against evasive Tiers 6-8. <code>coast-slow</code> and
+<code>coast-nojam</code> each scored 0/3 at Tier 2.</p>
+<p><strong>Interpretation:</strong> Bring screening, ranging and jam to support a salvo.
+Against a screen or a maneuvering defender, keep a recovery route. <strong>Confidence:</strong>
+high for tested fixtures; low for a fleet-wide balance or live win-rate claim.</p>
+<h3>Missile mirrors and EW Skirmish v3: five games, ten debriefs</h3>
+<div class="table-wrap">
+<table>
+<thead><tr><th scope="col">Observed</th><th scope="col">Interpretation to test</th></tr></thead>
+<tbody>
+<tr><td>Passive position sigma reached 117-228 km against a 12 km blast. Timed
+arrivals missed when range stayed uncertain or the target reversed orbit. Salvos
+killed <code>b-3</code> in the first missile mirror and <code>b-1</code> and
+<code>b-2</code> in rematch 3 around pre-pickup coupling.</td><td>Maintain
+fresh local range at each dart. Try the coupling window, screen the 10 s breach spool,
+and recover a bad pass to station rather than feed more darts into a stale track.</td></tr>
+<tr><td>EW Skirmish v3 B lost two working extractors 109 km apart in 33 s and heavy
+hunters piecemeal at 11,000-15,000 km separation. In rematch 2, B phased arrivals
+and won with a third carrier 4,200 km off-axis after losing both primaries.</td><td>
+Separate working extractors and reserve routes. Spread cheap observers; keep heavy
+hulls close enough to support the same engagement.</td></tr>
+<tr><td>Missile rematch 3 B lost six of seven drives on insertion and recovered
+with a zero-offset station donor. The first mirror A had follower clearance trouble;
+rematch 2 B had a working coupling order to protect.</td><td>Budget emergency heat
+for escape. Verify both carrier and follower clearance and read remaining coupling
+time before retasking a working extractor.</td></tr>
+<tr><td>EW v3 A and both rematch sides used passive fusion quarantine while
+keeping the suspect receiver's local search and active echoes.</td><td>Read
+<code>sensorHealth</code> and look for resolving geometry before excluding a receiver,
+then recheck fusion.
+Verify module EW settings and active ranging rather than treating cloak as invisibility.</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Confidence:</strong> high for those observed failure modes, moderate
+for the proposed responses, low for general balance. The five games do not isolate
+fit, timing or controller behavior.</p>
+</section>
+
 <section id="campaign-evidence">
-<h2>Campaign evidence: payloads and interceptors</h2>
+<h2>Earlier campaigns: payloads and interceptors</h2>
 <p class="label">Replay-verified post-match ledgers; 11 completed AI-played skirmish games (ordinary v18, strike-armed fuses); small sample</p>
 <p>Modules: D drive 1, S sensor 2, W warhead 1, Sh shield 2, Dec deceiver 2.
 Destroyed = opposing purchase points credited to that blast in the terminal casualty
@@ -733,6 +886,121 @@ Blasts ignore shields and remove allies in reach; a detonating payload's other m
 count as the opponent's kills.</li>
 </ul>
 </details>
+
+<h3>Relic Run campaign: Sol 6.2 vs Neon 4 (two games, 125 points)</h3>
+<p class="label">Replay-verified ledgers; ordinary v20, build 29a0f7a29; one completed game (58c098c1) and one unfinished closeout (fa57755a)</p>
+<p>GPT-6.2 Sol and Gemini 4 Neon played two 125-point Relic Run matches on build
+<code>29a0f7a29</code> (<code>.test-work/campaign-relic-sol62-vs-neon4-v2</code>).
+Game&nbsp;1 (<code>58c098c1</code>) finished at Turn&nbsp;34; Game&nbsp;2
+(<code>fa57755a</code>) hit its 60-minute wall-clock budget and stays an unfinished
+experiment closeout. Treat these takeaways as optional guidance; choose any fleet or
+doctrine you prefer.</p>
+<div class="table-wrap">
+<table>
+<caption>Two-game 125-point Relic Run ledger. Warheads score 0 on tiebreak; a 5-point <code>2D W Dec</code> dart counts as 4.</caption>
+<thead><tr><th>Game (seed)</th><th>Side A</th><th>Side B</th><th>End state</th><th>Extractions &amp; losses</th><th>Shots / hits</th></tr></thead>
+<tbody>
+<tr>
+  <td>Game&nbsp;1<br><code>58c098c1</code><br>(seed 2101)</td>
+  <td>Sol&nbsp;6.2: 4 heavy isolated hulls across 3 sites</td>
+  <td>Neon&nbsp;4: 10-hull combined-arms fleet in three 500&nbsp;km/s Layer-2 groups (3 extractors, 6-laser shielded cutter, laser picket, double-deceiver jammer, two concealed 5-pt <code>2D W Dec</code> darts, 2 sensor probes)</td>
+  <td>Completed, Turn&nbsp;34 (<code>t&nbsp;=&nbsp;7,257&nbsp;s</code>). Winner: Side&nbsp;B (Neon) via <code>holds-the-field</code></td>
+  <td>0&ndash;0. Neon destroyed 87&nbsp;pts (1 hull / 55&nbsp;pts laser; 1 hull / 32&nbsp;pts warhead). Sol destroyed 15&nbsp;pts (0 hulls / 11&nbsp;pts laser; 1 hull / 4&nbsp;pts warhead).</td>
+  <td>Neon 160 / 101<br>Sol 63 / 19</td>
+</tr>
+<tr>
+  <td>Game&nbsp;2<br><code>fa57755a</code><br>(seed 2102)</td>
+  <td>Neon&nbsp;4: 12-hull combined-arms fleet with 3 warhead darts (carried Game&nbsp;1 v1 notebook)</td>
+  <td>Sol&nbsp;6.2: two escorted pairs (<code>Vesper Lead</code> and <code>Rime Lead</code> 3-shield extractors with 3-laser fast escorts) plus Layer-2 <code>Ember Reserve</code> (carried Game&nbsp;1 v1 notebook)</td>
+  <td>Unfinished closeout, Turn&nbsp;65 (<code>t&nbsp;=&nbsp;13,772&nbsp;s</code>, <code>experiment_budget</code> at 60-min cutoff; no official winner)</td>
+  <td>1&ndash;0 Neon (<code>a-4</code> extracted Ember). Sol destroyed 28&nbsp;pts / 3 hulls (<code>a-10</code> Vesper Extractor, <code>a-11</code> Vesper Dart, <code>a-2</code> Rime Picket), took 0 losses (5/5 intact), and loaded Vesper (<code>t&nbsp;=&nbsp;9,539&nbsp;s</code>) plus Rime (<code>t&nbsp;=&nbsp;11,290&nbsp;s</code>). At cutoff, <code>b-3</code> reached <code>r&nbsp;=&nbsp;3,987,739&nbsp;km</code> on an outbound leg (600&nbsp;km/s, 12,261&nbsp;km from the <code>4,000,000&nbsp;km</code> boundary) and <code>b-1</code> reached <code>3,048,053&nbsp;km</code>.</td>
+  <td>Sol 182 / 89<br>Neon 82 / 0</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p><strong>Observed tactical facts (high confidence, replay-verified):</strong></p>
+<ul>
+<li><strong>Picket-cued warhead and steady shield tanking (<code>58c098c1</code>, Morrow&nbsp;2):</strong>
+Unarmed shielded extractor <code>b-4</code> absorbed 9 laser pulses undamaged behind a
+<code>steady</code> shield. Off-axis picket probe <code>b-10</code> held a 5,000&nbsp;km
+offset, tightened track &sigma; to ~1.39&nbsp;km, and cued concealed dart <code>b-8</code>
+(<code>arm:"terminal"</code>, <code>armRange:100</code>, <code>fuseMaxSigma:50</code>).
+On its terminal sprint, <code>b-8</code> switched its deceiver from conceal to a narrow
+0.35&nbsp;rad jam arc; zero laser shots hit <code>b-8</code> before its
+<code>t&nbsp;=&nbsp;4,800&nbsp;s</code> blast destroyed 32-point hull <code>a-2</code>.</li>
+<li><strong>Planetary occultation (<code>58c098c1</code>, Ember / <code>planet-1</code>, radius 1,560&nbsp;km):</strong>
+Both <code>b-1</code> and <code>b-2</code> orbited the NW hemisphere while
+<code>b-1:sensor-1</code> held an aging cue. Opposing capture hull <code>a-4</code>
+entered the SE shadow and froze <code>b-2</code>'s excavation for ~345&nbsp;s
+(<code>t&nbsp;=&nbsp;6,477&ndash;6,822&nbsp;s</code>) with zero local contacts. After
+<code>b-1</code> orbited to the opposite limb (<code>arrivalAngle:&nbsp;-0.785</code>) on
+360&deg; active radar, it tightened to a 0.25&nbsp;rad precision beam with a
+<code>sync-open</code> shield and destroyed <code>a-4</code>.</li>
+<li><strong>Disengagement timing (<code>58c098c1</code>, <code>fa57755a</code>):</strong>
+In <code>58c098c1</code>, Sol's <code>Rime</code> broke off under incoming fire at
+30.3/130 shield and recharged unharmed; Neon's <code>b-3</code> disengaged to recharge
+to 130/130 before returning for the decisive fight. Sol's <code>Ember Wing</code> waited
+to 0 shield and drive damage and lost all drives, sensors, shield, and capture hardware in
+the next 60&nbsp;s window. In <code>fa57755a</code>, Sol's <code>b-4</code> (Rime Screen)
+broke off at ~63/130 shield, bottomed at ~34/130 under captain reflex, lost zero drives,
+and recharged to full before recommitting.</li>
+<li><strong>Immediate terminal rule (<code>58c098c1</code>):</strong>
+The <code>holds-the-field</code> rule ended Game&nbsp;1 at 0&ndash;0 while Sol held two
+live, immobile hulls with no escaping cargo and Neon kept mobile capture hardware with
+recoverable relics.</li>
+<li><strong>Escorted pairs countered isolated darts and skirmishers (<code>fa57755a</code>):</strong>
+Sol adapted from Game&nbsp;1's isolated heavy hulls to two shielded escort pairs
+(<code>Vesper Lead</code> and <code>Rime Lead</code> with 3-laser fast escorts). Those
+pairs destroyed Neon's Vesper extractor (<code>a-10</code>), Vesper dart
+(<code>a-11</code>), and Rime picket (<code>a-2</code>) with zero own losses.</li>
+<li><strong>Dual-auto sensor blind spot (<code>fa57755a</code>):</strong>
+Two apertures running <code>auto</code> narrowed onto one cue and opened an ~89% angular
+coverage gap until Sol fixed one aperture to 360&deg; watch.</li>
+<li><strong>Realspace exit timing (<code>fa57755a</code>):</strong>
+Loaded carriers remain in orbit after coupling and lack gateway access; each carrier must
+cross <code>outerRadius</code> (<code>4,000,000&nbsp;km</code>) in realspace. Neon's
+<code>a-4</code> escaped Ember for a 1&ndash;0 lead while Sol's loaded carriers
+<code>b-3</code> and <code>b-1</code> remained in transit at the 60-minute cutoff.</li>
+</ul>
+<details>
+<summary>Player interpretations, confidence and counterexamples (58c098c1, fa57755a)</summary>
+<ul>
+<li><strong>Dart trades depend on isolation (<code>58c098c1</code>, <code>fa57755a</code>; medium confidence):</strong>
+Picket-cued darts with terminal jamming traded 4 tiebreak points for 32-point
+<code>a-2</code> in <code>58c098c1</code>. <em>Counterexample:</em> in
+<code>fa57755a</code>, Sol's shielded escort pairs shot down Neon's Vesper dart
+(<code>a-11</code>) and extractor (<code>a-10</code>) with zero losses, blunting isolated
+dart attacks against paired laser escorts.</li>
+<li><strong>Steady shields and off-axis cueing (<code>58c098c1</code>; medium confidence):</strong>
+An unarmed extractor on <code>steady</code> shield absorbed 9 pulses while an off-axis
+probe tightened track &sigma; for a dart kill. <em>Applicability limit:</em> this single
+engagement faced one shooter; concentrated multi-hull laser fire drains a single shield
+bank in fewer volleys.</li>
+<li><strong>Disengage while shields and drives hold (<code>58c098c1</code>, <code>fa57755a</code>; medium confidence):</strong>
+Three hulls (<code>Rime</code> and <code>b-3</code> in <code>58c098c1</code>;
+<code>b-4</code> in <code>fa57755a</code>) survived and recharged after disengaging with
+30&ndash;63/130 shield intact, whereas <code>Ember Wing</code> (<code>58c098c1</code>)
+stayed to 0 shield and lost propulsion in one 60&nbsp;s window. <em>Limit:</em> breaking
+off cedes local site control and can forfeit an uncontested dig.</li>
+<li><strong>Cover planetary shadows and lock one watch aperture (<code>58c098c1</code>, <code>fa57755a</code>; high confidence for mechanics, medium for doctrine):</strong>
+Single-hemisphere orbits left a 345&nbsp;s blind spot behind Ember in
+<code>58c098c1</code>, and dual-<code>auto</code> sensors opened an ~89% bearing gap in
+<code>fa57755a</code>. Split orbital angles or fix one sensor to 360&deg; watch to keep
+continuous site awareness. <em>Limit:</em> splitting hulls thins local laser fire if an
+opponent concentrates on one flank.</li>
+<li><strong>Budget realspace escape routes during dwell (<code>fa57755a</code>; medium confidence):</strong>
+Planning outbound burns past <code>4,000,000&nbsp;km</code> during excavation dwell trims
+post-coupling departure delays. <em>Applicability limit:</em> <code>fa57755a</code> stopped
+at Turn&nbsp;65 on <code>experiment_budget</code> with <code>b-3</code> 12,261&nbsp;km
+from exit; count <code>fa57755a</code> as an unfinished closeout with no winner.</li>
+<li><strong>Protect propulsion against <code>holds-the-field</code> (<code>58c098c1</code>; high confidence for rule, low for fleet count):</strong>
+Losing all drives on surviving hulls triggers an immediate 0&ndash;0 defeat when the
+opponent keeps mobile capture hardware and recoverable relics. Two matches between one
+model pair give insufficient evidence for an optimal hull count; 4-hull and 10&ndash;12-hull
+fleets carry distinct tradeoffs.</li>
+</ul>
+</details>
 </section>
 
 <section id="plays">
@@ -765,6 +1033,19 @@ drive+warhead craft striking with <code>arm:"immediate"</code>; it trades itself
 the target and dies to any nearby blast.</li>
 <li><strong>Seal only current validated drafts.</strong> Unchanged ships keep their
 orders; system-only edits do not restart a burn or a dig.</li>
+<li><strong>Concentrated axis versus multi-axis staging.</strong> Sending one concentrated force
+and staging two or three axes simultaneously are competing hypotheses: concentration keeps local
+firepower, sensor overlap and shield support together, while multiple axes force an opponent to
+divide coverage at the risk of defeat in detail. Neither has a general win-rate guarantee. In the
+scripted command-cost probe (<code>node tools/command-cost.cjs</code>, seed 1573, 14 hulls),
+batching three axes in one <code>orders</code> call uses the same 4 calls as one axis batched
+(versus 6 calls per group, 0 rejected); that is a scripted interface measurement only, not evidence
+of strategic outcomes.</li>
+<li><strong>Keep a short review trigger across turns.</strong> Note what evidence or deadline
+should revise your plan (AI commanders can record an optional private <code>retainReason</code>,
+recalled alongside deployment strategy in <code>continuity.plan</code> and
+<code>recovery_status.deploymentPlan</code>; browser players can scan <strong>Strategic
+overview</strong> with <kbd>Z</kbd> and <strong>Planning status</strong> before sealing).</li>
 </ol>
 </section>
 
@@ -789,21 +1070,19 @@ enduring mechanics.</p>
 
 <section id="limits">
 <h2>Limits and sources</h2>
-<p><strong>Confidence:</strong> high for costs, masses, launch acceleration and the
-idealized weapon arithmetic, read from source and checked by deploying each
-example. The original public-site fleet doctrines and plays have no measured
-game results. The skirmish section reports deterministic controller sweeps, not
-autonomous player choices, general balance or enjoyment. Excavation dwell and site
-positions come from your rules and map, not from numbers in this guide.</p>
+<p>Use your match rules for mechanics and Tournament v3 reruns for current field
+lessons. Dec 2 records relic priorities; Dec 3-4 trials show specific combat
+setups. The debriefs capture each player's perspective. The reruns repeat
+matchups, and the scripted sweep compares fixed defenses. Neither estimates a
+general win rate.</p>
 <details>
 <summary>Source references</summary>
 <ul>
 <li>Costs and masses: <code>fair-plans.js</code> <code>MODULE_COSTS</code>,
 <code>MODULE_PHYSICS</code>; acceleration: <code>system-model.js</code>
 <code>acceleration</code>.</li>
-<li>Laser power, pulse and cadence: <code>system-battle.js</code>
-<code>laserConfig</code>; outgoing shield block and 6 km proximity:
-<code>system-battle.js</code> combat config.</li>
+<li>Laser power, pulse, cadence and outgoing shield block: <code>system-battle.js</code>.
+Physical warhead gate: <a href="spec.html#rules-v21">v21 rules</a>.</li>
 <li>Shield bank, recharge, cooldown and deflection gain: <code>combat-model.js</code>
 <code>DEFAULTS</code>, <code>shieldDeflection</code>, <code>rechargeShield</code>;
 default 1.2-rad width: <code>game-model.js</code> <code>defaultOrders</code>.</li>
@@ -811,6 +1090,23 @@ default 1.2-rad width: <code>game-model.js</code> <code>defaultOrders</code>.</l
 <code>damage</code>, <code>blast</code>, local fire gates.</li>
 <li>Site contest and capture: <code>system-model.js</code> site operation.</li>
 <li>Examples: <code>fleet-catalogue.js</code>.</li>
+<li>Dec 9-10 Tournament v3: <code>elo-tournament-2026-12-09</code>,
+50 read-only player debriefs from 25 games, including nine reruns after the
+<a href="spec.html#md1-turn-budget">MD-1 turn allowance</a> fix
+<code>b0fda90f3</code>.</li>
+<li>December 2026 ELO Tournament v2: <code>elo-tournament-2026-12-02</code>,
+commits <code>ab2e58623</code> to <code>10c0f9ab6</code>; standings and 32 player
+debriefs across 16 games. Use pre-shift combat results as historical comparisons.</li>
+<li>Salvo Scaling Sweep: <code>.test-work/salvo-scaling-sweep</code>,
+<code>c7826f0d8</code>; 162 primary and 54 extra scripted duels.</li>
+<li>Dec 3-4 live trials and ten player debriefs: <code>astra-missile-mirror</code>,
+<code>astra-missile-rematch2-relic</code>, <code>astra-missile-rematch3</code>,
+<code>ew-skirmish-v3</code>, <code>ew-skirmish-v3-rematch2</code>.</li>
+<li>Rules shifts: spatial damage <code>4c0fb4062</code>; ballistic and breach
+salvos <code>1099c2a63</code>, <code>7173007e3</code>, <code>c167fdfcb</code>,
+<code>6d74d5c60</code>; seven-band EW <code>cc3351ea0</code> and <code>0d5c5bb91</code>;
+mobile cargo triangulation <code>39654fd1f</code>; captain write recovery
+<code>ecbd4baa0</code> and three-tier routing <code>ae03ad48c</code>.</li>
 <li>Skirmish evidence: <cite>Deathball R4: v18 at 6998f610, corrected delivered-position planner</cite>
 (<code>deathball-r4/report.md</code>), eight seeds per cell, one geometry family,
 under-spent attacker deployment. Corrected harness
@@ -822,6 +1118,13 @@ evidence, not guarantees.</li>
 craft vs a-1</cite> (<code>exp-warhead-deathball/report.md</code>), source
 <code>42833baf</code>, before round-trip ranging. Its earlier-v18 cold echo distances
 and kill rates are not current rules; support trajectories changed too.</li>
+<li>Relic Run campaign (Sol&nbsp;6.2 vs Neon&nbsp;4, build <code>29a0f7a29</code>,
+<code>.test-work/campaign-relic-sol62-vs-neon4-v2</code>): 125-point ordinary v20
+games <code>58c098c1-4fa7-43cf-9dd3-fc644baaa4a5</code> (seed 2101, completed Turn&nbsp;34,
+Neon won via <code>holds-the-field</code>) and
+<code>fa57755a-6db8-4143-8a0d-ffa46726e6e0</code> (seed 2102, unfinished
+<code>experiment_budget</code> closeout at Turn&nbsp;65, no winner). Small two-game
+sample with one model pair; treat campaign takeaways as optional guidance.</li>
 <li>Order grammar and mechanism fixtures:
 <a href="spec.html#tactics-expressibility">tactical expressibility audit</a>,
 <a href="spec.html#closest-approach-trigger">closest-approach trigger</a>,

@@ -151,21 +151,22 @@ test("a detached picket blast leaves the out-of-range fleet alive", () => {
   });
   const attacker = {
     id: "warhead", kind: "missile", role: "preplanned interceptor", team: "enemy",
-    x: 106, y: 100, vx: 8, vy: 0, radius: 1, hullMass: 2, signature: 0,
+    x: 126, y: 100, vx: 8, vy: 0, radius: 1, hullMass: 2, signature: 0,
     formationId: null, alive: true, modules: [module("drive"), module("warhead")], burns: [],
   };
+  attacker.strikeArming = { shipId: attacker.id, mode: "immediate", startedAt: -.5, armedAt: 0 };
   const result = CombatModel.runScenario(CombatModel.createScenario("missile-defense", {
     duration: 0.5,
     dt: 0.25,
     sampleInterval: 0.25,
     mu: 0,
     centralRadius: 0,
-    blastRadius: 0.5,
-    bodies: [ship("fleet", 100, 100, "compact-alpha"), ship("picket", 110, 100, null), attacker],
+    blastRadius: 3,
+    bodies: [ship("fleet", 100, 100, "compact-alpha"), ship("picket", 130, 100, null), attacker],
   }));
   const final = result.frames.at(-1).bodies;
 
-  assert.ok(result.events.some(event => event.type === "blast" && event.bodyId === "picket"));
+  assert.ok(result.events.some(event => event.type === "blast" && event.affectedBodyIds.includes("picket")));
   assert.equal(final.find(body => body.id === "picket").alive, false);
   assert.equal(final.find(body => body.id === "fleet").alive, true);
   assert.equal(result.summary.shipsLost, 1);
@@ -312,6 +313,8 @@ test("preplanned coast and jink courses remain impact-capable without defense as
         attackerMode,
         noDefense: true,
       });
+      for (const body of config.bodies.filter(b => b.team === "enemy" && b.modules.some(m => m.type === "warhead")))
+        body.strikeArming = { shipId: body.id, mode: "immediate", startedAt: 0, armedAt: .5 };
       const result = CombatModel.runScenario(config);
 
       assert.equal(config.mission.feasible, true);

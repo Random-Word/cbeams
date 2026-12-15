@@ -5,7 +5,7 @@ const engineSource = `
 const clone = value => JSON.parse(JSON.stringify(value));
 const game = module.exports = {
   clone, RULES: { relicCount: 1, victoryTarget: 1 },
-  create() { return { phase: "planning", mode: "strategic", turn: 0, time: 0,
+  create() { return { rulesVersion: 21, phase: "planning", mode: "strategic", turn: 0, time: 0,
     decisionCadence: "fixed-planning", ships: [{id:"a-1",side:"a"},{id:"b-1",side:"b"}] }; },
   observe(w, side) { return { phase:w.phase, turn:w.turn, time:w.time, own:clone(w.ships.filter(s=>s.side===side)) }; },
   validateCommands() { throw new Error("host used synchronous validation"); },

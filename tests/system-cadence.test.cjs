@@ -1,5 +1,5 @@
 "use strict";
-const { launch } = require("./helpers/browser.cjs");
+const { launch, findMapObject, openShipTask, clearMapSelection } = require("./helpers/browser.cjs");
 const restoreBoundary = require("./helpers/native-boundary.cjs");
 const test = require("node:test"), assert = require("node:assert/strict");
 const fs = require("node:fs/promises"), path = require("node:path"), crypto = require("node:crypto");
@@ -117,7 +117,7 @@ test("cadence is explicit and public; requested windows advertise a hard command
   assert.equal(limits.interruptPolicy.version, "commander-floor-v2");
   assert.equal(limits.interruptPolicy.minimumWindowSeconds, limits.minDuration);
   assert.equal(limits.interruptPolicy.ownChangeCoalescingSeconds, 10);
-  const retained = S.commandLimits(S.create(1573, 12, { rulesVersion: 17 }));
+  const retained = S.commandLimits(S.create(1573, 12, { rulesVersion: 21 }));
   assert.equal(retained.interruptPolicy.version, "commander-floor-v2");
   assert.equal(retained.interruptPolicy.minimumWindowSeconds, retained.minDuration);
   assert.equal(retained.interruptPolicy.ownChangeCoalescingSeconds, 10);
@@ -349,7 +349,7 @@ test("browser offers current legal duration choices and setup never changes the 
           await route.fulfill({ status: 400, json: { error: error.message, issues: error.issues } });
         }
       });
-      await page.evaluate(player => localStorage.setItem("cbeams-system-player", JSON.stringify(player)),
+      await page.evaluate(player => sessionStorage.setItem("cbeams-system-tab-player", JSON.stringify(player)),
         { side: "a", token: "fixture-token", matchId: id, url });
       await page.reload();
       try { await page.waitForFunction(id => window.__systemUI.state.view?.matchId === id, id); }
@@ -357,37 +357,29 @@ test("browser offers current legal duration choices and setup never changes the 
       const extended = decisionCadence === "extended-tactical", fixed = decisionCadence === "fixed-planning";
       assert.equal(await page.inputValue("#duration"), fixed ? "600" : extended ? "180" : "900");
       assert.equal(await page.locator('#duration option[value="180"]').count(), fixed ? 0 : 1);
-      assert.equal(await page.locator("#cadenceNotice").isVisible(), extended || fixed);
+      assert.equal(await page.locator("#cadenceNotice").getAttribute("hidden") === null, extended || fixed);
       if (fixed) {
         assert.equal(await page.locator("#duration option").count(), 1);
         await page.selectOption("#continueWindows", "3");
       } else await page.selectOption("#duration", "60");
-      await page.selectOption("#mapObject", "a-1");
+      await findMapObject(page, "a-1");
       if (fixed) {
-        await page.click("#damagePolicy > summary");
-        await page.check("#damageEnabled");
-        await page.fill("#damageLoss", "3");
-        await page.fill("#damageHeading", "90");
-        await page.click("#stageDamageResponse");
-        await page.waitForFunction(() => !window.__systemUI.state.previewing);
-        assert.deepEqual(await page.evaluate(() => window.__systemUI.state.groups[0].damageResponse),
-          { hpLoss: 3, heading: Math.PI / 2 });
-        assert.equal(await page.evaluate(() => window.__systemUI.state.view.own[0].damageResponse), undefined);
-        await page.click("#clearOrders");
-        await page.click("#damagePolicy > summary");
+        await openShipTask(page, "captain");
         const captain = { ...S.Captains.standingOrders(), orders: "Keep the assigned course." };
-        const disclosure = page.locator("details").filter({ has: page.locator("#advanced") });
-        await disclosure.locator(":scope > summary").click();
+        await page.click("#openCaptainProgram");
         await page.fill("#advanced", JSON.stringify({ captain }));
         await page.waitForFunction(() => !window.__systemUI.state.previewing && window.__systemUI.state.groups[0]?.captain);
         assert.deepEqual(await page.evaluate(() => window.__systemUI.state.groups[0].captain), captain);
         assert.notEqual(await page.evaluate(() => window.__systemUI.state.view.own[0].captain.program.orders), captain.orders,
           "editing captain JSON cannot commit orders");
-        await page.click("#clearSelection");
-        await page.selectOption("#mapObject", "a-1");
+        await page.keyboard.press("Escape");
+        await clearMapSelection(page);
+        await findMapObject(page, "a-1");
+        await openShipTask(page, "captain");
+        await page.click("#openCaptainProgram");
         assert.deepEqual(JSON.parse(await page.inputValue("#advanced")).captain, captain);
+        await page.keyboard.press("Escape");
         await page.click("#clearOrders");
-        await disclosure.locator(":scope > summary").click();
       }
       assert.equal(await page.inputValue("#duration"), fixed ? "600" : "60", "rerender preserves the legal request");
       await page.click("#setupOptions > summary");

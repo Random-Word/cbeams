@@ -40,7 +40,8 @@ function toolError(error, { tools = [], completionTools = [], recoveries, ...bud
         typeof error.previewAttempt[k] === "boolean" || Number.isFinite(error.previewAttempt[k]) ||
         typeof error.previewAttempt[k] === "string" && error.previewAttempt[k].length <= 128)
         .map(k => [k, error.previewAttempt[k]])) } : {}),
-    ...Object.fromEntries(["fields", "commitment", "schema", "repairChanges", "firstBlocker"].filter(k => error[k] !== undefined).map(k => [k, error[k]])),
+    ...Object.fromEntries(["fields", "commitment", "schema", "repairChanges", "firstBlocker", "strikeReview"]
+      .filter(k => error[k] !== undefined).map(k => [k, error[k]])),
     ...(missing.length ? { fields: { ...error.fields, missing } } : {}),
     ...(Object.keys(allowed).length ? { fields: { ...error.fields, ...(missing.length ? { missing } : {}), allowed } } : {}),
     ...(error.serverError ? { serverError: Object.fromEntries(Object.entries(error.serverError)

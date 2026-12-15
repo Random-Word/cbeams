@@ -1,12 +1,12 @@
 "use strict";
-const scored = world => world.rules?.version >= 13;
+const { MISSILE_DEFENSE_ID } = require("./tutorial-scenario.js");
+const missileDefenceLimit = 600;
 const casualtyPoints = (type, costs) => type === "warhead" ? 0 : costs[type] || 0;
 
 function sites(world) {
   return world.publicStartingSites ? world.publicStartingSites.map(site => ({ ...site })) : [];
 }
 function updateCasualties(world, costs, ships = world.ships, at = world.time) {
-  if (!scored(world)) return;
   const ledger = world.casualtyLedger ||= { version: 1, modules: {} };
   for (const ship of ships) for (const module of ship.inventory) {
     if (!Object.hasOwn(ledger.modules, module.id))
@@ -73,6 +73,7 @@ function lossSummary(world, side) {
   return { ...losses(world, side), hulls: [...groups.values()].reduce((n, row) => n + row.hulls, 0), causes: [...groups.values()] };
 }
 function timeLimit(world) {
-  return world.rules?.version >= 13 && Number.isFinite(world.rules.timeLimit) ? world.rules.timeLimit : null;
+  return Number.isFinite(world.rules?.timeLimit) ? world.rules.timeLimit :
+    world.tutorialDrill === MISSILE_DEFENSE_ID ? missileDefenceLimit : null;
 }
 module.exports = { sites, updateCasualties, losses, materialScore, lossSummary, noteLoss, timeLimit };

@@ -1,6 +1,7 @@
 "use strict";
 const test = require("node:test"), assert = require("node:assert/strict");
 const H = require("../ordinary-history.js"), C = require("../combat-model.js"), Codec = require("../combat-checkpoint.js");
+const { assertCausalSamplesClose } = require("./helpers/causal-samples.cjs");
 const point = (time, x, vx = 0, layer = 0, segment = 0) =>
   ({ time, x, y: 2, vx, vy: 0, layer, segment });
 test("segment quadratics agree with the bracketed light cone to its physical precision", () => {
@@ -11,7 +12,8 @@ test("segment quadratics agree with the bracketed light cone to its physical pre
     for (let j = 0; j <= 30; j++) rows.push(point(start + j, 1e5 + j * speed, speed));
     const history = H.createTrajectory(rows), receiver = { x: random() * 1e6, y: random() * 1e5, layer: 0 },
       receivedAt = start + 5 + random() * 20, c = 300000,
-      exact = C.retardedSample(history, receiver, receivedAt, c), bracketed = C.retardedSample(rows, receiver, receivedAt, c);
+      exact = C.retardedSample(history, receiver, receivedAt, c),
+      bracketed = C.retardedSample(H.createHistory(rows), receiver, receivedAt, c);
     assert.equal(!!exact, !!bracketed);
     if (!exact) continue;
     const error = 30 / 2 ** 32 + 1e-10;
@@ -35,7 +37,7 @@ test("quadratic coefficients invalidate after tail replacement and fall back on 
   rows.push(point(2, 2000, 0, 1, 1), point(3, 2000, 0, 1, 1));
   history.append(rows.at(-2)); history.append(rows.at(-1));
   for (const layer of [0, 1]) for (const time of [1.9, 2, 2.1, 3, 5])
-    assert.deepEqual(C.retardedSample(history, { ...receiver, layer }, time, 1000),
+    assertCausalSamplesClose(C.retardedSample(history, { ...receiver, layer }, time, 1000),
       C.retardedSample(rows, { ...receiver, layer }, time, 1000));
 });
 test("historical module membership selects the old trajectory after regroup, without duplicating photons", async () => {
@@ -116,7 +118,7 @@ test("native sensing rejects friendly trajectories and solves each enemy incomin
     units: [{ id, modules: { sensor: 3, drive: 3, shield: 1, capture: 1 },
       doctrine: "coast", offset: { x: 0, y: 0 }, approachAngle: 0, objective: true }] });
   const config = C.createFairScenario(fleet("a"), fleet("b"), { duration: 2, attackBudgetPoints: 14 });
-  Object.assign(config, { mu: 0, c: 300000, moduleGroups: true, rulesVersion: 19, laserPower: 0 });
+  Object.assign(config, { mu: 0, c: 300000, moduleGroups: true, rulesVersion: 21, laserPower: 0 });
   config.bodies.forEach((body, i) => {
     Object.assign(body, { x: 4000000 + i * 300, y: 0, vx: 0, vy: 0, orders: G.defaultOrders() });
     for (const m of body.modules) m.id = `${body.id}:${m.id}`;
@@ -137,7 +139,7 @@ test("a paused native split keeps historical membership and shared trajectory al
       offset: { x: 0, y: 0 }, approachAngle: 0, objective: true }] });
   const config = C.createFairScenario(fleet("a"), fleet("b"), { duration: 30, attackBudgetPoints: 4 });
   Object.assign(config, { mu: 0, centralRadius: 0, c: 1000, maxSpeed: 600, moduleGroups: true,
-    rulesVersion: 19, spectralLaw: "discrete-kind-v1", laserPower: 0 });
+    rulesVersion: 21, spectralLaw: "discrete-kind-v1", laserPower: 0 });
   for (const [i, body] of config.bodies.entries()) {
     Object.assign(body, { x: 4000000 + i * 10000, y: 0, vx: 0, vy: 0, orders: G.defaultOrders() });
     for (const m of body.modules) m.id = `${body.id}:${m.id}`;

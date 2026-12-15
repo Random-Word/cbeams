@@ -86,7 +86,7 @@ test("off-beam hypotheses do not run the covariance gate before an occluded resu
 });
 
 function sensingScene(operation, jam = false) {
-  const w = S.create(1573, 73, { rulesVersion: 20 });
+  const w = S.create(1573, 73, { rulesVersion: 21 });
   for (const side of ["a", "b"]) S.deploy(w, side, S.observe(w, side).plan);
   const receiver = w.ships.find(s => s.side === "a" && s.inventory.some(m => m.type === "sensor")),
     extractor = w.ships.find(s => s.side === "b" && s.inventory.some(m => m.type === "capture"));
@@ -128,7 +128,7 @@ test("tactical source gating preserves beacon and pooled operation bearings, wit
 });
 
 test("guidance reads borrowed physical hardware without mutating health, missions or resource state", () => {
-  const w = S.create(1573, 73, { rulesVersion: 20 });
+  const w = S.create(1573, 73, { rulesVersion: 21 });
   for (const side of ["a", "b"]) S.deploy(w, side, S.observe(w, side).plan);
   const source = w.ships.find(s => s.side === "a"), before = JSON.stringify(source.inventory);
   const freeze = value => {

@@ -31,7 +31,7 @@ test("half-size public ephemerides use consistent Kepler gravity independently o
     for (const w of [ordinary]) {
       const o = S.observe(w, "a");
       // Current ordinary rules keep v17 macro geometry.
-      assert.equal(o.rules.version, 20);
+      assert.equal(o.rules.version, 21);
       assert.equal(o.rules.pacingProfile, undefined);
       assert.deepEqual(o.layers.map(l => l.outerRadius), [4000000, 1000000, 250000]);
       assert.equal(o.arrival.radius, 225000);

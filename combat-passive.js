@@ -84,8 +84,6 @@
     for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) workspace.result[i][j] = a[j][n + i];
     return workspace.result;
   }
-  const PASSIVE_CROSS_FIX = Object.freeze({ policy: "delivered-cv-v1", windowSeconds: 8,
-    minimumRays: 6, acceleration: 1.65 });
   // Identity registration is outside the numerical fit. Equal digit runs (02/2)
   // retain the same ordinal, as did the former numeric collation.
   // Legal hull IDs put "_" before "-", and case follows the whole primary word.
@@ -202,10 +200,9 @@
   const trackEvidenceOrder = (a, b) => a.epoch - b.epoch || observationOrder(a, b);
   const passiveCaches = new WeakMap();
   const passiveCacheLimits = { nodes: 256, rays: 256, fits: 4096 };
-  const PASSIVE_EXACT_ALTERNATIVES = 8;
   const passiveRayFields = ["kind", "channel", "sourceId", "observationId", "epoch", "receivedAt",
     "deliveredAt", "receiverX", "receiverY", "bearing", "bearingSigma"];
-  const passiveFitFields = ["signalPropagation", "c", "assumedAcceleration", "maxSpeed", "rulesVersion"];
+  const passiveFitFields = ["signalPropagation", "c", "maxSpeed"];
   function samePassiveInput(rows, prior, length = rows.length) {
     if (!prior || length !== prior.input.length) return false;
     let offset = 0;
@@ -217,12 +214,12 @@
     return true;
   }
   const passiveSelectionCurrent = (prior, at) => at >= prior.at && at < prior.future &&
-    (!prior.rays.length || at - prior.rays[0].epoch <= PASSIVE_CROSS_FIX.windowSeconds);
+    (!prior.rays.length || at - prior.rays[0].epoch <= PASSIVE_RESOLUTION.windowSeconds);
   function passiveNode(rows, at, prior, owned = false) {
     if (owned) {
       if (rows === prior?.input && passiveSelectionCurrent(prior, at)) return prior;
       let start = 0;
-      while (start < rows.length && at - rows[start].epoch > PASSIVE_CROSS_FIX.windowSeconds) start++;
+      while (start < rows.length && at - rows[start].epoch > PASSIVE_RESOLUTION.windowSeconds) start++;
       const rays = start ? rows.slice(start) : rows;
       return { input: rows, rays, at, future: Infinity };
     }
@@ -271,18 +268,18 @@
       if (r.kind !== "bearing" || r.channel !== "scout" || !r.observationId || !r.sourceId ||
           ![r.epoch, r.receivedAt, r.deliveredAt, r.receiverX, r.receiverY, r.bearing, r.bearingSigma].every(Number.isFinite) ||
           r.deliveredAt > at || r.epoch > at || r.bearingSigma <= 0 ||
-          at - r.epoch > PASSIVE_CROSS_FIX.windowSeconds) continue;
+          at - r.epoch > PASSIVE_RESOLUTION.windowSeconds) continue;
       addUniqueRay(unique, r);
     }
     return unique.rows.sort(evidenceOrder);
   }
   function appendPassiveRay(rows, r, at) {
     let first = 0;
-    while (first < rows.length && at - rows[first].epoch > PASSIVE_CROSS_FIX.windowSeconds) first++;
+    while (first < rows.length && at - rows[first].epoch > PASSIVE_RESOLUTION.windowSeconds) first++;
     const retained = first ? rows.slice(first) : rows;
     if (r.kind !== "bearing" || r.channel !== "scout" || !r.observationId || !r.sourceId ||
       ![r.epoch, r.receivedAt, r.deliveredAt, r.receiverX, r.receiverY, r.bearing, r.bearingSigma].every(Number.isFinite) ||
-      r.deliveredAt > at || r.epoch > at || r.bearingSigma <= 0 || at - r.epoch > PASSIVE_CROSS_FIX.windowSeconds) return retained;
+      r.deliveredAt > at || r.epoch > at || r.bearingSigma <= 0 || at - r.epoch > PASSIVE_RESOLUTION.windowSeconds) return retained;
     evidenceKey(r);
     return insertEvidence(retained, r);
   }
@@ -401,13 +398,12 @@
       if (j === originCount) { origins[j] = source; originCounts[j] = 0; originCount++; }
       originCounts[j]++;
     }
-    if (originCount < 2 || length < PASSIVE_CROSS_FIX.minimumRays) return null;
+    if (originCount < 2 || length < PASSIVE_RESOLUTION.minimumRays) return null;
     for (let i = 0; i < originCount; i++) if (originCounts[i] < 3) return null;
     const first = (indices ? indices[0] : 0) * stride, last = (indices ? indices[length - 1] : length - 1) * stride;
     const epoch = data[last], span = Math.max(.1, epoch - data[first]);
     const referenceX = data[first + 1], referenceY = data[first + 2];
-    const acceleration = c.rulesVersion >= 20 ? PASSIVE_RESOLUTION.acceleration :
-      Math.max(c.assumedAcceleration || 0, PASSIVE_CROSS_FIX.acceleration);
+    const acceleration = PASSIVE_RESOLUTION.acceleration;
     const instant = c.signalPropagation === "instant-v1", lightSpeed = c.c;
     // Light-time fixed point, warm-started from this ray's previous iterate:
     // the map contracts by |v|/c, so two steps from the last delay suffice.
@@ -490,22 +486,22 @@
     for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) out[offset + 12 + i * 4 + j] = covariance[i][j];
     return output ? true : passiveFitObject(out);
   }
-  function passiveCrossFixes(contacts, at, c = DEFAULTS, receiver = null, owned = false) {
+  function passiveCrossFixes(contacts, at, c = DEFAULTS, receiver = null, owned = false, force = false) {
     let cache, retained;
     if (receiver && Number.isFinite(at)) {
       cache = passiveCaches.get(receiver);
       if (!cache) {
-        cache = { nodes: new Map(), pairs: new Map(), groups: new Map(), fits: 0 };
+        cache = { nodes: new Map() };
         passiveCaches.set(receiver, cache);
       }
       if (!cache.policy || !owned && passiveFitFields.some((field, i) => !Object.is(c[field], cache.policy[i]))) {
         cache.policy = passiveFitFields.map(field => c[field]);
-        cache.pairs.clear(); cache.groups.clear(); cache.joint = null; cache.tracks = null;
-        cache.picture = null; cache.schedule = null; cache.fits = 0;
+        cache.joint = null; cache.tracks = null;
+        cache.picture = null; cache.schedule = null;
       }
       retained = new Map();
     }
-    const nodes = contacts.filter(q => !q._crossFix && !q.mergedInto && q.kind === "bearing")
+    const nodes = contacts.filter(q => !q._crossFix && !q.mergedInto && !q._fusionExcluded && q.kind === "bearing")
       .map(q => {
         const rows = q._passiveRays || [];
         const reusable = cache && rows.length <= passiveCacheLimits.rays &&
@@ -519,96 +515,8 @@
       })
       .filter(q => q.rays.length >= 3)
       .sort((a, b) => compareEvidenceIds(a.contact.id, b.contact.id));
-    if (cache) {
-      cache.nodes = retained;
-      const active = new Set(retained.values());
-      for (const [left, pairs] of cache.pairs) {
-        if (!active.has(left)) { cache.fits -= pairs.size; cache.pairs.delete(left); continue; }
-        for (const right of pairs.keys()) if (!active.has(right)) { pairs.delete(right); cache.fits--; }
-      }
-    }
-    if (c.rulesVersion >= 20) return passiveResolvedGroups(nodes, at, c, cache, owned, contacts);
-    const fitPair = (a, b) => {
-      const prior = a.entry && b.entry && cache?.pairs.get(a.entry);
-      if (prior?.has(b.entry)) return prior.get(b.entry);
-      // Pair edges consume validity only; baseline/status are needed by published group fits.
-      const fit = fitPassiveRays(mergePassiveRays(a.rays, b.rays), c);
-      if (a.entry && b.entry && cache.fits < passiveCacheLimits.fits) {
-        if (!cache.pairs.has(a.entry)) cache.pairs.set(a.entry, new Map());
-        cache.pairs.get(a.entry).set(b.entry, fit); cache.fits++;
-      }
-      return fit;
-    };
-    // Connectivity alone decides components and ambiguity, so a pair already joined through
-    // verified edges is not refit. Work per call is O(nodes) successful fits plus the
-    // incompatible pairs that remain disconnected, instead of every compatible pair.
-    const count = nodes.length, parent = new Int32Array(count), firstFit = new Array(count).fill(null);
-    const spectra = nodes.map(n => passiveSpectrumShares(n.rays.at(-1).spectrum));
-    for (let i = 0; i < count; i++) parent[i] = i;
-    const root = i => {
-      while (parent[i] !== i) i = parent[i] = parent[parent[i]];
-      return i;
-    };
-    const candidate = (i, j) => {
-      const a = nodes[i].contact, b = nodes[j].contact;
-      return a.sourceId !== b.sourceId && (a.layer ?? 0) === (b.layer ?? 0) &&
-        passiveSpectrumCompatible(spectra[i], spectra[j]);
-    };
-    const tested = new Map(), edgeFrom = [];
-    for (let i = 0; i < count; i++) for (let j = i + 1; j < count; j++) {
-      const left = root(i), right = root(j);
-      if (left === right || !candidate(i, j)) continue;
-      const fit = fitPair(nodes[i], nodes[j]);
-      tested.set(i * count + j, fit);
-      if (!fit) continue;
-      edgeFrom.push(i);
-      firstFit[i] ||= fit; firstFit[j] ||= fit;
-      parent[Math.max(left, right)] = Math.min(left, right);
-    }
-    const components = new Map();
-    for (let i = 0; i < count; i++) {
-      const r = root(i);
-      if (!components.has(r)) components.set(r, []);
-      components.get(r).push(i);
-    }
-    const verified = new Map();
-    for (const i of edgeFrom) { const r = root(i); verified.set(r, (verified.get(r) || 0) + 1); }
-    const result = [], groups = new Map();
-    for (const [r, group] of components) {
-      if (group.length < 2) continue;
-      const members = group.map(n => nodes[n]), origins = members.map(n => n.contact.sourceId);
-      const ambiguous = new Set(origins).size !== origins.length;
-      // Small components enumerate their compatible associations exactly; larger ones report
-      // the verified spanning count as a labelled lower bound.
-      const exact = group.length <= PASSIVE_EXACT_ALTERNATIVES;
-      let alternatives = verified.get(r);
-      if (exact) {
-        alternatives = 0;
-        for (let x = 0; x < group.length; x++) for (let y = x + 1; y < group.length; y++) {
-          const i = group[x], j = group[y];
-          if (!candidate(i, j)) continue;
-          const fit = tested.has(i * count + j) ? tested.get(i * count + j) : fitPair(nodes[i], nodes[j]);
-          if (fit) alternatives++;
-        }
-      }
-      const rays = members.flatMap(n => n.rays);
-      const entries = members.map(n => n.entry), reusable = cache && entries.every(Boolean);
-      const prior = reusable ? cache.groups.get(entries[0]) : null;
-      let fit = null;
-      if (!ambiguous) {
-        fit = prior && prior.entries.length === entries.length && entries.every((entry, i) => entry === prior.entries[i]) ?
-          prior.fit : members.length === 2 ?
-            passiveFitResult(firstFit[group[0]], mergePassiveRays(members[0].rays, members[1].rays)) :
-            fitPassiveBearings(rays, at, c);
-        if (reusable) groups.set(entries[0], { entries, fit });
-      }
-      result.push({ contacts: members.map(n => n.contact), rays,
-        status: ambiguous ? "ambiguous" : fit?.status || "inconsistent",
-        alternatives, alternativesExact: exact,
-        fit: fit ? { ...fit, covariance: fit.covariance.map(row => row.slice()) } : null });
-    }
-    if (cache) cache.groups = groups;
-    return result;
+    if (cache) cache.nodes = retained;
+    return passiveResolvedGroups(nodes, at, c, cache, owned, contacts, force);
   }
   // Rules v20 resolution-limited passive pictures (R82, spec #passive-resolution).
   // A hypothesis takes at most one node per source. After confirmed hypotheses
@@ -616,10 +524,9 @@
   // v20 maneuver allowance: the public catalogue's maximum achievable acceleration,
   // an all-drive hull at emergency power (hull mass and other modules only add mass).
   const PASSIVE_RESOLUTION = Object.freeze({ policy: "resolution-limited-v8", k: 3,
-    revalidationSeconds: 2, innovationChi2: 9,
+    windowSeconds: 8, minimumRays: 6, revalidationSeconds: 2, innovationChi2: 9,
     rivalDistance2: 11.83, footprintRatio: 2, rateSigmaPerSecond: 2, acceleration: Physical.DRIVE.emergencyMultiplier *
       FAIR_MODULE_PHYSICS.drive.maxForce / (FAIR_MODULE_PHYSICS.drive.mass + FAIR_MODULE_PHYSICS.hull.mass) });
-  const passivePolicy = c => c.rulesVersion >= 20 ? PASSIVE_RESOLUTION.policy : PASSIVE_CROSS_FIX.policy;
   function acceptedMeasurement(message, at) {
     const measurement = { v: message.v === 2 ? 2 : 1, observationId: message.observationId, epoch: message.epoch,
       receivedAt: message.receivedAt, deliveredAt: message.deliveredAt, acceptedAt: message.acceptedAt ?? at };
@@ -632,15 +539,37 @@
     if (origin !== undefined) measurement.originReceiverId = origin;
     return measurement;
   }
-  function publishPassiveFixes(obs, receiver, t, c, context) {
+  function publishPassiveFixes(obs, receiver, t, c, context, force = false) {
     const Spectral = spectralLawApi();
-    const resolved = c.rulesVersion >= 20, policy = passivePolicy(c);
-    const groups = passiveCrossFixes(obs.contacts, t, c, context.cacheOwner || (resolved ? obs.contacts : obs), true);
+    const policy = PASSIVE_RESOLUTION.policy;
+    if (context.excluded) for (const q of obs.contacts) {
+      if (!q._passiveRays || q._crossFix || q.kind !== "bearing") continue;
+      const excluded = context.excluded(receiver, q.sourceId ?? q.observerId);
+      if (excluded === undefined || !!q._fusionExcluded === excluded) continue;
+      if (excluded) q._fusionExcluded = true;
+      else delete q._fusionExcluded;
+      force ||= !!q.crossFix || !excluded;
+      context.changed(obs);
+    }
+    const groups = passiveCrossFixes(obs.contacts, t, c, context.cacheOwner || obs.contacts, true, force);
     // Exclusive hypotheses claim each prior fix once, by greatest shared support.
     let liveNode, claimed, published;
-    if (resolved) {
+    {
       groups.sort((a, b) => (b.status === "localized") - (a.status === "localized"));
       const byId = new Map(obs.contacts.map(q => [q.id, q]));
+      // A held prior is not valid evidence after one of its receivers is excluded.
+      if (force) for (const q of obs.contacts) {
+        if (q._passiveRays) delete q.crossFix;
+        if (!q._crossFix || q.mergedInto || !context.excluded) continue;
+        const sources = q._crossFix.sourceIds;
+        const excluded = sources ? sources.some(id => context.excluded(receiver, id)) :
+          q._crossFix.contacts.some(id => byId.get(id)?._fusionExcluded);
+        if (!excluded) continue;
+        Object.assign(q, { kind: "bearing", x: null, y: null, vx: 0, vy: 0, bearing: null,
+          positionSigma: null, velocitySigma: null, supersededBy: q.id });
+        delete q.covariance; delete q._anchor; delete q.crossFix;
+        context.changed(obs);
+      }
       liveNode = id => {
         for (let q = byId.get(id), depth = 0; q && depth < 64; q = byId.get(q.mergedInto), depth++)
           if (!q.mergedInto) return q.id;
@@ -650,7 +579,7 @@
     }
     for (const group of groups) {
       const ids = group.contacts.map(q => q.id), localized = group.status === "localized";
-      const rays = localized && !resolved ? group.rays.slice().sort(evidenceOrder) : group.rays;
+      const rays = group.rays;
       let firstRayEpoch = Infinity, lastRayEpoch = -Infinity, baselineKm = group.fit?.baseline;
       const origins = new Set();
       for (const r of rays) {
@@ -675,12 +604,11 @@
         ...(group.status === "ambiguous" ? { alternatives: group.alternatives,
           alternativesKind: group.alternativesExact ? "compatible-bearing-associations" :
             "compatible-bearing-associations-lower-bound" } : {}),
-        ...(resolved ? { emitters: "1+", sources: group.sources, extentSigma: group.extentSigma,
-          ...(group.suspect ? { suspect: true, pendingRays: group.pendingRays } : {}) } : {}) };
+        ...(({ emitters: "1+", sources: group.sources, extentSigma: group.extentSigma,
+          ...(group.suspect ? { suspect: true, pendingRays: group.pendingRays } : {}) })) };
       for (const q of group.contacts) q.crossFix = meta;
-      let prior = obs.contacts.filter(q => q._crossFix && !q.mergedInto &&
-        q._crossFix.contacts.some(id => ids.includes(id)));
-      if (resolved) {
+      let prior;
+      {
         const shared = q => q._crossFix.contacts.reduce((n, id) => n + ids.includes(liveNode(id)), 0);
         prior = obs.contacts.filter(q => q._crossFix && !q.mergedInto && !claimed.has(q) && shared(q) > 0)
           .sort((a, b) => shared(b) - shared(a) || a.createdAt - b.createdAt || compareEvidenceIds(a.id, b.id));
@@ -698,28 +626,31 @@
         }
         continue;
       }
-      let contact = resolved ? prior[0] : prior.find(q => q._crossFix.contacts.every(id => ids.includes(id)));
+      let contact = prior[0];
       const latest = rays.at(-1), identity = rays.map(r => `${r.sourceId}:${r.observationId}`);
-      if (resolved && contact) published.push({ contact, ids });
+      if (contact) published.push({ contact, ids });
       if (contact && contact._crossFix.evidence.length === identity.length &&
           identity.every((id, i) => contact._crossFix.evidence[i] === id) && contact.kind === "track" && !group.suspect) continue;
       if (!contact) {
         contact = { id: context.newContact(obs, receiver, t), observerId: receiver.id, createdAt: t, estimatedDamage: 0 };
         obs.contacts.push(contact);
-        if (resolved) published.push({ contact, ids });
+        published.push({ contact, ids });
       }
-      const fit = group.fit;
+      const fit = group.fit, previousSources = contact._crossFix?.sourceIds;
+      const sourceIds = previousSources?.length === origins.size &&
+        previousSources.every(id => origins.has(id)) ? previousSources : [...origins];
       const state = { x: fit.x, y: fit.y, vx: fit.vx, vy: fit.vy, epoch: fit.epoch, covariance: fit.covariance,
         positionSigma: fit.positionSigma, velocitySigma: fit.velocitySigma };
       for (const key of ["measurement", "measurementEpoch", "stateEpoch", "evidenceIds", "evidenceIdsOmitted"])
         delete contact[key];
+      delete contact.supersededBy;
       Object.assign(contact, state, { kind: "track", layer: group.contacts[0].layer ?? 0,
         channel: "passive-cross-fix", observations: fit.rays, confidence: .7,
         receivedAt: Math.max(...rays.map(r => r.receivedAt)), deliveredAt: Math.max(...rays.map(r => r.deliveredAt)),
         observationId: latest.observationId, sourceId: receiver.id, estimateReceiverId: receiver.id,
         _measurement: group.suspect ? contact._measurement || acceptedMeasurement(latest, latest.deliveredAt) :
           acceptedMeasurement(latest, t), _anchor: state, _evidence: undefined,
-        _crossFix: { contacts: ids, evidence: identity }, crossFix: meta,
+        _crossFix: { contacts: ids, evidence: identity, sourceIds }, crossFix: meta,
         provenance: { kind: "passive-cross-fix", policy } });
       contact.origin = { observerId: receiver.id, trackId: contact.id };
       contact.lineage = [];
@@ -728,7 +659,7 @@
         contact.bands = Spectral.fuseBands(contact.bands, r.spectrum, r.exposureAt ?? r.epoch, r.measuredSNR);
       context.changed(obs);
     }
-    if (resolved) for (const q of obs.contacts) {
+    for (const q of obs.contacts) {
       if (!q._crossFix || q.mergedInto || claimed.has(q) || q.kind !== "track") continue;
       const nodes = q._crossFix.contacts.map(liveNode);
       const host = published.find(p => p.contact !== q && nodes.every(id => p.ids.includes(id)));
@@ -739,6 +670,51 @@
         reason: "unresolved-passive-fix-merge" };
       context.changed(obs);
     }
+  }
+  function sensorHealth(contacts, sourceId, at, excluded) {
+    let measuredNoise = 1, newest = -Infinity, contributing = 0, conflicting = 0, unpaired = 0;
+    const active = epoch => epoch <= at && at - epoch <= PASSIVE_RESOLUTION.windowSeconds;
+    let acceptedRays, conflicts;
+    for (const q of contacts) {
+      if (q.mergedInto || q.supersededBy || q._crossFix) continue;
+      const m = q._measurement ?? q.measurement;
+      const ray = q._passiveRays?.at(-1);
+      const observed = ray || m || q;
+      const source = observed.originReceiverId ?? observed.sourceId ?? q.sourceId ?? q.observerId;
+      if (source !== sourceId) continue;
+      const epoch = observed.receivedAt ?? observed.epoch;
+      if (!active(epoch)) continue;
+      const noise = observed.measuredNoise ?? q.measuredNoise;
+      if (Number.isFinite(noise) && epoch >= newest) {
+        if (epoch > newest || noise > measuredNoise) measuredNoise = Math.max(1, noise);
+        newest = epoch;
+      }
+      if (!ray || q.kind !== "bearing") continue;
+      for (const conflict of q._passiveConflictEpochs || []) {
+        if (!active(typeof conflict === "number" ? conflict : conflict.epoch)) continue;
+        conflicting++;
+        if (conflict.trackId !== undefined) (conflicts ||= new Set()).add(conflict.trackId);
+      }
+      const fix = q.crossFix, paired = fix?.originCount >= 2 && at - fix.lastRayEpoch <= PASSIVE_RESOLUTION.windowSeconds;
+      if (!excluded && paired && fix.status === "localized") {
+        contributing++;
+        for (const r of q._passiveRays)
+          if (r.sourceId === sourceId && active(r.epoch) && r.deliveredAt <= at)
+            (acceptedRays ||= new Set()).add(`${sourceId}:${r.observationId}`);
+      }
+      if (!paired) unpaired++;
+    }
+    let contributingTracks, conflictingTracks;
+    if (acceptedRays || conflicts) for (const q of contacts) {
+      if (!q._crossFix || q.mergedInto || q.supersededBy || q._fusionExcluded) continue;
+      if (conflicts?.has(q.id)) (conflictingTracks ||= new Set()).add(q.id);
+      if (acceptedRays && q.kind === "track" && q.crossFix?.status === "localized" && q.crossFix.originCount >= 2 &&
+          active(q.crossFix.lastRayEpoch) && q._crossFix.evidence?.some(id => acceptedRays.has(id)))
+        (contributingTracks ||= new Set()).add(q.id);
+    }
+    return { excluded, measuredNoise, contributing, conflicting, unpaired,
+      contributingTracks: contributingTracks ? [...contributingTracks].sort() : [],
+      conflictingTracks: conflictingTracks ? [...conflictingTracks].sort() : [] };
   }
   // Wilson–Hilferty 99% χ² quantile.
   const chiSquare99 = dof => dof * (1 - 2 / (9 * dof) + 2.326 * Math.sqrt(2 / (9 * dof))) ** 3;
@@ -847,7 +823,7 @@
   }
   function updatePassiveTrack(fit, r, c) {
     const dt = r.epoch - fit.epoch, p = fit.covariance, w = passiveRecursiveScratch;
-    if (dt < 0 || dt > PASSIVE_CROSS_FIX.windowSeconds) return false;
+    if (dt < 0 || dt > PASSIVE_RESOLUTION.windowSeconds) return false;
     const acceleration2 = PASSIVE_RESOLUTION.acceleration ** 2;
     propagatePassiveTrack(fit, r.epoch);
     let delay = 0;
@@ -877,7 +853,7 @@
       if (current && current !== group.contacts[i]) group.contacts[i] = current;
     }
   }
-  function passiveResolvedGroups(nodes, at, c, cache, owned, contacts) {
+  function passiveResolvedGroups(nodes, at, c, cache, owned, contacts, force) {
     if (!cache) return passiveBatchGroups(nodes, at, c, cache);
     const byContact = new Map(nodes.map(n => [n.contact, n])), byId = new Map(contacts.map(q => [q.id, q]));
     const memberNode = q => byContact.get(q) || { contact: q, rays: passiveRays(q._passiveRays || [], at) };
@@ -909,10 +885,10 @@
         if (!s || s.policy !== PASSIVE_RESOLUTION.policy ||
             passiveFitFields.some((field, i) => !Object.is(c[field], s.settings[i]))) continue;
         const members = s.members.map(id => byId.get(id)).map(q => q && memberNode(q));
-        if (members.some(n => !n)) continue;
+        if (members.some(n => !n || n.contact._fusionExcluded)) continue;
         // Expired assimilation watermarks still fence old reports; they are not current ray geometry.
         const last = members.map((n, i) => n.rays.find(r => r.observationId === s.lastIds[i] && r.epoch === s.lastEpochs[i]) ||
-          (at - s.lastEpochs[i] > PASSIVE_CROSS_FIX.windowSeconds ?
+          (at - s.lastEpochs[i] > PASSIVE_RESOLUTION.windowSeconds ?
             { observationId: s.lastIds[i], epoch: s.lastEpochs[i] } : null));
         if (last.some(r => !r)) continue;
         cache.tracks.push({ centroid: s.centroid, sources: s.sources, layers: s.layers, merges: s.merges, last,
@@ -970,7 +946,7 @@
       save();
       return publish(batch);
     };
-    if (!cache.schedule || at < cache.schedule.at) return globalSearch();
+    if (force || !cache.schedule || at < cache.schedule.at) return globalSearch();
     if (at + 1e-6 >= cache.schedule.next) return globalSearch();
     if (cache.schedule.recovery) {
       const evidence = cache.recoveryEvidence ||= new Map(
@@ -996,6 +972,18 @@
       if (!t.suspect && added.length) {
         const candidate = { ...t.centroid, covariance: t.centroid.covariance.map(row => row.slice()) };
         for (const r of added) if (!updatePassiveTrack(candidate, r, c)) {
+          if (owned && r.epoch === candidate.epoch && t.group.fit.origins >= 2) {
+            const node = members.find(n => n.contact.sourceId === r.sourceId)?.contact;
+            if (node) {
+              // Record the rejected ray's prior fix, not a later association of its bearing.
+              const track = contacts.find(q => !q.mergedInto && !q.supersededBy && q.kind === "track" &&
+                q._crossFix?.contacts.length === members.length &&
+                q._crossFix.contacts.every((id, i) => id === members[i].contact.id));
+              node._passiveConflictEpochs = [...(node._passiveConflictEpochs || [])
+                .filter(row => at - (typeof row === "number" ? row : row.epoch) <= PASSIVE_RESOLUTION.windowSeconds),
+                track ? { epoch: r.epoch, trackId: track.id } : r.epoch];
+            }
+          }
           t.suspect = true;
           t.heldPrior = { ...t.group.fit, covariance: t.group.fit.covariance.map(row => row.slice()) };
           break;
@@ -1010,8 +998,8 @@
         continue;
       }
       if (added.length || t.group.rays.length !== t.group.fit.rays ||
-          at - t.group.rays[0].epoch > PASSIVE_CROSS_FIX.windowSeconds) {
-        const rays = mergePassiveRays(t.group.rays.filter(r => at - r.epoch <= PASSIVE_CROSS_FIX.windowSeconds), added);
+          at - t.group.rays[0].epoch > PASSIVE_RESOLUTION.windowSeconds) {
+        const rays = mergePassiveRays(t.group.rays.filter(r => at - r.epoch <= PASSIVE_RESOLUTION.windowSeconds), added);
         if (!rays.length) {
           t.group.rays = rays;
           expiredTracks = true;
@@ -1214,7 +1202,7 @@
           const beta = Math.atan2(dy, dx), nx = -dy / range, ny = dx / range, ray = nodes[k].rays.at(-1);
           const variance = s[3] ** 2 + dt * dt * s[4] ** 2 + sigma[k] ** 2 + (seed.positionSigma / range) ** 2;
           score += wrapAngle(beta - s[1] - s[2] * dt) ** 2 / variance;
-          const rateVariance = (s[4] * range) ** 2 + (PASSIVE_RESOLUTION.acceleration * PASSIVE_CROSS_FIX.windowSeconds) ** 2;
+          const rateVariance = (s[4] * range) ** 2 + (PASSIVE_RESOLUTION.acceleration * PASSIVE_RESOLUTION.windowSeconds) ** 2;
           const rate = range * s[2] + nx * (ray.receiverVx || 0) + ny * (ray.receiverVy || 0), weight = 1 / rateVariance;
           xx += nx * nx * weight; xy += nx * ny * weight; yy += ny * ny * weight;
           rhsX += nx * rate * weight; rhsY += ny * rate * weight;
@@ -1225,7 +1213,7 @@
         for (const k of members) {
           const s = summaries[k], dx = seed.x - bx[k], dy = seed.y - by[k], range = Math.hypot(dx, dy), ray = nodes[k].rays.at(-1);
           const rate = (-dy * (vx - (ray.receiverVx || 0)) + dx * (vy - (ray.receiverVy || 0))) / (range * range);
-          score += (rate - s[2]) ** 2 / (s[4] ** 2 + (PASSIVE_RESOLUTION.acceleration * PASSIVE_CROSS_FIX.windowSeconds / range) ** 2);
+          score += (rate - s[2]) ** 2 / (s[4] ** 2 + (PASSIVE_RESOLUTION.acceleration * PASSIVE_RESOLUTION.windowSeconds / range) ** 2);
         }
         return score;
       };
@@ -1869,8 +1857,8 @@
   }
   const TRACK_COALESCENCE = Object.freeze({ liveSeconds: 10, confirmations: 3, mergeDistance2: 4, occlusionDistance2: 9.488 });
   function fleetContactAddress(id) {
-    if (typeof id !== "string" || !id.startsWith("fleet:")) return null;
-    return Targeting.decodePair(id.slice(6));
+    const ref = Targeting.parseReference(id);
+    return ref?.scope === "fleet" ? [ref.memberId, ref.localId] : null;
   }
   function contactOriginKey(origin) {
     return `${origin?.observerId}\n${origin?.trackId}`;
@@ -1879,12 +1867,13 @@
     return [contact.origin || { observerId: contact.ownerId ?? contact.observerId, trackId: contact.id }];
   }
   const contactEvidenceEpoch = Targeting.evidenceEpoch;
-  function contactExpired(contact, at) {
-    return at - contactEvidenceEpoch(contact) > 180;
-  }
+  const contactExpired = Targeting.expired;
   function contactIsTarget(contact, order) {
     return !!order && (order.targetId && contactMatchesId(contact, order.targetId) ||
+      order.contactId && contactMatchesId(contact, order.contactId) ||
+      order.objective?.contactId && contactMatchesId(contact, order.objective.contactId) ||
       order.targetIds?.some(id => contactMatchesId(contact, id)) ||
+      order.groups?.some(group => contactIsTarget(contact, group)) ||
       order.legs?.some(leg => contactIsTarget(contact, leg)));
   }
   const contactSource = Targeting.source, contactMatchesId = Targeting.matches;
@@ -2169,6 +2158,7 @@
       const count = old ? old.count + +(scan !== old.scan && epoch > old.epoch) : 1;
       if (count < TRACK_COALESCENCE.confirmations) { pairs.push({ ids, scan, epoch, count }); continue; }
       b.mergedInto = a.id; b.retiredAt = time;
+      if (b.lastOwnEchoAt > (a.lastOwnEchoAt ?? -Infinity)) a.lastOwnEchoAt = b.lastOwnEchoAt;
       a.mergedFrom = [...new Set([...(a.mergedFrom || []), b.id, ...(b.mergedFrom || [])])].sort();
       a.aliases = [...new Set([...(a.aliases || []), ...(b.aliases || []),
         `fleet:${Targeting.encodePair(contactOrigins(b)[0].observerId, contactOrigins(b)[0].trackId)}`])];
@@ -2276,8 +2266,8 @@
   // without copying evidence into telemetry or errors.
     return {
       gravityJacobian, matrix, transpose, multiply, addMatrix, axisSigma,
-      solveBearingNormal, fitPassiveBearings, passiveCrossFixes, publishPassiveFixes,
-      appendPassiveRay, PASSIVE_CROSS_FIX, PASSIVE_RESOLUTION, BEARING_ASSOCIATION, TRACK_COALESCENCE,
+      solveBearingNormal, fitPassiveBearings, passiveCrossFixes, publishPassiveFixes, sensorHealth,
+      appendPassiveRay, PASSIVE_RESOLUTION, BEARING_ASSOCIATION, TRACK_COALESCENCE,
       acceptedMeasurement, allocateContactId, associateBearingScan, associateScanReturns,
       associationForecastReach, associationGate, coalesceTrackPicture, coalesceTracks, coalescenceReach,
       contactEvidenceEpoch, contactExpired, contactIsTarget, contactMatchesId, contactOrigins, contactSource,

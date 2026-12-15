@@ -1,5 +1,5 @@
 "use strict";
-const { launch } = require("./helpers/browser.cjs");
+const { launch, startGameAgainstAutopilot, findMapObject, clearMapSelection, openShipTask } = require("./helpers/browser.cjs");
 const test = require("node:test"), assert = require("node:assert/strict");
 const fs = require("node:fs/promises"), path = require("node:path");
 const { createGameServer } = require("../game-server.cjs");
@@ -137,7 +137,7 @@ test("sensor heading locks onto public bodies and delivered signals without chan
     const browser = await launch({ chromium });
     t.after(async () => { await browser.close(); await server.shutdown(); });
     const url = `http://127.0.0.1:${server.address().port}`, w = S.create(1573, 12,
-      { relicCount: 1, victoryTarget: 1, arrivalScenario: "legacy-normal", executionWindow: 60 });
+      { relicCount: 1, victoryTarget: 1, arrivalScenario: "fold-arrival", executionWindow: 60 });
     for (const side of ["a", "b"]) S.deploy(w, side, S.observe(w, side).plan);
     const ship = w.ships.find(s => s.id === "a-5"), scout = w.ships.find(s => s.id === "a-2");
     const bodyId = "planet-1", body = S.observe(w, "a").bodies.find(b => b.id === bodyId);
@@ -169,6 +169,7 @@ test("sensor heading locks onto public bodies and delivered signals without chan
       ["Fleet-only track", scout.id], ["Local bearing", picture], ["Local track", picture]
     ]);
     const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } }), errors = [], previews = [], mutations = [];
+    await page.addInitScript(() => { window.Worker = undefined; });
     page.setDefaultTimeout(6000);
     page.on("pageerror", e => errors.push(e.message));
     await page.addInitScript(player => sessionStorage.setItem("cbeams-system-tab-player", JSON.stringify(player)),
@@ -189,7 +190,7 @@ test("sensor heading locks onto public bodies and delivered signals without chan
     });
     await page.goto(`${url}/system.html`);
     await page.waitForFunction(() => window.__systemUI?.state.view?.phase === "planning");
-    await page.selectOption("#mapObject", ship.id);
+    await findMapObject(page, ship.id);
     await page.evaluate(({ x, y }) => {
       const { state, draw } = window.__systemUI;
       state.camera = { x, y, radius: 35000 }; draw();
@@ -229,7 +230,7 @@ test("sensor heading locks onto public bodies and delivered signals without chan
     assert.match(await page.locator("#operationList").textContent(), /Extraction-like · Ember/);
     await page.locator("#map").click({ position: { x: rendered.label.x + 5, y: rendered.label.y + 5 } });
     assert.match(await page.locator("#mapSelection").textContent(), /RANGE UNKNOWN/);
-    await page.selectOption("#mapObject", "Local bearing");
+    await findMapObject(page, "Local bearing");
     assert.match(await page.locator("#mapSelection").textContent(), /RANGE UNKNOWN/);
     assert.deepEqual(await page.evaluate(() => [...window.__systemUI.state.selected]), [ship.id], "inspecting a bearing keeps the commanding hull selected");
     await page.evaluate(({ x, y }) => {
@@ -285,13 +286,15 @@ test("sensor heading locks onto public bodies and delivered signals without chan
     assert.deepEqual((await read()).groups, []);
     await dragTo(bodyId);
     let edited = await read();
+    const [sensorId] = groups[0].moduleIds;
     const check = (id, draft) => {
       assert.equal(draft.error, null);
       const first = draft.groups[0];
-      const { heading, ...settings } = first.systems.sensor.groups[0], { heading: _oldHeading, ...old } = groups[0];
+      const { heading, ...settings } = first.moduleMissions[sensorId];
       assert.ok(Number.isFinite(heading));
-      assert.deepEqual(settings, { ...old, mode: "track", targetId: id });
-      assert.deepEqual(first.systems.sensor.groups[1], groups[1]);
+      assert.deepEqual(settings, { mode: "track", targetId: id });
+      assert.deepEqual(Object.keys(first.moduleMissions), [sensorId]);
+      assert.equal(first.systems, undefined);
       assert.deepEqual(first.shipIds, [ship.id]);
       assert.equal(first.flight, undefined);
       assert.equal(draft.submitted, false);
@@ -304,8 +307,8 @@ test("sensor heading locks onto public bodies and delivered signals without chan
     await dragTo("Local bearing");
     edited = await read();
     check("Local bearing", edited);
-    assert.ok(Math.abs(edited.groups[0].systems.sensor.groups[0].heading + 1.6) < 1e-10);
-    assert.ok(previews.some(c => c.groups[0]?.systems.sensor.groups[0].targetId === "Local bearing"));
+    assert.ok(Math.abs(edited.groups[0].moduleMissions[sensorId].heading + 1.6) < 1e-10);
+    assert.ok(previews.some(c => c.groups[0]?.moduleMissions?.[sensorId]?.targetId === "Local bearing"));
     await page.screenshot({ path: path.join(root, "tracking-1920x1080.png") });
     await handle.press("Enter");
     const menu = page.getByRole("menu", { name: "Sensor tracking targets" });
@@ -343,6 +346,7 @@ test("v3 forecast coast accepts a burn without selection; the unsealed draft sur
       browser = await launch({ chromium });
       const context = await browser.newContext({ viewport: { width: 1920, height: 1080 }, storageState });
       const page = await context.newPage();
+      await page.addInitScript(() => { window.Worker = undefined; });
       page.setDefaultTimeout(7500);
       page.on("pageerror", error => errors.push(error.message));
       page.on("request", r => { if (r.url().endsWith("/orders")) orders.push(r.postDataJSON()); });
@@ -376,7 +380,7 @@ test("v3 forecast coast accepts a burn without selection; the unsealed draft sur
     await server.waitForSave(player.matchId);
     const ship = view.own.find(s => s.name.startsWith("Probe") && s.modules.drive);
     assert.ok(ship);
-    await page.selectOption("#mapObject", ship.id);
+    await findMapObject(page, ship.id);
 
     let burnPreview, markBurnPreview;
     const pendingBurn = new Promise(resolve => { markBurnPreview = resolve; });
@@ -388,10 +392,10 @@ test("v3 forecast coast accepts a burn without selection; the unsealed draft sur
       }
       else return route.continue();
     });
-    await page.click('[data-mission="burn"]');
+    await page.locator("#map").press("n");
     await page.waitForFunction(() => window.__systemUI.state.previewing);
-    assert.equal(await page.inputValue("#burnDuration"), "60");
-    assert.equal(await page.inputValue("#duration"), "60");
+    await openShipTask(page, "flight");
+    assert.equal(await page.inputValue("#mapBurnDuration"), "60");
     const request = await pendingBurn;
     assert.equal(request.horizon, 360);
     assert.equal(request.command.duration, 60);
@@ -411,7 +415,7 @@ test("v3 forecast coast accepts a burn without selection; the unsealed draft sur
     assert.equal(coast.end, coast.impact ?? view.time + 360, "the route stops at a real predicted impact or the display horizon");
     assert.equal(coast.error, null, "an impact after the checked rollout does not block the order");
     await page.screenshot({ path: path.join(root, "first-burn-1920x1080.png") });
-    await page.click("#clearSelection");
+    await clearMapSelection(page);
     const map = page.locator("#map");
     const selected = () => page.evaluate(() => [...window.__systemUI.state.selected]);
     const clickCourse = async () => {
@@ -468,7 +472,8 @@ test("v3 forecast coast accepts a burn without selection; the unsealed draft sur
     releasePreview(); await ready(page); await page.unroute("**/preview");
     assert.match(await page.locator("#draftRecoveryStatus").innerText(), /Restored · unsealed/);
     await page.screenshot({ path: path.join(root, "restored-1920x1080.png") });
-    await page.fill("#legDuration", "-2");
+    if (!await page.locator("#mapBurnDuration").isVisible()) await openShipTask(page, "flight");
+    await page.fill("#mapBurnDuration", "-2");
     await page.reload(); await ready(page);
     assert.match(await page.locator("#draftRecoveryStatus").innerText(), /repair incomplete edits/);
     assert.equal(await page.locator("#roll").getAttribute("aria-disabled"), "true");
@@ -490,15 +495,37 @@ test("v3 forecast coast accepts a burn without selection; the unsealed draft sur
     assert.equal(await page.locator("#draftRecoveryStatus").innerText(), "Older browser draft discarded");
     assert.deepEqual((await read()).groups, []);
 
-    await page.evaluate(({ key, stored }) => {
-      localStorage.setItem(key, JSON.stringify({ ...JSON.parse(stored), review: true }));
-    }, { key: draftKey, stored });
-    await page.reload(); await ready(page);
+    const restoreReview = async (empty = false) => {
+      await page.evaluate(({ key, stored, empty }) => {
+        const recovered = { ...JSON.parse(stored), review: true };
+        if (empty) Object.assign(recovered.orders, { groups: [], continue: [], hold: [], reconfigure: [] });
+        localStorage.setItem(key, JSON.stringify(recovered));
+      }, { key: draftKey, stored, empty });
+      await page.reload(); await ready(page);
+    };
+    await restoreReview(true);
+    assert.equal(await page.locator("#draftRecoveryStatus").innerText(), "No ordinary orders to recover");
+    assert.equal(await page.locator("#keepRecoveredOrders").isVisible(), false);
+    assert.equal(await page.evaluate(key => localStorage.getItem(key), draftKey), null);
+    await page.click("#continueRemaining");
+    assert.equal(await page.locator("#roll").getAttribute("aria-disabled"), "false");
+
+    await restoreReview();
     assert.deepEqual(await read(), draft);
     assert.match(await page.locator("#draftRecoveryStatus").innerText(), /review special orders again/);
+    assert.equal(await page.locator("#keepRecoveredOrders").isVisible(), true);
     assert.equal(await page.locator("#roll").getAttribute("aria-disabled"), "true");
     await page.click("#keepRecoveredOrders");
     assert.equal(await page.locator("#roll").getAttribute("aria-disabled"), "false");
+
+    await restoreReview();
+    assert.equal(await page.locator("#roll").getAttribute("aria-disabled"), "true");
+    await findMapObject(page, ship.id);
+    await page.locator("#map").press("n"); await ready(page);
+    assert.notDeepEqual((await read()).groups, draft.groups);
+    assert.equal(await page.locator("#keepRecoveredOrders").isVisible(), false);
+    assert.equal(await page.locator("#roll").getAttribute("aria-disabled"), "false");
+    assert.equal(await page.locator("#roll").innerText(), "End Turn");
     await page.click("#roll");
     await page.waitForFunction(() => window.__systemUI.state.view.submitted && !window.__systemUI.state.busy);
     assert.equal(orders.length, 1);
@@ -593,7 +620,7 @@ test("human Advanced skirmish selects public geometry, role and cadence and depl
     await page.fill("#pointsBudget", "25");
     await page.locator("#pointsBudget").blur();
     await page.screenshot({ path: path.join(root, "setup.png") });
-    await page.click("#newMatch");
+    await startGameAgainstAutopilot(page);
     await page.waitForFunction(() => window.__systemUI?.state.view?.phase === "deployment");
     const geometry = await page.evaluate(() => {
       const { view, plan } = window.__systemUI.state;
@@ -634,7 +661,7 @@ test("v3 attacker drags a shared entry and detaches a hull for its own approach"
     await page.locator("#setupAdvanced > summary").click();
     await page.selectOption("#expeditionProfile", "skirmish-v3");
     await page.selectOption("#skirmishRole", "attacker");
-    await page.click("#newMatch");
+    await startGameAgainstAutopilot(page);
     await page.waitForFunction(() => window.__systemUI?.state.view?.phase === "deployment");
     await page.screenshot({ path: path.join(root, `initial-${process.pid}.png`) });
     const plan = () => page.evaluate(() => window.__systemUI.state.plan);
@@ -720,7 +747,7 @@ test("v3 planning shows only installed systems and edits the selected sensor arc
     await page.locator("#setupAdvanced > summary").click();
     await page.selectOption("#expeditionProfile", "skirmish-v3");
     await page.selectOption("#skirmishRole", "attacker");
-    await page.click("#newMatch");
+    await startGameAgainstAutopilot(page);
     await page.waitForFunction(() => window.__systemUI?.state.view?.phase === "deployment");
     assert.equal(await page.locator("#systemSettings").isVisible(), false);
     await page.click("#deploy");
@@ -730,24 +757,22 @@ test("v3 planning shows only installed systems and edits the selected sensor arc
     assert.ok(scout, JSON.stringify(hulls));
     const other = hulls.find(s => !s.modules.sensor);
     assert.ok(other, JSON.stringify(hulls));
-    await page.selectOption("#mapObject", other.id);
+    await findMapObject(page, other.id);
     const sensorMode = page.locator("#sensorMode");
     const arc = field => page.locator(`#moduleArcHandles [data-system="sensor"][data-arc-control="${field}"]`);
     assert.equal(await sensorMode.isVisible(), false);
+    assert.equal(await page.locator("#shipSensor").getAttribute("aria-disabled"), "true");
     assert.equal(await arc("heading").count(), 0);
-    if (!other.modules.shield && !other.modules.deceiver)
-      assert.equal(await page.locator("#systemSettings > summary").isVisible(), false);
-    await page.selectOption("#mapObject", scout.id);
-    assert.equal(await page.locator("#systemSettings").evaluate(e => e.open), false);
+    await findMapObject(page, scout.id);
+    assert.equal(await page.locator("#planning").isVisible(), false);
     await arc("heading").waitFor({ state: "visible" });
     assert.deepEqual(await page.evaluate(() => window.__systemUI.state.groups), [], "selection does not issue an order");
     await page.locator("#fitSelection").click();
     await page.screenshot({ path: path.join(root, "selected-scout.png") });
-    await page.locator("#systemSettings > summary").click();
+    await page.locator("#shipSensor").click({ button: "right" });
     assert.equal(await sensorMode.getAttribute("aria-disabled"), "false");
     assert.equal(await page.locator("#shieldWidth").isVisible(), false);
     assert.equal(await page.locator("#effect").isVisible(), false);
-    await page.locator("#patchSystems").check();
     await page.selectOption("#sensorPointTarget", "planet-1");
     await page.waitForFunction(() => !window.__systemUI.state.previewing);
     const read = () => page.evaluate(() => {
@@ -758,7 +783,7 @@ test("v3 planning shows only installed systems and edits the selected sensor arc
     assert.equal(baseline.error, null);
     assert.deepEqual(Object.keys(baseline.groups[0].systems), ["sensor"], "hidden fields cannot queue work");
     assert.equal(baseline.groups[0].systems.sensor.targetId, "planet-1");
-    await page.locator("#systemSettings > summary").click();
+    await page.click("#closeSocket");
     const drag = async (field, delta, cancel = false) => {
       const locator = arc(field), b = await locator.boundingBox();
       const from = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
@@ -820,39 +845,47 @@ test("v3 planning shows only installed systems and edits the selected sensor arc
     await page.keyboard.press("y");
     await arc("heading").waitFor({ state: "visible" });
     const grouped = hulls.find(s => s.modules.sensor === 2);
-    await page.selectOption("#mapObject", grouped.id);
+    await findMapObject(page, grouped.id);
     await page.locator("#fitSelection").click();
     const ids = await page.evaluate(id => window.__systemUI.state.view.own.find(s => s.id === id).inventory
       .filter(m => m.type === "sensor").map(m => m.id), grouped.id);
     const groups = ids.map((id, i) => ({ id: `sensor-${i}`, name: i ? "Aft watch" : "Fore watch", moduleIds: [id],
       mode: "fixed", heading: i ? -1 : 1, width: 1, focusWidth: .7, active: false, policy: "coverage",
       schedule: { period: 2, duty: 1, phase: 0 } }));
-    await page.locator("#advancedTasking > summary").click();
+    await page.click("#shipCaptain");
+    await page.click("#openCaptainProgram");
     await page.locator("#advanced").fill(JSON.stringify({ sensor: { groups } }));
     await page.waitForFunction(() => !window.__systemUI.state.previewing);
-    await page.locator("#advancedTasking > summary").click();
-    await page.locator('[data-mission="coast"]').click();
+    assert.deepEqual((await read()).groups.find(g => g.shipIds.includes(grouped.id))?.systems?.sensor?.groups, groups,
+      await page.locator("#advanced").getAttribute("aria-description"));
+    await page.keyboard.press("Escape");
+    await page.click("#closeSocket");
+    await page.locator("#map").press("n");
     await page.waitForFunction(() => !window.__systemUI.state.previewing);
     const staged = await read();
     assert.equal(staged.error, null);
     const beforeGroup = staged.groups.find(g => g.shipIds.includes(grouped.id));
-    assert.deepEqual(beforeGroup.flight, { mode: "coast" });
-    await page.getByRole("button", { name: /Resize Sensor · Fore watch/ }).focus();
+    assert.equal(beforeGroup.flight.legs[0].mode, "burn");
+    assert.deepEqual(beforeGroup.systems.sensor.groups, groups);
+    await page.click("#fitSelection");
+    const foreArc = page.locator(`#moduleArcHandles [data-arc-control="width"][data-module-id="${ids[0]}"]`);
+    const labels = await page.locator("#moduleArcHandles button").evaluateAll(buttons => buttons.map(b => b.getAttribute("aria-label")));
+    assert.match(await foreArc.getAttribute("aria-label", { timeout: 2000 }) ?? "", /Resize Sensor.*Fore watch/, labels.join(", "));
+    await foreArc.focus();
     await page.keyboard.press("Shift+ArrowLeft");
     await page.waitForFunction(() => !window.__systemUI.state.previewing);
     const edited = await read();
     assert.equal(edited.error, null);
     const afterGroup = edited.groups.find(g => g.shipIds.includes(grouped.id));
-    assert.deepEqual(afterGroup, { ...beforeGroup, systems: { sensor: { groups: [
-      { ...groups[0], width: 1 - Math.PI / 12 }, groups[1],
-    ] } } }, "editing a sensor group preserves its cohort, duty, the other group and the flight draft");
+    assert.deepEqual(afterGroup, { ...beforeGroup, moduleMissions: { [ids[0]]: { width: 1 - Math.PI / 12 } } },
+      "editing a sensor group preserves its cohort, duty, the other group and the flight draft");
     assert.deepEqual(edited.groups.find(g => g.shipIds.includes(scout.id)), staged.groups.find(g => g.shipIds.includes(scout.id)));
     await page.evaluate(() => {
       const { state, draw } = window.__systemUI;
       state.view = { ...state.view, submitted: true, ownPending: { groups: state.groups } }; draw();
     });
     assert.equal(await arc("heading").count(), 0, "sealed arcs do not expose edit handles");
-    await page.click("#clearSelection");
+    await page.locator("#map").press("Escape");
     assert.equal(await arc("heading").count(), 0);
     assert.deepEqual(errors, []);
   });
@@ -873,7 +906,7 @@ test("v3 defender deploys at its private placement and stages a strike from the 
       await page.selectOption("#expeditionProfile", "skirmish-v3");
       assert.equal(await page.inputValue("#gameTimeLimit"), "4500");
       await page.fill("#pointsBudget", "25");
-      await page.click("#newMatch");
+      await startGameAgainstAutopilot(page);
       await page.waitForFunction(() => window.__systemUI?.state.view?.phase === "deployment");
       assert.equal(await page.locator("#planning").isVisible(), false);
       const drag = async (kind, radius, angle) => {
@@ -922,10 +955,13 @@ test("v3 defender deploys at its private placement and stages a strike from the 
       }, expected.id), expected.fields);
       await page.screenshot({ path: path.join(root, "planning-1920x1080.png") });
       assert.equal(await page.locator("#strikeEditor").count(), 0, "unused plan allocates no callout");
-      await page.selectOption("#mapObject", expected.id);
+      await findMapObject(page, expected.id);
       await page.click("#continueRemaining");
-      await page.locator("#planStrike").focus();
-      await page.keyboard.press("Enter");
+      const openStrike = async () => {
+        await page.locator("#shipOrders").press("Enter");
+        await page.getByRole("menuitem", { name: "Coordinated strike…" }).press("Enter");
+      };
+      await openStrike();
       const choose = name => page.locator(`#strikeEditor [data-strike="${name}"]`);
       assert.equal(await choose("target").evaluate(el => el === document.activeElement), true);
       await choose("formationRole").selectOption("probe");
@@ -935,7 +971,7 @@ test("v3 defender deploys at its private placement and stages a strike from the 
       await page.screenshot({ path: path.join(root, "strike-role-1920x1080.png") });
       await page.click("#clearOrders");
       await page.click("#continueRemaining");
-      await page.click("#planStrike");
+      await openStrike();
       const setup = await page.evaluate(id => {
         const { state } = window.__systemUI, { origin } = state.view.arrival;
         const s = state.view.own.find(h => h.id === id);
@@ -969,9 +1005,9 @@ test("v3 defender deploys at its private placement and stages a strike from the 
       assert.equal(await page.locator("#strikeEditor").isVisible(), false);
       await page.click("#roll");
       await page.waitForFunction(() => (window.__systemUI.state.view.strikePlans || []).length === 1, undefined, { timeout: 60000 });
-      await page.selectOption("#mapObject", expected.id);
+      await findMapObject(page, expected.id);
       await page.click("#continueRemaining");
-      await page.click("#planStrike");
+      await openStrike();
       await choose("abort").click();
       await page.waitForFunction(() => window.__systemUI.state.strikeStaged?.kind === "abort-strike");
       assert.equal(await page.evaluate(() => window.__systemUI.state.view.strikePlans[0].slots[0].status), "on-plan");

@@ -35,7 +35,7 @@ test("unknown-field floods keep bounded diagnostics without guessing a correctio
   assert.equal(input.unknown0, true);
 });
 test("rules sections stay under three KiB and preserve every nested field and decimal", () => {
-  const Rules = require("../agent-rules-pages.cjs"), view = P.commander({ phase: "planning", rules: { version: 20 }, own: [], bodies: [] });
+  const Rules = require("../agent-rules-pages.cjs"), view = P.commander({ phase: "planning", rules: { version: 21 }, own: [], bodies: [] });
   for (const topic of ["officers", "tactics", "combat"]) {
     const full = P.rules(view, topic), sections = Rules.sections(full);
     function read(subtopic, path = []) {

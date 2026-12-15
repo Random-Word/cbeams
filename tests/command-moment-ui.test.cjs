@@ -1,5 +1,5 @@
 "use strict";
-const { launch } = require("./helpers/browser.cjs");
+const { launch, findMapObject, shipOrder } = require("./helpers/browser.cjs");
 const test = require("node:test"), assert = require("node:assert/strict");
 const fs = require("node:fs/promises"), path = require("node:path"), { randomUUID } = require("node:crypto");
 const { createGameServer } = require("../game-server.cjs");
@@ -46,45 +46,45 @@ test("command moment presents commitment, objectives and private map affordances
         const rect = e => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; };
         return { name, viewport: { width: innerWidth, height: innerHeight },
           instruments: [...document.querySelectorAll(".planner,#commitStrip,#objectiveScore")].filter(e => e.getClientRects().length).map(e => ({ id: e.id || "planner", ...rect(e) })),
-          verbs: [...document.querySelectorAll("[data-mission]")].map(e => ({ id: e.dataset.mission, ...rect(e) })),
-          toolbar: rect(document.querySelector("#missionToolbar")), overflow: document.documentElement.scrollWidth - innerWidth,
-          phase: { label: document.querySelector("#commitPhase").textContent,
+          slots: [...document.querySelectorAll("#shipCommandStrip > button")].map(e => ({ id: e.id, ...rect(e) })),
+          toolbar: rect(document.querySelector("#shipCommandStrip")), overflow: document.documentElement.scrollWidth - innerWidth,
+          phase: { label: document.querySelector("#commitState").textContent,
             scrollWidth: document.querySelector("#commitPhase").scrollWidth, clientWidth: document.querySelector("#commitPhase").clientWidth } };
       }, name));
       await fs.writeFile(path.join(process.env.COMMAND_SHOTS, "measurements.json"), JSON.stringify(measurements, null, 2));
     };
     await openMatch(c);
-    assert.equal(await page.textContent("#commitPhase"), "DEPLOYMENT");
-    await phaseFits();
+    assert.equal(await page.textContent("#commitState"), "DEPLOYMENT");
+    assert.equal(await page.locator("#commitStrip").isVisible(), false);
     await deploy(c); await selectShip(c);
-    await t.test("fixed verb groups preserve positions and focusable unavailable reasons", async () => {
-      const groups = await page.locator(".mission-verb-group").evaluateAll(es =>
-        es.map(e => ({ name: e.getAttribute("aria-label"), modes: [...e.querySelectorAll("button")].map(b => b.dataset.mission) })));
-      assert.deepEqual(groups, [
-        { name: "Flight", modes: ["coast", "burn", "rendezvous", "intercept", "strike", "waypoint", "sequence", "formation"] },
-        { name: "Relic", modes: ["capture", "escape"] },
-        { name: "Layer", modes: ["translate", "crash-translate"] },
-      ]);
-      const geometry = () => page.locator("[data-mission]").evaluateAll(es => es.map(e => {
-        const r = e.getBoundingClientRect(), parent = e.closest(".mission-toolbar").getBoundingClientRect();
-        return [e.dataset.mission, r.x - parent.x, r.y - parent.y];
+    await t.test("fixed command slots preserve positions and focusable unavailable reasons", async () => {
+      const geometry = () => page.locator("#shipCommandStrip > button").evaluateAll(es => es.map(e => {
+        const r = e.getBoundingClientRect(), parent = e.parentElement.getBoundingClientRect();
+        return [e.id, r.x - parent.x, r.y - parent.y];
       }));
       const before = await geometry(), drafts = await page.evaluate(() => JSON.stringify(window.__systemUI.state.groups));
-      await page.focus('[data-mission="capture"]');
-      assert.match(await page.textContent("#instrument-tip"), /require layer 0/);
+      const action = async id => {
+        await page.click("#shipOrders");
+        const item = page.locator(`[data-context-action="${id}"]`);
+        await item.focus();
+        return item;
+      };
+      assert.match(await (await action("capture-orders")).getAttribute("aria-description"), /requires layer 0/);
       await shot("verbs-L2-tooltip");
+      await page.keyboard.press("Escape");
       await page.evaluate(() => {
         const ui = window.__systemUI; window.__commandOwn = structuredClone(ui.state.view.own);
         ui.state.layer = 1; ui.state.view.own.find(s => ui.state.selected.has(s.id)).layer = 1; ui.render();
       });
       assert.deepEqual(await geometry(), before);
-      await page.focus('[data-mission="capture"]');
-      assert.match(await page.textContent("#instrument-tip"), /require layer 0/);
+      const capture = await action("capture-orders");
+      assert.match(await capture.getAttribute("aria-description"), /requires layer 0/);
       await shot("verbs-L1-unavailable");
+      await capture.press("Enter");
+      await page.keyboard.press("Escape");
       await page.evaluate(() => {
         const ui = window.__systemUI; ui.state.view.own = window.__commandOwn; ui.state.layer = 2; ui.render();
       });
-      await page.locator('[data-mission="capture"]').press("Enter");
       assert.equal(await page.evaluate(() => JSON.stringify(window.__systemUI.state.groups)), drafts);
       await page.evaluate(() => {
         const ui = window.__systemUI; window.__commandOwn = structuredClone(ui.state.view.own);
@@ -94,33 +94,43 @@ test("command moment presents commitment, objectives and private map affordances
         ui.render();
       });
       assert.deepEqual(await geometry(), before);
-      await page.focus('[data-mission="crash-translate"]');
-      const reasons = await page.locator('[data-mission="crash-translate"]').getAttribute("aria-description");
-      assert.match(reasons, /operational drive/); assert.match(reasons, /carriers cannot translate/);
+      const reasons = await (await action("crash-translate")).getAttribute("aria-description");
+      assert.match(reasons, /operational drive/i); assert.match(reasons, /carriers cannot translate/i);
       await shot("verbs-L0-unavailable");
-      const h = await page.locator("#missionToolbar").boundingBox();
-      assert.ok(h.height <= 64, `verb groups occupied ${h.height}px`);
+      await page.keyboard.press("Escape");
+      const h = await page.locator("#shipCommandStrip").boundingBox();
+      assert.ok(h.height <= 72, `command strip with hardware occupied ${h.height}px`);
       await page.evaluate(() => {
         const ui = window.__systemUI; ui.state.view.own = window.__commandOwn; ui.state.layer = 2; ui.render();
       });
       await page.focus("#map");
     });
-    await t.test("explicit Continue retains standing orders; Seal counts distinct ships and lists change kinds", async () => {
-      assert.equal(await page.textContent("#roll"), "Continue");
+    await t.test("End Turn keeps a stable label and describes standing or changed orders", async () => {
+      assert.equal(await page.textContent("#roll"), "End Turn");
       assert.equal(await page.locator("#roll").getAttribute("aria-disabled"), "true");
       assert.match(await page.locator("#roll").getAttribute("data-tip"), /Ships awaiting orders/);
       const standing = await page.evaluate(() => window.__systemUI.state.view.own.map(s => s.flight));
       await page.click("#continueRemaining");
       assert.deepEqual(await page.evaluate(() => window.__systemUI.state.view.own.map(s => s.flight)), standing);
+      await page.locator('#roll[aria-disabled="false"]').waitFor({ state: "visible", timeout: 5000 });
       assert.equal(await page.locator("#roll").getAttribute("aria-disabled"), "false");
-      assert.match(await page.locator("#roll").getAttribute("data-tip"), /Continue/);
+      const continued = await page.locator("#roll").getAttribute("data-tip");
+      assert.match(continued, /Revised: 0 · Continued: [1-9]/);
+      assert.match(continued, /Planning status/);
+      await page.locator("#commitPhase").press("Enter");
+      const ids = await page.evaluate(() => window.__systemUI.changedOrders().map(c => c.id));
+      const details = await page.locator("#commitOrders").innerText();
+      for (const id of ids) assert.ok(!continued.includes(id) && details.includes(`(${id}) · Continue`));
+      await page.keyboard.press("Escape");
       await page.click("#clearOrders");
-      await page.click('[data-mission="burn"]'); await c.ready();
-      assert.equal(await page.textContent("#roll"), "Seal 1 order");
-      await page.hover("#roll");
+      await shipOrder(page, "add-burn"); await c.ready();
+      assert.equal(await page.textContent("#roll"), "End Turn");
+      assert.equal(await page.locator("#roll").getAttribute("aria-label"), "End Turn · 1 order");
       const name = await page.evaluate(() => window.__systemUI.state.view.own[0].name);
-      assert.match(await page.textContent("#instrument-tip"), new RegExp(name));
-      assert.match(await page.textContent("#instrument-tip"), /Burn/);
+      assert.match(await page.locator("#roll").getAttribute("data-tip"), new RegExp(name));
+      assert.match(await page.locator("#roll").getAttribute("data-tip"), /Plot flight sequence/);
+      await page.hover("#roll");
+      await page.locator("#instrument-tip").getByText(/Plot flight sequence/).waitFor();
       assert.ok(await page.evaluate(() => {
         const tip = document.querySelector("#instrument-tip").getBoundingClientRect(), action = document.querySelector("#roll").getBoundingClientRect();
         const clear = [...document.querySelectorAll("#objectiveScore,#scale")].every(e => {
@@ -136,35 +146,37 @@ test("command moment presents commitment, objectives and private map affordances
         const ui = window.__systemUI, groups = ui.state.groups;
         ui.state.groups = [...groups, ...groups, { shipIds: [ui.state.view.own[1].id], systems: { sensor: { active: true } } }];
         ui.render();
-        const value = [document.querySelector("#roll").textContent, document.querySelector("#roll").dataset.tip];
+        const roll = document.querySelector("#roll"), value = [roll.textContent, roll.dataset.tip];
         ui.state.groups = groups; ui.render(); return value;
       });
-      assert.equal(count[0], "Seal 2 orders"); assert.match(count[1], /Systems/);
+      assert.equal(count[0], "End Turn"); assert.match(count[1], /2 orders/); assert.match(count[1], /Systems/);
       const glyphs = await page.locator("#undoTarget svg path,#clearOrders svg path").evaluateAll(es => es.map(e => e.getAttribute("d")));
       assert.equal(glyphs.length, 2); assert.notEqual(glyphs[0], glyphs[1]);
     });
-    await t.test("pending and invalid seal stays focusable with every reason and never sends a mutation", async () => {
+    await t.test("pending and blocked seal stays focusable with every reason and never sends a mutation", async () => {
       await page.evaluate(() => {
-        const ui = window.__systemUI; ui.state.previewing = true; ui.state.draftError = "Invalid course: correct the angle.";
-        ui.state.invalidDrafts.add(ui.state.view.own[0].id); ui.render();
+        const ui = window.__systemUI; ui.state.previewing = true;
+        ui.state.routeFailures = new Map([[ui.state.view.own[0].id, { code: "STRIKE_INTERCEPT_FAILED", message: "Intercept would miss." }]]);
+        ui.render();
       });
       await page.focus("#roll");
       const tip = await page.textContent("#instrument-tip");
-      assert.match(tip, /still computing/); assert.match(tip, /Invalid course/); assert.match(tip, /every invalid/);
+      assert.match(tip, /still computing/); assert.match(tip, /Intercept would miss/);
       let sent = 0;
       const count = request => { if (/\/orders$/.test(request.url())) sent++; };
       page.on("request", count);
       await page.locator("#roll").press("Enter");
       assert.equal(sent, 0); page.off("request", count);
       await page.evaluate(() => {
-        const ui = window.__systemUI; ui.state.previewing = false; ui.state.draftError = null;
-        ui.state.invalidDrafts.clear(); ui.render();
+        const ui = window.__systemUI; ui.state.previewing = false;
+        ui.state.routeFailures.clear(); ui.render();
       });
     });
     await t.test("successful seal confirms once then waits with solid paths and ship-local locks", async () => {
-      const visibleMissions = page.locator("[data-mission]:visible");
+      const visibleMissions = page.locator("#shipCommandStrip > button:visible");
       const preSeal = await visibleMissions.count();
-      await page.click("#continueRemaining");
+      const remaining = page.locator("#continueRemaining");
+      if (await remaining.getAttribute("aria-disabled") !== "true") await remaining.click();
       await page.click("#roll");
       await page.waitForFunction(() => window.__systemUI.state.view.submitted);
       assert.equal(await page.locator("#commitStrip").evaluate(e => e.classList.contains("seal-confirmation")), true);
@@ -172,21 +184,21 @@ test("command moment presents commitment, objectives and private map affordances
       await page.mouse.move(1000, 500);
       await page.waitForTimeout(90); await shot("seal-confirmation");
       await page.waitForFunction(() => !window.__systemUI.state.sealPulse);
-      assert.equal(await page.textContent("#commitPhase"), "WAITING");
+      assert.equal(await page.textContent("#commitState"), "WAITING FOR OPPONENT");
       assert.equal(await page.locator("#commitPhase").getAttribute("data-tip"), "WAITING FOR OPPONENT");
       await phaseFits();
       assert.ok(await page.evaluate(() => window.__systemUI.state.layerDrawing.paths.every(p => p.state === "sealed" && !p.dash.length)));
       assert.ok(await page.evaluate(() => window.__systemUI.state.markers.some(m => m.kind === "sealed-lock")));
       assert.equal(await visibleMissions.count(), preSeal);
-      assert.equal(await page.locator('[data-mission="burn"]').getAttribute("aria-disabled"), "true");
+      assert.equal(await page.locator("#shipOrders").getAttribute("aria-disabled"), "true");
       await page.mouse.move(1000, 500); await shot("sealed-paths"); await shot("waiting");
       await page.reload();
       await page.waitForFunction(() => window.__systemUI.state.view?.submitted && window.__systemUI.state.standingPaths.length && !window.__systemUI.state.busy);
-      assert.equal(await page.textContent("#commitPhase"), "WAITING");
+      assert.equal(await page.textContent("#commitState"), "WAITING FOR OPPONENT");
       await phaseFits();
-      assert.match(await page.locator("#roll").getAttribute("data-tip"), /Burn/);
-      await page.selectOption("#mapObject", "a-1");
-      assert.equal(await page.locator('[data-mission="burn"]').getAttribute("aria-pressed"), "true");
+      assert.match(await page.locator("#roll").getAttribute("data-tip"), /Plot flight sequence/);
+      await findMapObject(page, "a-1");
+      assert.equal(await page.locator("#shipCommandState").getAttribute("aria-label"), "Sealed orders");
       assert.ok(await page.evaluate(() => window.__systemUI.state.layerDrawing.paths.every(p => p.state === "sealed" && !p.dash.length)));
       assert.equal(await page.locator("#commitStrip").evaluate(e => e.classList.contains("seal-confirmation")), false, "reload does not replay confirmation");
     });
@@ -196,7 +208,7 @@ test("command moment presents commitment, objectives and private map affordances
         ui.state.refreshing = true;
         ui.state.view.submitted = false; ui.state.view.resolving = false; ui.state.view.rollout = null; ui.state.view.turn = 3; ui.render();
       });
-      assert.equal(await page.textContent("#commitPhase"), "PLANNING");
+      assert.equal(await page.textContent("#commitState"), "PLANNING · T3");
       await phaseFits(); await page.focus("#commitPhase");
       assert.match(await page.textContent("#instrument-tip"), /PLANNING · T3/);
       await shot("planning-phase-tooltip");
@@ -209,13 +221,13 @@ test("command moment presents commitment, objectives and private map affordances
         const ui = window.__systemUI; ui.state.view.rollout = { causes: [{ reason: "flight-plan-failed", message: "Flight stopped." }] };
         ui.render();
       });
-      assert.equal(await page.textContent("#commitPhase"), "INTERRUPTED · flight stopped");
+      assert.equal(await page.textContent("#commitState"), "INTERRUPTED · flight stopped");
       await phaseFits(); await shot("interrupted");
       await page.evaluate(() => {
         const ui = window.__systemUI;
         ui.state.view.rollout.causes = Array.from({ length: 64 }, () => ({ reason: "flight-plan-failed" })); ui.render();
       });
-      assert.equal(await page.textContent("#commitPhase"), "INTERRUPTED · flight stopped", "shared fleet-wide causes do not expand the commitment bar");
+      assert.equal(await page.textContent("#commitState"), "INTERRUPTED · flight stopped", "shared fleet-wide causes do not expand the commitment bar");
       await page.evaluate(() => {
         const ui = window.__systemUI;
         ui.state.view.rollout.causes = [{ reason: "flight-plan-failed" }, { reason: "relic-fix" },
@@ -227,12 +239,12 @@ test("command moment presents commitment, objectives and private map affordances
       assert.equal(await page.evaluate(() => window.__systemUI.state.sealPulse), null);
       assert.equal(await page.locator("#commitStrip").evaluate(e => e.classList.contains("seal-confirmation")), false);
       await page.evaluate(() => { const ui = window.__systemUI; ui.state.view.resolving = true; ui.render(); });
-      assert.equal(await page.textContent("#commitPhase"), "RESOLVING");
+      assert.equal(await page.textContent("#commitState"), "RESOLVING");
       await phaseFits(); await shot("resolving");
       await page.evaluate(() => {
         const ui = window.__systemUI; Object.assign(ui.state.view, { phase: "complete", submitted: false, resolving: false }); ui.render();
       });
-      assert.equal(await page.textContent("#commitPhase"), "COMPLETE");
+      assert.equal(await page.textContent("#commitState"), "COMPLETE");
       await phaseFits(); await shot("complete");
       await page.evaluate(() => {
         const ui = window.__systemUI; ui.state.view = structuredClone(window.__commandBoundary);
@@ -252,7 +264,7 @@ test("command moment presents commitment, objectives and private map affordances
         ] };
         ui.accept(o);
       });
-      for (const selector of ["#commitPhase", "#resolutionNote"]) {
+      for (const selector of ["#commitState", "#resolutionNote"]) {
         const summary = await page.textContent(selector);
         assert.match(summary, /vessel translated.*translation failed.*relic extracted.*new decision point/);
         assert.doesNotMatch(summary, /own\[\]|objectives\.|\.reason|Read /);
@@ -329,18 +341,21 @@ test("command moment presents commitment, objectives and private map affordances
       await page.click("#setupOptions > summary"); await page.click('[data-open-dialog="displayDialog"]');
       await page.fill('[data-key="threats"]', "n"); await page.locator('[data-key="threats"]').press("Tab");
       assert.equal(await page.locator('[data-key="threats"]').evaluate(e => e.checkValidity()), false);
-      await page.fill('[data-key="threats"]', "k"); await page.locator('[data-key="threats"]').press("Tab");
+      const spare = await page.locator("input[data-key]").evaluateAll(inputs =>
+        [..."zsric"].find(key => !inputs.some(input => input.value.toLowerCase() === key)));
+      assert.ok(spare);
+      await page.fill('[data-key="threats"]', spare); await page.locator('[data-key="threats"]').press("Tab");
       assert.equal(await page.locator('[data-key="threats"]').evaluate(e => e.checkValidity()), true);
       await page.keyboard.press("Escape");
       const cursor = await page.evaluate(() => window.__systemUI.state.threatCursor);
-      await page.focus("#duration-combobox"); await page.keyboard.press("k");
+      await page.focus("#duration"); await page.keyboard.press(spare);
       assert.equal(await page.evaluate(() => window.__systemUI.state.threatCursor), cursor);
-      await page.locator("#map").press("k");
+      await page.locator("#map").press(spare);
       assert.notEqual(await page.evaluate(() => window.__systemUI.state.threatCursor), cursor);
       const normalZoom = await page.evaluate(() => {
         const ui = window.__systemUI; return ui.state.camera.radius / ui.state.view.rules.layerScales[ui.state.layer];
       });
-      await page.locator("#map").press("k");
+      await page.locator("#map").press(spare);
       assert.equal(await page.evaluate(() => window.__systemUI.state.layer), 1);
       assert.equal(await page.evaluate(() => {
         const ui = window.__systemUI; return ui.state.camera.radius / ui.state.view.rules.layerScales[ui.state.layer];

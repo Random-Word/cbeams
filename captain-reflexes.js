@@ -90,7 +90,7 @@
   const round = n => finite(n) ? +n.toFixed(3) : null;
   const kinds = { laneClearance: "fire-lane-blocked", launch: "protected-threat", ranging: "bearing-threat",
     payloadDefense: "payload-threat", steadyShield: "threat-bearing", protectedTerminal: "terminal-protection",
-    fireQuality: "fire-quality", coldHunter: "isolated-shot" };
+    fireQuality: "fire-quality", coldHunter: "isolated-shot", pickupEscape: "cargo-acquired" };
   // Timed cues hold their writes, re-plan at expiry and restore exact prior settings when quiet.
   const cueKinds = ["ranging", "payloadDefense", "steadyShield", "protectedTerminal", "fireQuality"];
   const spectralLaw = () => SpectralLawMod || globalThis.SpectralLaw || null;
@@ -105,7 +105,7 @@
     if (state?.cueEndsAt !== undefined) return { kind: "cue", at: state.cueEndsAt, threat: state.threat };
   };
   const kind = r => Object.keys(kinds).find(k => r?.[k]);
-  function validate(r, path = "response", rulesVersion = 21) {
+  function validate(r, path = "response") {
     const key = kind(r), c = r[key];
     if (!key) return;
     const fail = (field, message) => { throw Object.assign(new Error(message),
@@ -113,13 +113,14 @@
     const fields = {
       laneClearance: ["power", "maxSeconds", "cooldown", "maxCount", "allowFlightChange"],
       launch: ["protectedIds", "point", "rangeKm", "maxAgeSeconds", "horizon", "fuseRadius", "fuseMaxSigma", "fuseMaxAge", "arm", "armRange", "cooldown", "maxCount", "allowFlightChange"],
-      ranging: ["duration", "duty", "width", "active", "allowScheduleOverride", "allowCueOverride", "cooldown", "maxCount", "reacquire", "maxWidth", "groupIds"],
+      ranging: ["duration", "duty", "width", "active", "cooldown", "maxCount", "reacquire", "maxWidth", "groupIds", "reacquireOnly"],
       payloadDefense: ["band", "requireBands", "minConfidence", "rangeKm", "maxAgeSeconds", "minClosingKmS", "ttcaSeconds", "missKm",
         "laser", "shield", "evade", "power", "evadeSeconds", "duration", "cooldown", "maxCount", "allowFlightChange", "urgentThreatFallback", "uncertaintySigma", "weakPayloadFallback", "return"],
-      steadyShield: ["maxAgeSeconds", "rangeKm", "duration", "cooldown", "maxCount"],
+      steadyShield: ["maxAgeSeconds", "rangeKm", "duration", "cooldown", "maxCount", "posture", "facingOnly"],
+      pickupEscape: ["heading", "allowFlightChange", "maxCount"],
       protectedTerminal: ["width", "concealBands", "maxAgeSeconds", "power", "evadeSeconds", "cooldown", "maxCount", "allowFlightChange"],
       fireQuality: ["moduleIds", "contactIds", "probabilityFloor", "belowSeconds", "maxGapSeconds", "maxAgeSeconds",
-        "actions", "sensorModuleIds", "width", "allowCueOverride", "allowScheduleOverride", "lateral", "allyIds", "duration", "cooldown", "maxCount"],
+        "actions", "sensorModuleIds", "width", "lateral", "allyIds", "duration", "cooldown", "maxCount"],
       coldHunter: ["moduleIds", "sensorModuleIds", "contactIds", "isolationKm", "maxSigmaKm", "rangeKm",
         "minClosingKmS", "maxAgeSeconds", "allowSingleContact", "cooldown", "maxCount"],
     }[key];
@@ -129,6 +130,12 @@
       fail(key, `${key} requires when:'${kinds[key]}', empty orders and no other dynamic response/revert/rearm.`);
     const { reflexNumbers, lateralNumbers, fitsNumber, preparedResponse } = commands();
     const { required } = preparedResponse.properties[key];
+    if (key === "pickupEscape") {
+      if (c.heading !== undefined && !finite(c.heading)) fail("pickupEscape.heading", "Use finite world radians.");
+      if (typeof c.allowFlightChange !== "boolean" || c.maxCount !== 1)
+        fail("pickupEscape", "Supply boolean allowFlightChange and maxCount:1 (per pickup).");
+      return;
+    }
     for (const [field, limit] of Object.entries(reflexNumbers[key])) {
       if (c[field] === undefined && !required.includes(field) || key === "ranging" && field === "maxCount" && c[field] === null) continue;
       if (!fitsNumber(c[field], limit))
@@ -151,8 +158,6 @@
             new Set(c.actions).size !== c.actions.length ||
             c.actions.some(a => !["range", "face", "lateral", "next-target", "hold-fire", "ally-fix"].includes(a)))
           fail("fireQuality.actions", "Author 1–6 ordered actions: range, face, lateral, next-target, hold-fire, ally-fix.");
-        for (const flag of ["allowCueOverride", "allowScheduleOverride"])
-          if (typeof c[flag] !== "boolean") fail(`fireQuality.${flag}`, "Use an explicit boolean.");
         if (c.actions.includes("range")) ids("sensorModuleIds", true);
         if (c.actions.includes("ally-fix")) ids("allyIds", true);
         if (c.actions.includes("lateral")) {
@@ -199,7 +204,7 @@
     }
     if (key === "protectedTerminal") {
       const bands = spectralLaw()?.BANDS || [];
-      const max = rulesVersion >= 21 ? 7 : 3;
+      const max = 7;
       if (!Array.isArray(c.concealBands) || !c.concealBands.length || c.concealBands.length > max ||
           new Set(c.concealBands).size !== c.concealBands.length || c.concealBands.some(b => !bands.slice(0, 7).includes(b)))
         fail("protectedTerminal.concealBands", `Choose 1–${max} distinct module bands (no projection).`);
@@ -208,13 +213,15 @@
       if (c.groupIds !== undefined && (!Array.isArray(c.groupIds) || !c.groupIds.length || c.groupIds.length > 64 ||
           new Set(c.groupIds).size !== c.groupIds.length || c.groupIds.some(id => typeof id !== "string" || !id || id.length > 100)))
         fail("ranging.groupIds", "Name 1–64 distinct own sensor group IDs; omitted means any eligible group.");
-      if (c.allowCueOverride !== undefined && typeof c.allowCueOverride !== "boolean")
-        fail("ranging.allowCueOverride", "Use a boolean; schedule authority alone does not delegate commander cue replacement.");
       if (c.maxWidth !== undefined && c.maxWidth < c.width) fail("ranging.maxWidth", "Use a maximum at least as wide as width.");
       if (c.reacquire !== undefined && typeof c.reacquire !== "boolean") fail("ranging.reacquire", "Use a boolean.");
-      if (typeof c.active !== "boolean" || typeof c.allowScheduleOverride !== "boolean")
-        fail("ranging", "Set active and allowScheduleOverride booleans.");
+      if (c.reacquireOnly !== undefined && typeof c.reacquireOnly !== "boolean") fail("ranging.reacquireOnly", "Use a boolean.");
+      if (typeof c.active !== "boolean") fail("ranging.active", "Use a boolean.");
     }
+    if (key === "steadyShield" && c.posture !== undefined && !["steady", "laser-sync"].includes(c.posture))
+      fail("steadyShield.posture", "Choose steady or laser-sync.");
+    if (key === "steadyShield" && c.facingOnly !== undefined && typeof c.facingOnly !== "boolean")
+      fail("steadyShield.facingOnly", "Use a boolean.");
   }
   function pose(c, time) {
     const dt = time - c.epoch;
@@ -326,8 +333,8 @@
     if (!c.allowFlightChange) return { ...base, reason: "flight-not-authorised" };
     if (capturing(own)) return { ...base, reason: "capturing-lane-held" };
     return { ...base, orders: { flight: { mode: "strike", contactId: target.id, horizon: c.horizon,
-      ...(packet.public?.rules?.fusePolicy === "strike-armed-v1" ? { arm: c.arm ?? "immediate",
-        ...(c.armRange === undefined ? {} : { armRange: c.armRange }) } : {}),
+      arm: c.arm ?? "immediate",
+      ...(c.armRange === undefined ? {} : { armRange: c.armRange }),
       ...(c.fuseRadius === undefined ? {} : { fuseRadius: c.fuseRadius }),
       ...(c.fuseMaxSigma === undefined ? {} : { fuseMaxSigma: c.fuseMaxSigma }),
       ...(c.fuseMaxAge === undefined ? {} : { fuseMaxAge: c.fuseMaxAge }) } } };
@@ -365,19 +372,6 @@
       scope: "Current configured active fixed sectors only; auto/track/unknown windows are not proof of coverage. Angular coverage is not a detection guarantee.",
       ...(uncovered ? {} : { reason: "fixed-search-envelope-already-covered; narrow precision assistance" }) } };
   }
-  function commanderSensorCues(own) {
-    const hull = own.systems?.sensor || {}, owners = own.systemOwners?.sensor || {};
-    return (own.inventory || []).filter(m => m.type === "sensor" && m.hp > 0).flatMap(m => {
-      const group = hull.groups?.find(g => g.moduleIds?.includes(m.id));
-      const effective = { ...hull, ...group, ...m.mission };
-      const sources = [{ settings: m.mission, owner: m.missionOwners?.targetId, scope: "module" },
-        { settings: group, owner: owners.groups, scope: "group" }, { settings: hull, owner: owners.targetId, scope: "hull" }];
-      const cue = sources.find(s => s.settings && Object.hasOwn(s.settings, "targetId"));
-      const owner = cue?.owner || { kind: "commander", source: "configured-cue" };
-      return effective.mode === "track" && effective.targetId && owner.kind === "commander" ?
-        [{ moduleId: m.id, targetId: effective.targetId, scope: cue.scope, owner: copy(owner) }] : [];
-    });
-  }
   function acquisition(packet) {
     if (!(packet.contacts || []).some(c => finite(c.measuredNoise) && c.measuredNoise > 1)) return null;
     if (!ReceiverDiag?.receiverNoiseDiagnostic) return null;
@@ -404,17 +398,13 @@
     const scopedIds = c.groupIds ? new Set((groups || [{ id: "sensor-all", moduleIds: sensors.map(m => m.id) }])
       .filter(g => c.groupIds.includes(g.id)).flatMap(g => g.moduleIds)) : null;
     if (scopedIds && !scopedIds.size) return { ...base, reason: "authorized-sensor-group-unavailable",
-      recovery: "Inspect this hull's sensor groups and explicitly re-author groupIds after regroup; other groups remain protected." };
-    const protectedCues = c.allowCueOverride ? [] : commanderSensorCues(own).filter(cue => !scopedIds || scopedIds.has(cue.moduleId));
-    if (protectedCues.length) base.value = { ...(typeof base.value === "object" ? base.value : { incident: base.value }),
-      protectedCues: protectedCues.slice(0, 8), omittedCues: Math.max(0, protectedCues.length - 8) };
-    const protectedIds = new Set(protectedCues.map(cue => cue.moduleId));
-    const ids = sensors.filter(m => !protectedIds.has(m.id) && (!scopedIds || scopedIds.has(m.id))).map(m => m.id).sort();
-    const liveGroups = groups?.filter(g => g.moduleIds?.some(id => ids.includes(id)) &&
-      !g.moduleIds.some(id => protectedIds.has(id))) || [];
+      recovery: "Inspect this hull's sensor groups and explicitly re-author groupIds after regroup." };
+    const ids = sensors.filter(m => !scopedIds || scopedIds.has(m.id)).map(m => m.id).sort();
+    const liveGroups = groups?.filter(g => g.moduleIds?.some(id => ids.includes(id))) || [];
     const focused = (groups ? liveGroups : [sensor]).filter(g => g.mode === "track" && g.targetId &&
       !packet.bodies?.some(b => b.id === g.targetId) && !packet.intelligence?.friendly?.some(f => f.id === g.targetId));
     const resolve = id => Targeting.resolve(own, id, packet.contacts || [], packet.time);
+    const maxWidth = commands().normalizeArcWidth(c.maxWidth ?? 2 * Math.PI);
     let recovery = null;
     if (c.reacquire !== false) for (const group of focused) {
       const target = resolve(group.targetId);
@@ -424,8 +414,8 @@
         !(target.epoch > packet.time);
       const direction = delivered ? cueDirection(own, target, packet.time) : null;
       const width = group.width ?? 2 * Math.PI, stale = !delivered || packet.time - observed > 30;
+      if (c.reacquireOnly && width >= Math.PI - 1e-9) continue;
       if (!stale && direction?.sigma !== null && direction && direction.sigma <= width / 2 + 1e-9) continue;
-      const maxWidth = c.maxWidth ?? 2 * Math.PI;
       const required = stale || !direction || direction.sigma === null ? 2 * Math.PI : 2 * direction.sigma;
       const search = required > maxWidth + 1e-9 || stale || !direction || direction.sigma === null;
       recovery = { group, heading: search ? group.heading ?? 0 : direction.bearing,
@@ -434,36 +424,33 @@
         requiredWidth: required, maxWidth, search };
       break;
     }
+    if (c.reacquireOnly && !recovery) return { met: false, value: "no-stale-narrow-cue", threshold: "stale or uncertain narrow track" };
     if (recovery) Object.assign(base, { met: true, value: {
       cue: recovery.cue, reason: recovery.reason, requiredWidth: round(recovery.requiredWidth),
       width: round(recovery.width), maxWidth: round(recovery.maxWidth), detectionGuaranteed: false },
       threshold: "delivered cue exceeds aperture coverage; bounded reacquisition" });
     if (!base.met) return noise?.status === "jam-blocked" ? { ...base, reason: "jam-blocked",
       value: noise, recovery: noise.recovery } : base;
-    if (!ids.length || groups && !liveGroups.length || !groups && protectedIds.size)
-      return { ...base, reason: protectedCues.length ? "commander-cue-protected" : "no-live-sensor",
-        recovery: "Keep the explicit commander cue, task an independent sensor group, or explicitly delegate allowCueOverride:true. Schedule override is not cue override." };
-    const explicit = sensor.groups?.length || sensor.schedule ||
-      own.systemOwners?.sensor?.schedule?.kind === "commander" || own.systemOwners?.sensor?.groups?.kind === "commander";
-    if (explicit && !c.allowScheduleOverride) return { ...base, reason: "sensor-schedule-protected",
-      recovery: "Set ranging.allowScheduleOverride:true only to delegate this temporary sensor schedule override." };
-    const patch = { mode: "fixed", heading: recovery?.heading ?? b.bearing, width: recovery?.width ?? c.width, active: c.active,
-      targetId: null, schedule: { period: 2, duty: c.duty, phase: packet.time % 2 } };
+    if (!ids.length || groups && !liveGroups.length) return { ...base, reason: "no-live-sensor" };
+    const patch = { mode: "fixed", heading: recovery?.heading ?? b.bearing, width: recovery?.width ?? c.width, targetId: null,
+      ...(!c.reacquireOnly ? { active: c.active, schedule: { period: 2, duty: c.duty, phase: packet.time % 2 } } : {}) };
     if (recovery) patch.focusWidth = Math.min(Math.PI, patch.width);
     // Prefer the existing ranging group, leaving independent search groups unchanged.
     const selected = recovery?.group || (groups ? liveGroups.sort((a, b) => Number(b.mode === "track") - Number(a.mode === "track") ||
       Number(a.mode === "auto") - Number(b.mode === "auto") || a.id.localeCompare(b.id))[0] :
-      { ...sensor, id: "sensor-all", moduleIds: ids });
+      { ...sensor, id: "sensor-all", moduleIds: own.inventory.filter(m => m.type === "sensor").map(m => m.id) });
     if (!selected) return { ...base, reason: "no-installed-sensor-group" };
     const merged = commands().mergeMission(selected, patch);
     if (merged.focusWidth !== selected.focusWidth) patch.focusWidth = merged.focusWidth;
     if (recovery?.search) {
       const modules = (selected.moduleIds || ids).filter(id => ids.includes(id)).sort();
-      const search = complementarySearch(selected, liveGroups, { ...patch, width: c.width }, c.maxWidth ?? 2 * Math.PI,
+      const search = complementarySearch(selected, liveGroups, { ...patch, width: c.width }, maxWidth,
         Math.min(4, modules.length));
       const buckets = search.sectors.map(() => []);
       modules.forEach((id, i) => buckets[i % buckets.length].push(id));
       const used = new Set((groups || []).filter(g => g.id !== selected.id).map(g => g.id));
+      // Replacements must account for installed banks, including those that cannot emit.
+      buckets[0].push(...(selected.moduleIds || []).filter(id => !ids.includes(id)));
       const replacements = search.sectors.map((sector, i) => {
         const baseId = search.sectors.length === 1 ? selected.id || "sensor-all" : `${selected.id || "sensor-all"}-reacquire-${i + 1}`;
         let id = baseId, n = 1;
@@ -561,10 +548,10 @@
   }
   const moduleAuthority = (authority, type) => authority?.moduleMissions &&
     (!authority.moduleSystems || authority.moduleSystems.includes(type));
-  function shieldFacing(packet, bearing, authority) {
+  function shieldFacing(packet, bearing, authority, posture) {
     const own = packet.own, live = (own.inventory || []).filter(m => m.hp > 0);
     if (!live.some(m => m.type === "shield") || !authority?.systems?.includes("shield")) return null;
-    const armed = live.some(m => m.type === "laser");
+    const armed = posture !== "steady" && live.some(m => m.type === "laser");
     const hull = { enabled: true, strategy: armed ? "sync-open" : "steady", ...(armed ? { syncSystem: "laser" } : {}) };
     const modules = moduleAuthority(authority, "shield") ? live.filter(m => m.type === "shield" &&
       finite(({ ...own.systems?.shield, ...m.mission }).width)).map(m => [m.id, { ...hull, mode: "fixed", heading: round(bearing) }]) : [];
@@ -614,19 +601,17 @@
     const skipped = [];
     let orders = {};
     if (c.laser && live.some(m => m.type === "laser")) {
-      const explicit = explicitLaserTargets(own), ids = threats.map(t => t.id);
+      const ids = threats.map(t => t.id);
       if (!authority?.systems?.includes("laser")) skipped.push("laser-authority");
-      else if (explicit.length) {
-        const missing = explicit.filter(e => ids.some(id => !e.ids.includes(id)));
-        if (missing.length && !c.urgentThreatFallback) skipped.push("explicit-targets-protected");
-        else if (missing.length && !moduleAuthority(authority, "laser")) skipped.push("module-authority");
-        // Fallback keeps the commander's list first: listed targets still win while eligible.
-        else if (missing.length) orders = merge(orders, { moduleMissions: Object.fromEntries(missing.map(e =>
-          [e.moduleId, { targetIds: [...e.ids, ...ids.filter(id => !e.ids.includes(id))].slice(0, 64) }])) });
-      } else {
+      else if (c.urgentThreatFallback && !moduleAuthority(authority, "laser")) skipped.push("module-authority");
+      else {
         const list = [...new Set([...ids, ...tracks(packet, c.maxAgeSeconds).map(t => t.id)])].slice(0, 8);
         const laser = { enabled: true, mode: "track", targetIds: list, targetId: list[0] };
-        const modules = moduleAuthority(authority, "laser") ? live.filter(m => m.type === "laser" && m.mission).map(m => [m.id, { ...laser }]) : [];
+        const modules = c.urgentThreatFallback ? live.filter(m => m.type === "laser").flatMap(m => {
+          const current = commands().moduleSettings(own, m);
+          const prior = current.mode === "track" && (current.targetIds?.length ? current.targetIds : current.targetId ? [current.targetId] : null);
+          return prior ? [[m.id, { targetIds: [...new Set([...prior, ...ids])].slice(0, 64), targetId: prior[0] }]] : [];
+        }) : [];
         orders = merge(orders, { systems: { laser }, ...(modules.length ? { moduleMissions: Object.fromEntries(modules) } : {}) });
       }
     }
@@ -653,9 +638,7 @@
       interpretation: c.band === "any" && !c.requireBands?.length ? "closing enemy hypothesis; no payload identification" :
         c.requireBands?.length ? "possible payload; band combination is not payload identification" : "delivered spectral hypothesis" }, threats: threats.length,
       ...(skipped.length ? { skipped } : {}) };
-    if (!Object.keys(orders).length) return { ...result, reason: skipped.includes("explicit-targets-protected") ?
-      "explicit-targets-protected" : skipped[0] || "nothing-to-change",
-      ...(skipped.includes("explicit-targets-protected") ? { recovery: `Add ${top.id} to the laser targetIds, or set payload-defense urgentThreatFallback:true.` } : {}) };
+    if (!Object.keys(orders).length) return { ...result, reason: skipped[0] || "nothing-to-change" };
     return { ...result, orders, cue: true, duration: c.duration, partial: true,
       ...(orders.flight ? c.return ? { payloadReturn: true } : { temporaryFlight: true, flightDuration: c.evadeSeconds } : {}) };
   }
@@ -682,11 +665,11 @@
       type === "deceiver" ? { effect: "conceal", mode: "fixed", width: c.width, signalTargetId: "self",
         schedule: { period: 2, duty: 1, phase: 0 },
         concealBands: copy(c.concealBands), projectBands: null,
-        ...(packet.public?.rules?.version >= 21 ? { allocation: "manual" } : {}), ...(finite(bearing) ? { heading: bearing } : {}),
+        ...(({ allocation: "manual" })), ...(finite(bearing) ? { heading: bearing } : {}),
         ...(own.systems?.deceiver?.groups?.length ? { groups: own.systems.deceiver.groups.map(g => ({ ...copy(g),
           effect: "conceal", mode: "fixed", width: c.width, signalTargetId: "self", schedule: { period: 2, duty: 1, phase: 0 },
           concealBands: copy(c.concealBands), projectBands: null,
-          ...(packet.public?.rules?.version >= 21 ? { allocation: "manual" } : {}),
+          ...(({ allocation: "manual" })),
           ...(finite(bearing) ? { heading: bearing } : {}) })) } : {}) } : { enabled: false };
     const modules = Object.fromEntries(live.filter(m => types.includes(m.type) && m.mission).map(m =>
       [m.id, Object.fromEntries(Object.entries(systems[m.type]).filter(([k]) => k !== "groups"))]));
@@ -723,9 +706,44 @@
     const base = { met: !!source, value: source ? { source: source.id, bearing: round(source.bearing) } : "no-fresh-threat-bearing",
       threshold: `fire<=30s else track<=${c.maxAgeSeconds}s,<=${c.rangeKm}km` };
     if (!base.met) return base;
-    const part = shieldFacing(packet, source.bearing, packet.standingOrders?.authority);
+    const authority = packet.standingOrders?.authority;
+    const part = c.facingOnly ? shieldHeading(own, source.bearing, authority) :
+      shieldFacing(packet, source.bearing, authority, c.posture);
+    if (c.facingOnly && !part) return { ...base, reason: "no-enabled-shield-facing" };
     if (!part) return { ...base, reason: "shield-authority" };
     return { ...base, threat: { id: source.id, bearing: round(source.bearing) }, orders: part, cue: true, duration: c.duration };
+  }
+  function shieldHeading(own, bearing, authority) {
+    if (!authority?.systems?.includes("shield") || !moduleAuthority(authority, "shield")) return null;
+    const modules = (own.inventory || []).filter(m => m.type === "shield" && m.hp > 0 &&
+      (m.mission?.enabled ?? own.systems?.shield?.enabled) !== false &&
+      finite(({ ...own.systems?.shield, ...m.mission }).width))
+      .map(m => [m.id, { mode: "fixed", heading: round(bearing) }]);
+    return modules.length ? { moduleMissions: Object.fromEntries(modules) } : null;
+  }
+  const cargoSlots = own => (own.cargoModules || []).map(c => typeof c === "string" ? c : c.moduleId).filter(Boolean);
+  const escaping = own => (own.flight?.mode === "sequence" ?
+    own.flight.legs?.[own.flightProgress?.index ?? 0]?.mode : own.flight?.mode) === "escape";
+  const pickupPending = (own, last) => (own.layer ?? 0) === 0 && !escaping(own) &&
+    cargoSlots(own).some(id => !last?.pickupSlots?.includes(id));
+  function pickupEscape(r, packet, review) {
+    const c = r.pickupEscape, own = packet.own, slots = cargoSlots(own);
+    const met = pickupPending(own, review.responses?.[r.id]);
+    const base = { met, value: slots.length, threshold: "new own occupied capture slot in layer 0; once per pickup" };
+    if (!met) return base;
+    if (!c.allowFlightChange) return { ...base, reason: "flight-not-authorised" };
+    if (!["capture", "drive"].every(type => own.inventory?.some(m => m.hp > 0 && m.type === type)))
+      return { ...base, reason: "operational-capture-and-drive-required" };
+    const radial = Math.atan2(own.y, own.x), headings = c.heading !== undefined ? [c.heading] : [radial];
+    if (c.heading === undefined) for (let i = 1; i < 18; i++) headings.push(radial + i * Math.PI / 36, radial - i * Math.PI / 36);
+    const heading = headings.find(angle => (packet.bodies || []).every(b => {
+      const dx = b.x - own.x, dy = b.y - own.y;
+      const ux = Math.cos(angle), uy = Math.sin(angle), ahead = Math.max(0, dx * ux + dy * uy);
+      return Math.hypot(dx - ahead * ux, dy - ahead * uy) > b.radius;
+    }));
+    return heading === undefined ? { ...base, reason: "no-body-clear-outward-heading",
+      recovery: "Keep current flight and plot a body-clear departure from the carrier." } :
+      { ...base, orders: { flight: { mode: "escape", heading: wrap(heading) } } };
   }
   const measuredAt = c => c.measurementEpoch ?? c.measurement?.epoch ?? c.provenance?.observedAt ?? c.epoch;
   const contactMatches = (c, ids) => !ids?.length || ids.some(id => Targeting.matches(c, id));
@@ -755,7 +773,7 @@
     if (!changed.size) return null;
     const source = own.systems?.sensor?.groups?.length ? copy(own.systems.sensor.groups) :
       [{ policy: "coverage", focusWidth: .7, ...copy(own.systems?.sensor || {}),
-        id: "captain-search", name: "Search", moduleIds: live.map(m => m.id) }];
+        id: "captain-search", name: "Search", moduleIds: own.inventory.filter(m => m.type === "sensor").map(m => m.id) }];
     for (const g of source) delete g.groups;
     const used = new Set(source.map(g => g.id)), groups = [];
     for (const g of source) {
@@ -826,15 +844,10 @@
       }
       if (action === "range") {
         const sensors = (own.inventory || []).filter(m => m.hp > 0 && m.type === "sensor" && c.sensorModuleIds.includes(m.id));
-        const protectedIds = new Set(commanderSensorCues(own).map(x => x.moduleId));
-        const permitted = sensors.filter(m => c.allowCueOverride || !protectedIds.has(m.id));
         if (!fireAuthority(c, packet, "sensor")) skipped.push("ranging-authority");
-        else if (!permitted.length) skipped.push(sensors.length ? "commander-cue-protected" : "no-live-sensor");
-        else if (!c.allowScheduleOverride && permitted.some(m => {
-          const s = commands().moduleSettings(own, m); return s.schedule || own.systems?.sensor?.groups?.length;
-        })) skipped.push("commander-schedule-protected");
-        else orders = sensorOrders(own, permitted.map(m => m.id),
-          { mode: "track", targetId: top.target.id, active: true, width: c.width, focusWidth: c.width });
+        else if (!sensors.length) skipped.push("no-live-sensor");
+        else orders = sensorOrders(own, sensors.map(m => m.id),
+          { mode: "track", targetId: top.target.id, active: true, schedule: null, width: c.width, focusWidth: c.width });
       }
       if (action === "lateral") {
         const b = c.lateral, a = own.acceleration * b.power, displacement = .5 * a * b.seconds ** 2;
@@ -924,34 +937,26 @@
         recovery: review.responses[r.id].schemaSuspension.recovery };
     const cue = expiry?.kind === "cue" ? expiry : undefined;
     const result = ({ laneClearance: lane, launch, ranging, payloadDefense, steadyShield, protectedTerminal,
-      fireQuality, coldHunter })[k](r, packet, review, flightSubject, cue), c = r[k];
-    const last = review.responses?.[r.id] || {}, count = last.count || 0;
-    const cooldown = finite(last.at) ? Math.max(0, c.cooldown - (packet.time - last.at)) : 0;
+      fireQuality, coldHunter, pickupEscape })[k](r, packet, review, flightSubject, cue), c = r[k];
+    const last = review.responses?.[r.id] || {}, count = k === "pickupEscape" ?
+      Number(!result.met && cargoSlots(packet.own).some(id => last.pickupSlots?.includes(id))) : last.count || 0;
+    const cooldown = finite(last.at) ? Math.max(0, (c.cooldown ?? 0) - (packet.time - last.at)) : 0;
     const authority = packet.standingOrders?.authority;
     // Per-part authority is resolved inside the payload/shield planners.
     if (result.orders && !["payloadDefense", "steadyShield", "protectedTerminal", "fireQuality", "coldHunter"].includes(k) && (k === "ranging" ? !authority?.systems?.includes("sensor") :
-      !authority?.flightModes?.includes(k === "launch" ? "strike" : "burn"))) result.reason = "authority-denied";
+      !authority?.flightModes?.includes(k === "launch" ? "strike" : k === "pickupEscape" ? "escape" : "burn"))) result.reason = "authority-denied";
     // A held cue keeps one engagement: a moved bearing, a new threat or expiry with the threat still
     // present extends it (no count/cooldown), retaining the original pre-response settings.
     const held = !["ranging", "fireQuality"].includes(k) && cue && result.orders;
     if (held && !result.orders.flight && cue.at > packet.time + 1e-8 && cue.threat?.id === result.threat?.id &&
         Math.abs(wrap(cue.threat?.bearing - result.threat?.bearing)) <= .15) result.reason = "response-active";
     else if (held) result.extension = true;
-    else if (!["protectedTerminal", "coldHunter"].includes(k) && c.maxCount !== null && count >= c.maxCount) result.reason = "count-exhausted";
+    else if (!["protectedTerminal", "coldHunter", "pickupEscape"].includes(k) && c.maxCount !== null && count >= c.maxCount) result.reason = "count-exhausted";
     else if (!["protectedTerminal", "coldHunter"].includes(k) && cooldown > 1e-8) result.reason = "cooldown";
     if (k === "coldHunter" && result.orders) delete result.reason;
     if (k === "laneClearance" && activeFlight(flightSubject, "evasion") || ["ranging", "fireQuality"].includes(k) && cue?.at > packet.time)
       result.reason = "response-active";
     if (result.reason) delete result.orders;
-    if (["ranging", "fireQuality"].includes(k) && [result.reason, ...(result.skipped || [])]
-      .some(reason => ["commander-cue-protected", "sensor-schedule-protected"].includes(reason))) {
-      const routes = commands().responseWriteRoutes(packet.own, r).filter(route => route.status === "shadowed");
-      if (routes.length) {
-        result.rejectedWrites = routes.slice(0, 4).map(row => ({ ...row, code: "CAPTAIN_WRITE_SHADOWED" }));
-        if (!result.orders) result.writeBlock = { code: "CAPTAIN_WRITE_SHADOWED", reason: "write-shadowed",
-          rows: routes.slice(0, 4), omitted: Math.max(0, routes.length - 4) };
-      }
-    }
     if (k === "launch" && result.reason) {
       const gates = {
         cooldown: [round(cooldown), 0],
@@ -1011,7 +1016,7 @@
     const cached = own.captainClocks || own.captain?.clocks;
     const clocks = cached?.at === at ? cached : Orders.clocks(own, at, program, review, rules);
     const fraction = Orders.shieldReserve(own, rules)?.fraction ?? null, trend = review.reactions?.shieldTrend;
-    const dt = at - (trend?.at ?? at), rate = dt >= 1 && fraction !== null ?
+    const dt = at - (trend?.time ?? trend?.at ?? at), rate = dt >= 1 && fraction !== null ?
       (trend.fraction - fraction) / dt : null;
     const drain = rate !== null ? { shield: fraction, drainPerSecond: rate,
       secondsToEmpty: rate > 0 ? fraction / rate : null } : review.reactions?.shieldDrain;
@@ -1024,10 +1029,12 @@
       if (!resolved) {
         if (r.cover) {
           const state = review.reactions?.cover?.[r.id] || {};
-          candidate = Orders.coverOrders(r, { ...packet, standingOrders: program }, copy(state), drain);
+          const projected = copy(state);
+          candidate = Orders.coverOrders(r, { ...packet, standingOrders: program }, projected, drain, review.reactions?.shieldBankTrend);
           if (!candidate && state.phase === "withdraw" && state.hasSavedFlight && r.cover.resume &&
               at - (state.lastBeamAt ?? -Infinity) > r.cover.clearSeconds) candidate = { flight: true };
-          value = fraction; threshold = `reserve<${r.cover.reserveFraction}; quiet=${r.cover.clearSeconds}s`; met = !!candidate;
+          value = projected.gate?.reserve ?? null;
+          threshold = `reserve<${r.cover.reserveFraction}; quiet=${r.cover.clearSeconds}s`; met = !!candidate;
         }
         else if (r.when === "shield-low") { value = Orders.shieldReserve(own, rules, r.shieldBasis)?.fraction ?? null; threshold = `<${r.shieldBelow}`; met = value !== null && value < r.shieldBelow; }
         else if (r.when === "shield-draining") {
@@ -1067,45 +1074,47 @@
       const cooldown = resolved?.cooldown ?? Math.max(0, (r.evasion ? r.evasion.cooldown : r.rearm?.cooldownSeconds || 0) -
         (at - (r.evasion ? evasion?.startedAt ?? -Infinity : last.at ?? -Infinity)));
       const remaining = resolved?.remaining ?? (r.evasion ? Math.max(0, r.evasion.maxCount - (evasion?.count || 0)) : null);
-      const work = Orders.objectiveWork(own, at), holdSite = r.whileExtracting === "hold" && work.length > 0;
+      const work = Orders.objectiveWork(own, at), skipSite = r.whileExtracting === "never" && work.some(row => row.active),
+        holdSite = r.whileExtracting === "hold" && work.length > 0;
       const writes = holdSite ? "hold site; no flight write; shields toward delivered fire if configured" :
         r.fireQuality ? `named modules only: ${r.fireQuality.actions.join(",")}; temporary fields restore` :
         r.coldHunter ? "named lasers: engage only on isolated eligible shot, otherwise withhold; named sensors passive before first fire" :
         r.laneClearance ? "rated lateral burn; resume flight/clocks" : r.launch ? "strike target; ordinary fuse" :
         r.ranging ? "sensor group cue; timed restore" : r.protectedTerminal ? "passive/cold systems+target-facing concealment; jink only on own fire/damage" :
         r.payloadDefense ? `${[r.payloadDefense.laser && "laser track threat", r.payloadDefense.shield && "shield face", r.payloadDefense.evade && "rated burn"].filter(Boolean).join("+")}; timed restore` :
-        r.steadyShield ? "shield face threat; timed restore" : r.evasion ? "rated lateral burn; resume flight/clocks" :
+        r.steadyShield ? "shield face threat; timed restore" : r.pickupEscape ? "outward escape on own confirmed pickup; no automatic return" :
+        r.evasion ? `rated ${r.evasion.direction === "away" ? "open-range" : "lateral"} burn; ${r.evasion.return === false ? "no automatic return" : "resume flight/clocks"}` :
         r.escape ? `flight: authored escape${r.escape.return ? "; validated saved-flight return" : "; no automatic return"}` :
         Object.entries(candidate || {}).flatMap(([k, v]) => k === "systems" || k === "moduleMissions" ?
           Object.entries(v).flatMap(([id, fields]) => Object.keys(fields).map(field => `${id}.${field}`)) : [k]).join("+") || "none";
       const held = capturing(packet.own) && !r.payloadDefense?.return ? "capture held: departure burn withheld while capturing (payload-defense return:{…} explicitly permits withdrawal/return)" : null;
       const preserves = holdSite ? "flight/capture/coupling clocks,unnamed systems" :
         r.protectedTerminal ? "saved strike/clocks,fuse rules; burn disarms and resumed strike re-arms normally" :
-        r.payloadDefense ? (r.payloadDefense.evade ? `${r.payloadDefense.return ? Orders.returnLabel(r.payloadDefense.return) :
-          held || "evade burn interrupts flight, then restores it with clocks"},explicit laser lists` :
-        "flight/capture/clocks,explicit laser lists") : r.steadyShield ? "flight/capture/clocks,lasers,sensors" : r.launch ? "systems/fuse rules" : r.laneClearance ? `${held || "lateral burn, then flight/clocks restored"},systems` :
+        r.payloadDefense ? `${r.payloadDefense.evade ? r.payloadDefense.return ? Orders.returnLabel(r.payloadDefense.return) :
+          held || "evade burn interrupts flight, then restores it with clocks" : "flight/capture/clocks"}${
+          !r.payloadDefense.laser ? ",laser settings" : r.payloadDefense.urgentThreatFallback ? ",existing laser priority" : ""}` :
+        r.steadyShield ? "flight/capture/clocks,lasers,sensors" : r.launch ? "systems/fuse rules" : r.laneClearance ? `${held || "lateral burn, then flight/clocks restored"},systems` :
         r.escape?.return ? `${Orders.returnLabel(r.escape.return)}; unnamed systems/module tasks` :
-        r.evasion || candidate?.flight || r.escape ? "unnamed systems" : "flight/capture/clocks,unnamed systems";
+        r.evasion || candidate?.flight || r.escape || r.pickupEscape ? "unnamed systems" : "flight/capture/clocks,unnamed systems";
       const gate = last.schemaSuspension ? "schema-suspended" : last.strikeSuspension ? "strike-suspended" :
         r.when === "contact-band" && r.orders?.flight?.mode === "strike" && !target ?
           Orders.strikePolicy(r).binding === "designated" ? "designated-contact-does-not-qualify" : "strike-trigger-needs-range" :
-        resolved?.reason || (evasion?.active ? "response-active" : remaining === 0 ? "count-exhausted" :
+        resolved?.reason || (skipSite ? "active-site-work-held" : evasion?.active ? "response-active" : remaining === 0 ? "count-exhausted" :
         cooldown > 1e-8 ? "cooldown" : latching ? "rearm-pending" : (resolved?.met ?? met) === null ? "current-value-unavailable" : null);
       return { id: r.id, trigger: r.when, ...(r.when === "shield-low" ? { basis: r.shieldBasis || "aggregate" } : {}),
         clocks: { at: clocks.at, flight: clocks.flight, capture: clocks.capture, response: clocks.responses.find(c => c.responseId === r.id) || null },
         value: resolved?.value ?? value, threshold: resolved?.threshold ?? threshold,
         met: resolved?.met ?? met, wouldFire: !last.schemaSuspension && !last.strikeSuspension &&
           !!(resolved ? resolved.orders : met && !gate), writes, preserves,
-        ...(resolved?.writeBlock ? { writeBlock: resolved.writeBlock } : {}),
         ...(r.coldHunter ? { engagement: { eligible: !!resolved?.met,
           action: resolved?.orders ? resolved.fireEngage ? "engage" : "withhold" : "retain",
           reason: resolved?.predicate?.condition || resolved?.reason } } : {}),
         ...(strike ? { strike: { policy: Orders.strikePolicy(r), boundContactId: target?.id ?? candidate?.flight?.contactId ?? null,
           failures: last.strikeFailures || 0, suspension: last.strikeSuspension || null } } : {}),
         ...(work.length && (r.evasion || r.escape || r.cover?.withdrawal) ? { objectivePreview: {
-          whileExtracting: r.whileExtracting || "depart", flight: holdSite ? "hold-site" : "departure-if-authorized",
-          couplingLost: holdSite ? 0 : work.every(w => finite(w.coupling)) ? Math.max(...work.map(w => w.coupling)) : null,
-          excavation: holdSite ? "continues" : "pauses outside site geometry; progress retained",
+          whileExtracting: r.whileExtracting || "depart", flight: holdSite || skipSite ? "hold-site" : "departure-if-authorized",
+          couplingLost: holdSite || skipSite ? 0 : work.every(w => finite(w.coupling)) ? Math.max(...work.map(w => w.coupling)) : null,
+          excavation: holdSite || skipSite ? "continues" : "pauses outside site geometry; progress retained",
           attendance: "Own work only; future contest, other workers and safety overrides are not guaranteed." } } : {}),
         cooldown, cooldownSeconds: r.evasion?.cooldown ?? r[kind(r)]?.cooldown ?? r.rearm?.cooldownSeconds ?? null,
         remaining, lastAt: last.triggeredAt ?? last.at ?? null, lastOutcome: last.outcome || (last.at !== undefined ? "applied" : null),
@@ -1146,5 +1155,5 @@
   }
   const patternDispatch = (w, S, at, fleetSettled) => w.patterns ?
     PatternLinksMod.prepare(w, S, at, fleetSettled) : undefined;
-  return { kinds, kind, cueKinds, validate, plan, trace, rehearsal, card, capturing, beam, cueDirection, acquisition, payloadThreats, payloadDefaults, payloadThreshold, explicitLaserTargets, commanderSensorCues, sensorOrders, patternDispatch };
+  return { kinds, kind, cueKinds, validate, plan, trace, rehearsal, card, capturing, beam, cueDirection, acquisition, payloadThreats, payloadDefaults, payloadThreshold, explicitLaserTargets, sensorOrders, patternDispatch, cargoSlots, escaping, pickupPending };
 });

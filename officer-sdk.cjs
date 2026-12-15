@@ -4,9 +4,11 @@ const { fail } = require("./captain-transport.cjs");
 const { ResultStore } = require("./officer-context.cjs");
 const { transientConversations, validateReceiver, sameReceiver } = require("./officer-session.cjs");
 const { serveTools } = require("./officer-acp.cjs");
+const { geminiWireSchema } = require("./provider-schema.cjs");
 const { atomicJSON, readJSON, privateDirectory, lock } = require("./durable-store.cjs");
 const Play = require("./play-state.js");
 const SDK_VERSION = "1.0.22", RUNTIME_VERSION = "1.0.98";
+const SDK_CLEANUP_TIMEOUT_MS = 5000;
 const digest = value => crypto.createHash("sha256").update(value).digest("hex");
 const modelDiagnosticId = id => typeof id === "string" && id.length <= 64 &&
   /^(?:auto$|(?:claude|gpt|gemini|grok|deepseek|mai)-[a-z0-9]|o[1-9](?:-|$))/.test(id) &&
@@ -31,10 +33,12 @@ function sdkError(error) {
     if (Array.isArray(item.errors)) queue.push(...item.errors.slice(0, Math.max(0, 32 - queue.length)));
   }
   const text = messages.join("\n"), codeText = codes.join(" ");
+  const authText = text.replace(/\binvalid request body\b/ig, "");
+  const invalidBody = authText !== text;
   const authentication = statuses.some(s => s === 401 || s === 403) ||
     codes.some(c => /^(?:401|403|HTTP[_-]40[13]|UNAUTHENTICATED|UNAUTHORIZED|FORBIDDEN|PERMISSION_DENIED|AUTH(?:ENTICATION)?_(?:ERROR|FAILED|REJECTED)|TOKEN_(?:INVALID|EXPIRED))$/i.test(String(c))) ||
-    /\b(?:401|403|unauthorized|forbidden)\b|not authenticated|(?:authentication|authorization|credentials?) (?:failed|rejected|denied|expired|required)|invalid.{0,20}(?:token|credentials?)|(?:token|credentials?) (?:invalid|expired|revoked)/i.test(text);
-  const configuration = authentication || /\b(?:EACCES|EPERM|ENOSPC|EROFS|EIO)\b/.test(codeText + "\n" + text) ||
+    /\b(?:401|403|unauthorized|forbidden)\b|not authenticated|(?:authentication|authorization|credentials?) (?:failed|rejected|denied|expired|required)|invalid.{0,20}(?:token|credentials?)|(?:token|credentials?) (?:invalid|expired|revoked)/i.test(authText);
+  const configuration = authentication || invalidBody || /\b(?:EACCES|EPERM|ENOSPC|EROFS|EIO)\b/.test(codeText + "\n" + text) ||
     /invalid schema for function|method not found|unsupported|invalid param|permission denied|access denied|model (?:not found|does not exist|is not available)/i.test(text) ||
     codes.some(c => [-32600, -32601, -32602, "EACCES", "EPERM", "ENOSPC", "EROFS", "EIO",
       "MODEL_NOT_FOUND", "INVALID_MODEL", "UNSUPPORTED_MODEL", "INVALID_ARGUMENT"].includes(c));
@@ -49,6 +53,7 @@ function sdkError(error) {
           statuses.some(s => s === 429 || s >= 500 && s <= 599) ||
             /temporar(?:y|ily)|overloaded|service unavailable|rate limit/i.test(text) ? "provider" : "unknown";
   return Object.assign(fail(configuration ? "CAPTAIN_CONFIGURATION" : "CAPTAIN_TRANSPORT", configuration ?
+    invalidBody && !authentication ? "SDK provider rejected the request body; check the model and tool schema before resuming the same session." :
     "SDK authentication or configuration was rejected; operator repair required without replacing the session." :
     "SDK runtime operation failed; retain the existing session and reconcile uncertain actions."),
   { diagnostic: { category, ...(rootCode ? { rootCode } : {}) } });
@@ -131,30 +136,55 @@ async function hashRuntime() {
     sdkHash: digest(await fs.readFile(require.resolve("@github/copilot-sdk"))),
     runtimeHash: digest(await fs.readFile(binary)), nativeHash: digest(await fs.readFile(native)) };
 }
+async function trySDKCleanup(fn) {
+  let timer;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(fn).then(() => true, () => false),
+      new Promise(resolve => { timer = setTimeout(resolve, SDK_CLEANUP_TIMEOUT_MS, false); }),
+    ]);
+  } finally { clearTimeout(timer); }
+}
 function copilotSDK({ model, reasoningEffort, agentFile, environment = async () => ({}), sessionDirectory,
-  namespace = "ship", maxToolCalls = 16, operationTimeoutMs = 120000,
+  namespace = "ship", maxToolCalls = 16, operationTimeoutMs = 120000, idleTimeoutMs = 360000,
   createClient, runtimeInfo = installedRuntime } = {}) {
   if (typeof model !== "string" || !model || typeof agentFile !== "string" ||
-      !/^[a-z][a-z0-9_-]{0,31}$/.test(namespace) || !Number.isSafeInteger(maxToolCalls) || maxToolCalls < 1 ||
+      !/^[a-z][a-z0-9_-]{0,31}$/.test(namespace) ||
+      maxToolCalls !== null && (!Number.isSafeInteger(maxToolCalls) || maxToolCalls < 1) ||
       !Number.isSafeInteger(operationTimeoutMs) || operationTimeoutMs < 1 ||
       reasoningEffort !== undefined && !["low", "medium", "high", "xhigh", "max"].includes(reasoningEffort))
-    throw fail("CAPTAIN_CONFIGURATION", "SDK requires an explicit model, persona and finite operation/tool budgets.");
+    throw fail("CAPTAIN_CONFIGURATION", "SDK requires an explicit model and persona, a finite operation budget, and a null or positive integer tool budget.");
+  if (idleTimeoutMs !== null && idleTimeoutMs !== Infinity &&
+      (!Number.isSafeInteger(idleTimeoutMs) || idleTimeoutMs < 0 || idleTimeoutMs > 2147483647))
+    throw fail("CAPTAIN_CONFIGURATION", "SDK idle timeout must be a nonnegative timer interval in milliseconds, null or Infinity.");
   const persona = personaText(require("node:fs").readFileSync(agentFile, "utf8"));
   const promptHash = digest(persona), personaHash = digest(require("node:fs").readFileSync(agentFile));
   const providerId = `copilot-sdk:${model}:${promptHash}${reasoningEffort ? `:${reasoningEffort}` : ""}`;
   if (!sessionDirectory) return transientConversations({
     id: providerId, version: "3",
     create: directory => copilotSDK({ model, reasoningEffort, agentFile, environment, sessionDirectory: directory,
-      namespace, maxToolCalls, operationTimeoutMs, createClient, runtimeInfo }),
+      namespace, maxToolCalls, operationTimeoutMs, idleTimeoutMs, createClient, runtimeInfo }),
   });
   const cwd = path.resolve(sessionDirectory);
+  const wireSchemas = /^gemini-/i.test(model) ? new WeakMap() : null;
+  const describeSchema = wireSchemas ? schema => {
+    if (!schema || typeof schema !== "object") return schema;
+    if (!wireSchemas.has(schema)) wireSchemas.set(schema, geminiWireSchema(schema, { objectRoot: true }));
+    return wireSchemas.get(schema);
+  } : undefined;
   let warm, running, cancel;
-  async function dispose() {
+  async function dispose(boundedCleanup = false) {
     const old = warm; warm = undefined;
     if (!old) return;
     try {
-      await old.session?.disconnect().catch(() => {});
-      await old.client?.stop();
+      const disconnect = async () => {
+        await old.session?.disconnect().catch(() => {});
+        await old.client?.stop();
+      };
+      if (!boundedCleanup) await disconnect();
+      // An unresponsive runtime can also wedge its graceful shutdown RPCs.
+      else if (!await trySDKCleanup(disconnect) && old.client?.forceStop)
+        await trySDKCleanup(() => old.client.forceStop());
       await old.checkpoint?.();
     } finally {
       await old.unlock();
@@ -167,6 +197,7 @@ function copilotSDK({ model, reasoningEffort, agentFile, environment = async () 
       if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 180000))
         throw fail("CAPTAIN_CONFIGURATION", "SDK invocation budget must be within 1–180000 ms.");
       const budgetMs = timeoutMs ?? operationTimeoutMs, startedAt = Date.now();
+      const idleMs = idleTimeoutMs === null || idleTimeoutMs === Infinity ? 0 : Math.min(idleTimeoutMs, budgetMs);
       const timing = invocationTiming(!!warm);
       let modelRounds = 0;
       if (running) throw fail("STORE_LOCKED", "This SDK conversation already has an active invocation.");
@@ -183,19 +214,37 @@ function copilotSDK({ model, reasoningEffort, agentFile, environment = async () 
             { diagnostic: { category: "configuration", reasoningEffort: { ...effort } } });
       };
       const inflight = new Set(), usage = [];
-      const bounded = async fn => {
+      let resetIdle, aborting;
+      const bounded = async (fn, watchIdle = false) => {
         activeSignal.throwIfAborted();
-        let abort;
+        let abort, idleTimer;
         try {
           sameReceiver(warm?.saved, receiverId);
           return await Promise.race([Promise.resolve().then(fn), new Promise((_, reject) => {
             abort = () => reject(fail("CAPTAIN_ABORTED", "SDK operation cancelled or timed out."));
             activeSignal.addEventListener("abort", abort, { once: true });
-            if (activeSignal.aborted) abort();
+            if (activeSignal.aborted) return abort();
+            if (watchIdle && idleMs) {
+              resetIdle = () => {
+                clearTimeout(idleTimer);
+                // A local callback owns the wait until the last callback completes.
+                if (!inflight.size) idleTimer = setTimeout(() => reject(Object.assign(
+                  fail("CAPTAIN_TRANSPORT", "SDK stream stalled: no events before the idle timeout."),
+                  { diagnostic: { category: "timeout", reason: "sdk-idle-timeout" } })), idleMs);
+              };
+              resetIdle();
+            }
           })]);
-        } finally { activeSignal.removeEventListener("abort", abort); }
+        } finally {
+          activeSignal.removeEventListener("abort", abort);
+          if (watchIdle) { resetIdle = undefined; clearTimeout(idleTimer); }
+        }
       };
-      const abort = () => { timing.abort(); warm?.session?.abort().catch(() => {}); };
+      const abortSession = () => {
+        const session = warm?.session;
+        if (session) return aborting ??= trySDKCleanup(() => session.abort());
+      };
+      const abort = () => { timing.abort(); void abortSession(); };
       const timingSnapshot = () => timing.snapshot({ usage, calls: bridge?.calls, rounds: modelRounds,
         host: typeof hostTiming === "function" ? hostTiming() : undefined });
       activeSignal.addEventListener("abort", abort, { once: true });
@@ -255,7 +304,7 @@ function copilotSDK({ model, reasoningEffort, agentFile, environment = async () 
           callbackTools = callbacks();
           await bounded(() => w.session.setTools(callbackTools));
           liveRefresh = true;
-        });
+        }, describeSchema);
         bridge.setDeadline(Math.min(Number.isFinite(deadlineAt) ? deadlineAt : Infinity, startedAt + budgetMs), startedAt, hostClock);
         const callbacks = () => bridge.schemas.map(schema => ({
           name: `${namespace}-${schema.name}`, description: schema.description, parameters: schema.inputSchema,
@@ -279,7 +328,9 @@ function copilotSDK({ model, reasoningEffort, agentFile, environment = async () 
               } catch { return { resultType: "failure", textResultForLlm: '{"code":"CAPTAIN_ABORTED","message":"Invocation ended; return control."}' }; }
             })();
             inflight.add(task);
-            task.then(() => { inflight.delete(task); timing.toolEnd(); }, () => { inflight.delete(task); timing.toolEnd(); });
+            resetIdle?.();
+            const finishTool = () => { inflight.delete(task); timing.toolEnd(); resetIdle?.(); };
+            task.then(finishTool, finishTool);
             return task;
           },
         }));
@@ -307,6 +358,7 @@ function copilotSDK({ model, reasoningEffort, agentFile, environment = async () 
           await w.checkpoint();
         } else await bounded(() => w.session.setTools(callbackTools));
         unsubscribe = w.session.on(event => {
+          resetIdle?.();
           if (event.type === "assistant.turn_start") {
             modelRounds++;
             Object.values(tools).find(tool => tool.thinking)?.thinking.modelTurn();
@@ -335,13 +387,13 @@ function copilotSDK({ model, reasoningEffort, agentFile, environment = async () 
             } });
         confirmEffort(current);
         timing.enter("model");
-        const result = await bounded(() => w.session.sendAndWait({
-          prompt: `${w.saved.briefed ? prompt : `${publicBriefing}\n\n${prompt}`}\n${
-            bridge.budgetText(`${namespace}-`)}` }, budgetMs));
+        const sendAndWait = prompt => bounded(() => w.session.sendAndWait({ prompt }, budgetMs), true);
+        const result = await sendAndWait(`${w.saved.briefed ? prompt : `${publicBriefing}\n\n${prompt}`}\n${
+          bridge.budgetText(`${namespace}-`)}`);
         await Promise.allSettled([...inflight]);
         // Captain decisions only; commander turns have their own incomplete-turn handling.
         const reminder = namespace === "ship" ? bridge.completionReminder(`${namespace}-`) : null;
-        const final = reminder ? await bounded(() => w.session.sendAndWait({ prompt: reminder }, budgetMs)) : result;
+        const final = reminder ? await sendAndWait(reminder) : result;
         if (reminder) await Promise.allSettled([...inflight]);
         bridge.check();
         if (reasoningEffort) {
@@ -393,9 +445,9 @@ function copilotSDK({ model, reasoningEffort, agentFile, environment = async () 
           reasoningEffort: { ...effort },
           ...(bridge ? { toolCalls: [...bridge.calls] } : {}), usage: [...usage], timing: timingSnapshot(),
           ...(error.actualTools ? { actualTools: error.actualTools, expectedTools: error.expectedTools } : {}) };
-        await warm?.session?.abort().catch(() => {});
+        const abortAcknowledged = await abortSession();
         await Promise.allSettled([...inflight]);
-        await dispose();
+        await dispose(error.diagnostic?.reason === "sdk-idle-timeout" || abortAcknowledged === false);
         throw error;
       } finally {
         activeSignal.removeEventListener("abort", abort);

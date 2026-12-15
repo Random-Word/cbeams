@@ -13,7 +13,7 @@ function systems(heading) {
   };
 }
 function world({ tactical = false, scenario } = {}) {
-  const w = S.create(1573, 73, { budget: 25, rulesVersion: 17, ...(scenario ? { scenario } : {}) });
+  const w = S.create(1573, 73, { budget: 25, rulesVersion: 21, ...(scenario ? { scenario } : {}) });
   for (const side of ["a", "b"]) {
     const plan = S.observe(w, side).plan;
     const skirmish = scenario === "skirmish-v2", spacing = skirmish ? side === "a" ? 10 : 200 : 7500;

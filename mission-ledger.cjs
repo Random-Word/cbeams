@@ -59,6 +59,14 @@ function plan(current, stacks, project, operation, provenance = {}, constraint, 
   return { next, base, owners, stacks: Object.keys(rows).length ? rows : undefined, repaired };
 }
 
+// A materialized hull order is not an independently authored module order.
+function inheritModuleOwners(row, operation, provenance, fields, keep = []) {
+  if (!operation.add) for (const field of Object.keys(row.owners))
+    if (!Object.hasOwn(provenance || {}, field) && !Object.hasOwn(fields || {}, field) &&
+        !row.stacks?.[field]?.layers.length && !keep.includes(field)) row.owners[field] = undefined;
+  return row;
+}
+
 // Walk the standing order and each ownership boundary, not just the published order.
 // Cross-field fallbacks belong to the layer that made them necessary.
 function repairReferences(base, next, rows, provenance, owners, { type, target, group, moved = false, baseOwner }) {
@@ -110,13 +118,14 @@ function repairReferences(base, next, rows, provenance, owners, { type, target, 
     };
     const bad = (id, field) => typeof id === "string" && target && !target(id, field);
     if (target) {
-      const badSingle = bad(raw.targetId, "targetId"), badSignal = bad(raw.signalTargetId, "signalTargetId");
+      const radioMoves = moved && type === "deceiver" && (raw.effect === "jam" || raw.effect === "project");
+      const badSingle = bad(raw.targetId, "targetId"), badSignal = !radioMoves && bad(raw.signalTargetId, "signalTargetId");
       const usable = raw.targetIds?.some(id => bad(id, "targetIds")) ? raw.targetIds.filter(id => !bad(id, "targetIds")) : raw.targetIds;
       const lost = badSingle || badSignal || usable !== raw.targetIds;
       const id = badSingle ? usable?.[0] ?? null : raw.targetId;
       if (raw.targetIds !== undefined) write("targetIds", usable?.length ? usable : null);
       if (raw.targetId !== undefined) write("targetId", id);
-      if (raw.signalTargetId !== undefined) write("signalTargetId", badSignal ? "self" : raw.signalTargetId);
+      if (raw.signalTargetId !== undefined) write("signalTargetId", badSignal || radioMoves ? "self" : raw.signalTargetId);
       const uncued = lost && !id && !usable?.length;
       if (raw.mode !== undefined) write("mode", uncued && (raw.mode === "track" || moved) ?
         type === "navigation" ? "coast" : type === "sensor" ? (moved ? "off" : "auto") :
@@ -408,5 +417,5 @@ function assertSupported(world) {
   }
 }
 
-module.exports = { plan, has, sameOwner, flightResponse, flightUnder, flightBelow, ownsSavedFlight, reviseFlight, syncFlightProgress, constrainSensor, constrainField, reindex, remoteTargets, hasIssuer, issued, responseDeadline, responseExpiry, responseOwners, responseLifecycle,
+module.exports = { plan, inheritModuleOwners, has, sameOwner, flightResponse, flightUnder, flightBelow, ownsSavedFlight, reviseFlight, syncFlightProgress, constrainSensor, constrainField, reindex, remoteTargets, hasIssuer, issued, responseDeadline, responseExpiry, responseOwners, responseLifecycle,
   queueRetirement, assertSupported, restoreIndex: indexFor };

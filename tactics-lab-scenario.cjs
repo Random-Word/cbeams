@@ -188,7 +188,7 @@ async function engage(config, seed) {
         firstTracks[receiverId] = at;
     };
     for (const q of contacts) {
-      const group = config.rulesVersion >= 20 && Bubbles.groupFor(world.contactBubbles, q.ownerId);
+      const group = Bubbles.groupFor(world.contactBubbles, q.ownerId);
       if (group) for (const member of group.members) accept(q, world.contactBubbles.ids[member]);
       else accept(q, q.ownerId);
     }

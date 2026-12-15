@@ -10,15 +10,27 @@ function picture(world, ownerId) {
 
 function deliverContact(world, contact) {
   const intel = picture(world, contact.ownerId);
-  intel.contacts[contact.id] = { ...contact };
-  Fleet.storeContact(intel, intel.contacts[contact.id]);
-  intel.evidenceRevision = (intel.evidenceRevision || 0) + 1;
+  Fleet.setContact(intel, contact.id, { deliveredAt: contact.epoch, ...structuredClone(contact) });
 }
 
 function removeContact(world, ownerId, id) {
-  const intel = picture(world, ownerId);
-  delete intel.contacts[id];
-  intel.evidenceRevision = (intel.evidenceRevision || 0) + 1;
+  Fleet.deleteContact(picture(world, ownerId), id);
 }
 
-module.exports = { deliverContact, removeContact };
+function replaceDeliveredContacts(world, side, contacts) {
+  Fleet.settleBubbles(world);
+  const receivers = new Map(world.ships.filter(ship => ship.side === side).map(ship => [ship.id, {
+    intel: Fleet.ensure(ship), layer: ship.layer,
+  }]));
+  for (const intel of new Set(Array.from(receivers.values(), r => r.intel)))
+    for (const id of Object.keys(intel.contacts)) Fleet.deleteContact(intel, id);
+  for (const contact of contacts) {
+    const receiver = receivers.get(contact.ownerId);
+    if (receiver) Fleet.setContact(receiver.intel, contact.id, {
+      layer: receiver.layer, deliveredAt: contact.epoch, ...structuredClone(contact),
+    });
+  }
+  world.intel[side].contacts = contacts;
+}
+
+module.exports = { deliverContact, removeContact, replaceDeliveredContacts };

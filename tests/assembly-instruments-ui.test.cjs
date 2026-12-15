@@ -1,4 +1,5 @@
 "use strict";
+const { findMapObject } = require("./helpers/browser.cjs");
 const { launch } = require("./helpers/browser.cjs");
 const test = require("node:test"), assert = require("node:assert/strict"), fs = require("node:fs/promises"), path = require("node:path");
 const { createGameServer } = require("../game-server.cjs");
@@ -121,7 +122,7 @@ test("assembly split → shared entry drag keeps distinct hulls deployable and p
     await page.locator("#redoFleet").click();
     assert.deepEqual(await assembly(page), next, "redo restores the original edit");
   }
-  await page.click("#zoomIn");
+  await page.locator("#map").press("+");
   const zoomedCamera = (await assembly(page)).camera;
   await page.click("#fitSelection");
   assert.notDeepEqual((await assembly(page)).camera, zoomedCamera, "explicit Fit still works");
@@ -472,7 +473,6 @@ test("Relic Run keeps count drafts per hull and clears them on last-module trans
   await page.getByRole("spinbutton", { name: "Sensor count" }).fill("9");
   await page.locator("#assemblyDoctrine-combobox").click();
   await page.locator('[role="listbox"]:visible [role="option"]').filter({ hasText: "Silent Knives" }).click();
-  await page.locator("#loadAssemblyDoctrine").click();
   await ready.waitFor();
   assert.match(await live.innerText(), /Module count edits cancelled: fleet replaced/);
   assert.match(await lead.innerText(), /Knife Carrier/);
@@ -618,14 +618,13 @@ test("Relic Run assembly undoes and redoes successive refunds on a 13-drive hull
   c.setupBudget = 125; await openMatch(c);
   await page.locator("#assemblyDoctrine-combobox").click();
   await page.locator('[role="listbox"]:visible [role="option"]').filter({ hasText: "Silent Knives" }).click();
-  await page.locator("#loadAssemblyDoctrine").click();
   await page.locator('[data-vessel="a-1"]').click();
   await page.locator('[data-source="a-1"][data-module="drive"]').first().click();
   await page.mouse.move(1000, 970);
   const count = page.getByRole("spinbutton", { name: "Drive count" }), minus = page.getByRole("button", { name: "Remove one drive" });
   assert.equal(await count.inputValue(), "13");
   const note = page.locator(".kit-purchase-note:visible");
-  assert.equal(await note.innerText(), "Above the 8-per-ship purchase limit: assemble by transfer or merge.");
+  assert.match(await note.innerText(), /8\/ship buy cap.*transfer\/merge/i);
   assert.equal(await count.getAttribute("aria-describedby"), await note.getAttribute("id"));
   await round4(page, "relic-13-drive-purchase-note");
   await minus.focus(); await page.keyboard.press("Space"); await page.keyboard.press("Space");
@@ -757,7 +756,8 @@ test("sealed assembly controls stay focusable with reasons and cannot mutate har
   const purchase = page.locator('[data-palette="drive"]');
   await page.waitForFunction(() => window.__systemUI.state.view.submitted && !window.__systemUI.state.busy);
   const sealedButton = page.locator("#deploy");
-  assert.match(await sealedButton.innerText(), /Fleet sealed · waiting for opponent/);
+  assert.match(await sealedButton.innerText(), /Fleet sealed/);
+  assert.match(await sealedButton.getAttribute("aria-description"), /wait for the opponent/i);
   assert.equal(await sealedButton.getAttribute("aria-disabled"), "true");
   await page.locator("#map").focus();
   await page.mouse.move(900, 600);
@@ -910,15 +910,17 @@ test("instrument combobox keyboard, mouse, live native options and edge placemen
   assert.ok(popup.x >= 0 && popup.y >= 0 && popup.x + popup.width <= 1920 && popup.y + popup.height <= 1080);
   await page.keyboard.press("Home"); await page.keyboard.press("Enter");
   assert.equal(await page.inputValue("#speed"), "1");
-  await openMatch(c); await page.locator("#mapObject-combobox").click();
-  const gateways = await page.locator('.instrument-listbox:not([hidden]) [role="option"]').evaluateAll(es =>
-    es.filter(e => e.textContent.startsWith("Gateway ")).map(e => e.textContent));
-  assert.ok(gateways.length); assert.ok(gateways.every(text => /^Gateway L1↔L2 · sector [1-8] · (inner|middle|outer)$/.test(text)));
-  assert.doesNotMatch(gateways.join(" "), /gate-/);
+  await openMatch(c); await page.locator("#openQuickFind").click();
+  await page.locator("#quickFind").fill("gateway");
+  const gateways = await page.locator('#quickFindResults [role="option"]').evaluateAll(es =>
+    es.map(e => ({ name: e.textContent, id: e.dataset.id })));
+  assert.ok(gateways.length);
+  assert.ok(gateways.every(({ name, id }) =>
+    /^Gateway L1↔L2 · sector [1-8] · (inner|middle|outer)$/.test(name) && id.startsWith("gate-")));
   await page.keyboard.press("Escape");
-  const id = await page.locator("#mapObject option").evaluateAll(es => es.find(e => e.value.startsWith("gate-")).value);
-  await page.selectOption("#mapObject", id);
-  assert.equal(await page.inputValue("#mapObject"), id, "the public gateway ID remains the command-facing option value");
+  const { id } = gateways[0];
+  await findMapObject(page, id);
+  assert.equal(await page.evaluate(() => window.__systemUI.state.picked), id);
 }));
 
 test("assembly leaders disappear when their public map endpoint is off-canvas", { skip: !chromium }, async () => withPage("leaders", async (page, c) => {
@@ -988,7 +990,8 @@ test("double-click and H look through public gateways without selection or comma
   assert.equal((await assembly(page)).camera.radius, before.camera.radius);
   const bindings = await page.locator("#shortcutOptions [data-key]").evaluateAll(es => Object.fromEntries(es.map(e => [e.dataset.key, e.value.toLowerCase()])));
   assert.equal(new Set([...Object.values(bindings), "v"]).size, Object.keys(bindings).length + 1);
-  assert.equal(bindings.viewGateway, "h"); assert.equal(bindings.regroup, "g"); assert.equal(bindings.dock, "d");
+  assert.equal(bindings.viewGateway, "h"); assert.equal(bindings.regroup, "g");
+  assert.equal(bindings.dock, "k"); assert.equal(bindings.laserPick, "d");
   await page.keyboard.press("Shift+V");
   assert.equal(await page.locator("#vectorDialog").isVisible(), true, "Shift+V opens vector precision even over a gateway");
   assert.equal(await page.evaluate(() => window.__systemUI.state.layer), gateway.from);
@@ -1007,7 +1010,8 @@ test("double-click and H look through public gateways without selection or comma
   await page.waitForFunction(() => window.__systemUI?.state.view?.phase === "deployment");
   const migrated = await page.locator("#shortcutOptions [data-key]").evaluateAll(es => Object.fromEntries(es.map(e => [e.dataset.key, e.value.toLowerCase()])));
   assert.equal(migrated.fit, "h", "adding gateway and docking shortcuts preserves existing customized keys");
-  assert.equal(migrated.dock, "d"); assert.equal(migrated.viewGateway, "k");
+  assert.notEqual(migrated.viewGateway, "v");
+  assert.equal(migrated.laserPick, "d");
   assert.equal(migrated.threats, bindings.threats, "gateway migration preserves the threat shortcut");
   assert.equal(new Set([...Object.values(migrated), "v"]).size, Object.keys(migrated).length + 1);
   assert.equal(await page.locator('[data-overlay="evidence"]').isChecked(), false, "migration preserves explicit overlay choices");

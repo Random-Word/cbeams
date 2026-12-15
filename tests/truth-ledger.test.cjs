@@ -82,7 +82,9 @@ test("coarse native seams report skipped cadence ticks and nearest real state ra
   t.after(async () => { await store.close(); await fs.rm(dir, { recursive: true, force: true }); });
   const sink = store.open({ matchId: id }), w = world();
   S.attachTruthLedger(w, sink); sink.accept(w);
-  await S.advance(w, 60); sink.accept(w); await store.flush();
+  S.moveShips(w, 30); S.afterStep(w, 30);
+  S.moveShips(w, 30); S.afterStep(w, 30);
+  sink.accept(w); await store.flush();
   const ledger = path.join(dir, "truth", id), samples = [];
   for await (const r of readLedger(ledger)) if (r.kind === "state" && r.reason === "cadence") samples.push(r);
   assert.ok(samples.some(r => r.scheduledAt === 10 && r.time === 30 && r.skippedTicks === 2));
@@ -210,7 +212,7 @@ test("archive extraction projects verified checkpoint tokens and explicitly inte
     if (turn === 10) w.ships[0].inventory[0].hp = 0;
     const generation = `checkpoint-00000000-0000-0000-0000-${String(turn).padStart(12, "0")}`;
     const filename = generation + ".world.tokens.gz";
-    const info = await writeSnapshot(path.join(root, filename), w, { gzip: true });
+    const info = await writeSnapshot(path.join(root, filename), S.clone(w), { gzip: true });
     const manifest = { format: "cbeams-planning-checkpoint", version: 1, status: "published", matchId: id,
       buildId: "a".repeat(64), stateHash: hashJSON(w), time: w.time, turn, mode: "strategic", phase: "planning",
       generation, world: { ...info, filename }, physical: null };

@@ -9,7 +9,7 @@ function starters(seeds = [1573, 73129, 27319, 41, 97, 31415, 92653, 2026]) {
   const enemy = () => [hull("gun-1", { drive: 8, sensor: 2, laser: 3, shield: 1 }, Math.PI),
     hull("gun-2", { drive: 8, sensor: 2, laser: 3, shield: 1 }, Math.PI)];
   const base = (id, hypothesis, a, b, geometry = {}) => ({ version: 1, id, hypothesis, seeds,
-    case: { rulesVersion: 19, duration: 120, geometry: { range: 1200, spacing: 40, ...geometry },
+    case: { rulesVersion: 21, duration: 120, geometry: { range: 1200, spacing: 40, ...geometry },
       sides: { a: { fleet: a }, b: { fleet: b } } } });
   const concentration = base("concentration", "Does splitting the same 39 points of hardware improve a lone heavy's fight against a concentrated 46-point pair?",
     [hull("heavy", { drive: 17, sensor: 2, laser: 4, shield: 3 }, 0)], enemy());
@@ -32,7 +32,8 @@ function starters(seeds = [1573, 73129, 27319, 41, 97, 31415, 92653, 2026]) {
     hull("gun-2", { drive: 6, laser: 2, shield: 1 }, 0)] } } } }];
   const gate = { doctrine: "in-reach", reviewSeconds: 5,
     authority: { flightModes: [], systems: ["laser"], moduleMissions: true, moduleSystems: ["laser"] },
-    doctrines: [{ id: "in-reach", source: `(s)=>{const ready=s.contacts.some(c=>c.layer===s.own.layer&&c.ranged&&c.age<=8&&c.range<=2000);return s.merge({systems:{laser:{enabled:ready}}},s.modules("laser").map(m=>m.set({enabled:ready})));}` }] };
+    doctrines: [{ id: "in-reach", description: "Enable lasers when a fresh same-layer ranged contact is within 2,000 km; hold fire otherwise.",
+      source: `(s)=>{const ready=s.contacts.some(c=>c.layer===s.own.layer&&c.ranged&&c.age<=8&&c.range<=2000);return s.merge({systems:{laser:{enabled:ready}}},s.modules("laser").map(m=>m.set({enabled:ready})));}` }] };
   const fire = base("fire-discipline", "Does an explicit captain 2000 km range gate improve on ordinary weapons-free during a closing encounter? Current runtime may already enforce reach.",
     [hull("gun", { drive: 12, sensor: 3, laser: 4, shield: 3 }, 0)],
     [hull("gun", { drive: 12, sensor: 3, laser: 4, shield: 3 }, Math.PI)],
@@ -49,7 +50,7 @@ function starters(seeds = [1573, 73129, 27319, 41, 97, 31415, 92653, 2026]) {
   return [concentration, shield, sensing, fire, probe];
 }
 async function main(args) {
-  if (args.includes("--help")) return console.log("node tactics-lab-starter.cjs --out NEW_DIR [--workers 1..8]\nFive controlled hypotheses, two variants each, eight paired seeds (80 engagements); v19 control.");
+  if (args.includes("--help")) return console.log("node tactics-lab-starter.cjs --out NEW_DIR [--workers 1..8]\nFive controlled hypotheses, two variants each, eight paired seeds (80 engagements).");
   const options = {};
   for (let i = 0; i < args.length; i += 2) {
     if (!["--out", "--workers"].includes(args[i]) || !args[i + 1] || options[args[i]]) throw new Error("Use --out NEW_DIR [--workers 1..8]");

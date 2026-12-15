@@ -6,7 +6,7 @@ const { launch } = require("../helpers/browser.cjs");
 const { createContext } = require("./helpers.cjs"), { report } = require("./report.cjs");
 const { collectNotices, checkWarnings, planDiagnostics } = require("./warnings.cjs");
 const names = ["deployment-assembly", "deployment-keyboard", "deployment-arc-positions", "deployment-solver", "planning-select-and-plot", "layer-navigation", "capture-timeline",
-  "gateway-transit-continue", "relay-guard-prototype", "intercept-verbs", "orbit-altitude-drag", "orbit-hazard-recovery", "regroup-split-merge", "regroup-keyboard", "meetup-continue-split", "time-scrubber", "emergency-power"];
+  "gateway-transit-continue", "intercept-verbs", "orbit-altitude-drag", "orbit-hazard-recovery", "regroup-split-merge", "regroup-keyboard", "meetup-continue-split", "time-scrubber", "emergency-power"];
 const root = path.resolve(__dirname, "../..");
 function playwright() {
   try { return require(process.env.PLAYWRIGHT || "playwright"); }
@@ -113,7 +113,7 @@ async function run(options = {}) {
         s.screenshots = ctx.screenshots; s.durationMs = now();
         await context.close();
         const file = `${name}.webm`; await video.saveAs(path.join(out, file)); await video.delete(); s.video = file;
-        await report(out, manifest);
+        await report(out, manifest, options);
       }
     }
     manifest.status = manifest.scenarios.every(s => s.status === "passed") ? "passed" : "failed";
@@ -121,7 +121,7 @@ async function run(options = {}) {
   finally {
     if (browser) await browser.close();
     await new Promise(resolve => server.close(resolve));
-    await report(out, manifest);
+    await report(out, manifest, options);
   }
   return { ...manifest, out };
 }

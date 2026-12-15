@@ -11,12 +11,12 @@ function experimentTiming({ playMinutes = 60, debriefMinutes = 5 } = {}, now = D
   return { playDeadline: new Date(playEnd).toISOString(), debriefDeadline: new Date(debriefEnd).toISOString() };
 }
 
-// AI experiments default to the Standard planning clock (45 min bank + 90 s per boundary); ordinary matches stay
-// untimed. An explicit planningClock (including null for untimed) is preserved.
+// AI experiments default to a 20 min planning bank with a 90 s increment. Ordinary matches stay untimed by default.
+// An explicit planningClock (including null for untimed) is preserved.
 function experimentMatchOptions(options = {}) {
   if (!options || typeof options !== "object" || Array.isArray(options)) throw new Error("Match options must be an object.");
-  return Object.hasOwn(options, "planningClock") ? { ...options } :
-    { ...options, planningClock: { ...require("./planning-clock.cjs").PRESETS.standard } };
+  return { automatedSides: ["a", "b"], ...options, ...(!Object.hasOwn(options, "planningClock") &&
+    { planningClock: { ...require("./planning-clock.cjs").PRESETS.experiment } }) };
 }
 
 async function runIndependentMatches(games, { runPlayer, readStatus, stopPlayer, finishAbandoned, report }) {

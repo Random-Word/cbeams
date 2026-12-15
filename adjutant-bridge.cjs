@@ -3,11 +3,11 @@
 const http = require("node:http");
 const { createHash, randomBytes, timingSafeEqual } = require("node:crypto");
 const { createAdjutantService } = require("./adjutant-service.cjs");
-const { CHAT_BODY_LIMIT, MATCH_ID, bearer, fail, loopback, readBody } = require("./adjutant-http.cjs");
+const { CHAT_BODY_LIMIT, MATCH_ID, bearer, fail, loopback, readBody, messageText, wantsEventStream, streamChat, disconnectSignal } = require("./adjutant-http.cjs");
 
 const DEFAULT_CORS = ["http://127.0.0.1:*", "http://localhost:*"];
 const STATUS = "/api/adjutant/status", CHAT = "/api/adjutant/chat",
-  RESET = "/api/adjutant/reset", TTS = "/api/adjutant/tts";
+  RESET = "/api/adjutant/reset", STEER = "/api/adjutant/steer", INTERRUPT = "/api/adjutant/interrupt", TTS = "/api/adjutant/tts";
 const patterns = new Set(DEFAULT_CORS);
 const digest = value => createHash("sha256").update(value).digest();
 
@@ -76,7 +76,7 @@ function createAdjutantBridge({ port = 8788, allowOrigin, token = randomBytes(32
         if (!isAllowedOrigin(origin, allowed)) throw fail(403, "ADJUTANT_BRIDGE_ORIGIN", "This browser origin is not allowed.");
         res.setHeader("Access-Control-Allow-Origin", origin);
       }
-      const route = req.url, expected = route === STATUS ? "GET" : [CHAT, RESET, TTS].includes(route) ? "POST" : null;
+      const route = req.url, expected = route === STATUS ? "GET" : [CHAT, RESET, STEER, INTERRUPT, TTS].includes(route) ? "POST" : null;
       if (!expected) throw fail(404, "ADJUTANT_BRIDGE_ROUTE", "Unknown Adjutant bridge endpoint.");
       if (req.method === "OPTIONS") {
         if (!origin || req.headers["access-control-request-method"] !== expected)
@@ -92,7 +92,11 @@ function createAdjutantBridge({ port = 8788, allowOrigin, token = randomBytes(32
       if (closing) throw fail(503, "ADJUTANT_CLOSING", "Adjutant bridge is shutting down.");
       if (route === STATUS) return send(200, { mode: "remote-bridge", ...await adjutant.capability() });
       const body = await readBody(req, route === CHAT ? CHAT_BODY_LIMIT : undefined);
-      if (route === TTS) return send(200, await adjutant.synthesizeSpeech(body), "audio/mpeg");
+      if (route === TTS && !origin && !req.headers["sec-fetch-site"] && body.matchId === undefined) {
+        const signal = disconnectSignal(res);
+        signal.throwIfAborted();
+        return send(200, await adjutant.synthesizeSpeech(body, { signal }), "audio/mpeg");
+      }
       const { serverUrl, playerToken, matchId, message, uiContext, screenshot } = body;
       const base = allowedServer(serverUrl, allowed);
       if (typeof matchId !== "string" || !MATCH_ID.test(matchId) ||
@@ -101,14 +105,15 @@ function createAdjutantBridge({ port = 8788, allowOrigin, token = randomBytes(32
       const disconnected = new AbortController();
       res.once("close", () => { if (!res.writableFinished) disconnected.abort(); });
       const endpoint = `${base}/api/system/matches/${matchId}`, scope = digest(base).toString("hex");
-      const request = async (action = "", input) => {
+      const request = async (action = "", input, signal = disconnected.signal) => {
         let response;
+        const post = input !== undefined;
         try {
           response = await fetch(action ? `${endpoint}/${action}` : endpoint, {
-            method: action ? "POST" : "GET", redirect: "error", cache: "no-store",
-            signal: AbortSignal.any([disconnected.signal, AbortSignal.timeout(60000)]),
-            headers: { Authorization: `Bearer ${playerToken}`, ...(action ? { "Content-Type": "application/json" } : {}) },
-            ...(action ? { body: JSON.stringify(input) } : {}),
+            method: post ? "POST" : "GET", redirect: "error", cache: "no-store",
+            signal: AbortSignal.any([signal, disconnected.signal, AbortSignal.timeout(60000)]),
+            headers: { Authorization: `Bearer ${playerToken}`, ...(post ? { "Content-Type": "application/json" } : {}) },
+            ...(post ? { body: JSON.stringify(input) } : {}),
           });
         } catch { throw fail(502, "ADJUTANT_UPSTREAM", "Could not reach the approved game URL."); }
         const result = await upstreamJSON(response);
@@ -122,14 +127,31 @@ function createAdjutantBridge({ port = 8788, allowOrigin, token = randomBytes(32
       const observation = await request();
       if (observation?.matchId !== matchId || !["a", "b"].includes(observation?.side))
         throw fail(403, "ADJUTANT_PLAYER", "The game did not return this player's private observation.");
+      if (route === TTS) {
+        if (!observation.voiceAvailable) throw fail(403, "TTS_NOT_PLAYER", "Adjutant speech requires live human-controlled play.");
+        disconnected.signal.throwIfAborted();
+        return send(200, await adjutant.synthesizeSpeech(body, { signal: disconnected.signal }), "audio/mpeg");
+      }
       const { side } = observation;
       if (route === RESET) { await adjutant.reset(matchId, side, scope); return send(200, { status: "ok" }); }
+      if (route === INTERRUPT) return send(200, await adjutant.interrupt?.({ matchId, side, scope }) ?? { status: "idle" });
+      if (route === STEER) {
+        if (!adjutant.steer) throw fail(501, "ADJUTANT_STEER_UNSUPPORTED", "This Adjutant session does not support live steering.");
+        return send(200, await adjutant.steer({ matchId, side, scope, message }));
+      }
       let first = observation;
-      return send(200, await adjutant.chat({ matchId, side, scope, message, uiContext, screenshot, adapter: {
-        getObservation: () => { if (!first) return request(); const value = first; first = undefined; return value; },
-        validate: input => request("validate", input), preview: input => request("preview", input),
-        ballistic: input => request("ballistic", input),
-      } }));
+      const input = { matchId, side, scope, message, uiContext, screenshot, adapter: {
+        getObservation: signal => { if (!first) return request("", undefined, signal); const value = first; first = undefined; return value; },
+        validate: (body, signal) => request("validate", body, signal), preview: (body, signal) => request("preview", body, signal),
+        ballistic: (body, signal) => request("ballistic", body, signal),
+        getOrderHistory: signal => request("order-history", undefined, signal).catch(error => {
+          if (error.status === 404) return { available: false, rows: [] };
+          throw error;
+        }),
+      } };
+      if (!wantsEventStream(req)) return send(200, await adjutant.chat(input));
+      messageText(message);
+      return await streamChat(res, adjutant, input, disconnected.signal);
     } catch (error) {
       const status = Number.isInteger(error.status) && error.status >= 400 && error.status < 600 ? error.status : 500;
       send(status, { error: status === 500 ? "Adjutant bridge request failed." : error.message,

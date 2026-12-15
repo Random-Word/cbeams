@@ -1,4 +1,5 @@
 "use strict";
+const { findMapObject } = require("../../helpers/browser.cjs");
 const { planning, selectShip } = require("./common.cjs");
 const flight = c => c.page.evaluate(() => window.__systemUI.state.groups[0]?.flight);
 module.exports = {
@@ -60,7 +61,7 @@ module.exports = {
       c.assert.ok(own.own.some(s => s.inventory.some(m => Number.isFinite(m.burnedOutAt))), "a drive burned out");
       const id = own.own.find(s => s.inventory.some(m => Number.isFinite(m.burnedOutAt))).id;
       if (!await c.page.evaluate(id => window.__systemUI.state.selected.has(id), id)) {
-        await c.page.selectOption("#mapObject", id);
+        await findMapObject(c.page, id);
       }
       await c.click("#fitSelection");
       c.assert.match(await c.page.textContent("#selectedHeat"), /BURNT OUT/);

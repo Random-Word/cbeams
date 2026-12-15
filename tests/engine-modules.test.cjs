@@ -190,7 +190,7 @@ test("Fleet.settleBubbles binds, rebinds, and releases optional bubbleFields cle
     inventory: [{ id: `${id}-m`, type: "sensor", hp: 100 }] });
   const a = mkShip("a-1", 0);
   const b = mkShip("a-2", 500000);
-  const w = { time: 0, rulesVersion: 20, ships: [a, b] };
+  const w = { time: 0, rulesVersion: 21, ships: [a, b] };
   Fleet.settleBubbles(w);
   const picA = Fleet.receiverPicture(a);
   const picB = Fleet.receiverPicture(b);
@@ -272,7 +272,7 @@ test("standalone system-formation and captain-mutual-aid APIs work in fresh proc
   const S = require("../system-model.js");
   const C = require("../captain-model.js");
   const O = require("../captain-orders.js");
-  const rw = S.create(1573, 12, { rulesVersion: 19 });
+  const rw = S.create(1573, 12, { rulesVersion: 21 });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, rw.entryBearings[side], rw.arrival);
     plan.speed = 0; plan.ships = plan.ships.slice(0, 1);

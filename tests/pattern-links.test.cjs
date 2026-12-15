@@ -194,7 +194,7 @@ test("commander settings win and physical transfers do not confer pattern author
   w.time += 10;
   LocalFleet.step(w, 10, S.RULES);
   S.applyCommands(w, "a", { ...F.standing(w, "a"), reconfigure: [
-    { kind: "transfer", shipId: ne.id, targetId: other.id, moduleIds: [sensor] },
+    { kind: "dock", shipId: ne.id, targetId: other.id, moduleIds: [sensor] },
   ] }, options);
   lead.inventory.find(m => m.type === "shield").hp = 0;
   nw.inventory.find(m => m.type === "laser").hp = 0;

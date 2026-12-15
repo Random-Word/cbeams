@@ -8,22 +8,49 @@ const { cli: systemAiCli, parseDeadline } = require("./system-ai-client.cjs");
 const protocol = "cbeams-player-debrief/1";
 const strikeHistoryLimit = 3;
 const terminalReasons = ["complete", "time_limit", "experiment_budget", "decision_limit", "error", "opponent_stopped", "defect_reported"];
-const playerBrief = `cbeams: command your fleet in a fictional 2D relic-retrieval game.
-OBJECTIVE: use this match's actual objective, budget, rulesVersion, public sites and arrival constraints below. Public starting sites reveal no current occupancy or mobile cargo. Capture modules each hold one relic; extra modules add capacity, not excavation speed. Extraction scores cargo, not the hull. At a configured time limit, extractions decide first, then destroyed opposing hardware points (warheads zero), else draw.
-UNITS AND EVIDENCE: local layer km, km/s, radians, simulated seconds. Gateways connect adjacent layers and retain local velocity; cargo cannot translate. Only own state and delivered evidence are available. Keep measurement age, arrival time and uncertainty distinct. Bearing-only is not range; absent/stale evidence is not an empty site. Emitted pulses and transient light never confirm hits or kills. Weapons-free and hold-fire follow this match's targeting law; get_rules combat supplies it.
-DEPLOYMENT: intelPlan names which hulls or sensors will observe the opponent, where and when. Use assemble to stage the fleet, then validate, record fleet_fit and seal.
-PLANNING: review losses, threats, drift and reserves. First seal requires hypotheses:[{claim,test?}] (1–3 current opponent hypotheses). Test for disproof without risking the mission; without coverage, silence proves nothing. Omit to keep; after material change revise or affirm hypothesesStill:true. Use continue_orders to retain all orders, or orders with changes:[{hulls:[own IDs],actions:[{action,...operands}]}] and continueRest:true to keep unedited hulls' orders. Set stage:true to edit a draft for preview instead. Duration caps execution.
-CAPTAINS: brief conversation-backed captains before first seal. briefAll fills gaps; individual briefs override it. Include intent, tactics, awareness, ROE, withdrawal and evidence for/against your hypotheses. briefingDeferral only if no brief is required. Task idle hulls or give reserve purpose/review. Briefs and alerts grant no authority. Watches are optional; pending/failed compilation cannot seal (150s default wall deadline). Forecasts are conditional.
-DETAILS: inspect for named state/evidence and lossless pages; get_rules topics navigation, capture, combat, officers, orders, cadence and tactics. The tool schemas list action fields and modes. Open the program editor only to author an advanced captain watch. Nothing seals automatically.
-You may voluntarily concede using concede; it ends the match as your loss. Use report_game_defect only for a genuine game/tool defect that makes further play pointless, not losing or strategy; it stops both players unfinished.`;
+const planningWorkflow = "Use stage:true and preview_draft to check trajectories and clearances before sealing. Batch independent reads or edits in parallel; serialize same-draft writes.";
+function commanderProcess(phase, { reminder = false } = {}) {
+  const duel = "A skilled opponent will optimize fleet design, arrival trajectories, sensing geometry and tactical timing.";
+  if (phase === "deployment") return `${duel} Use get_rules, map and inspect freely; they advance zero simulated time. ` +
+    "Check arrival limits and gateway geometry; inspect map facets gateways and catalogue. The template is a neutral starting reference: customize it, pick an example or keep it.";
+  if (phase === "planning") return reminder ?
+    "Check threats, sensor blockers, idle reserves and forecasts. Reads and previews cost zero simulated time." :
+    `${duel} Use get_rules, inspect, map and preview_draft freely; they advance zero simulated time. ` +
+      "Check mechanics, gateway and arrival geometry, sensor and weapon status, and forecasts. Review delivered threats, sensor acquisition blockers and idle reserves before editing or retaining orders.";
+}
+function commanderReasoningEffort(value, provider = "sdk", code = "PLAYER_CONFIGURATION") {
+  if (value === undefined) return;
+  if (!["low", "medium", "high", "xhigh", "max"].includes(value) || provider !== "sdk")
+    throw Object.assign(new Error("Commander reasoningEffort must be low, medium, high, xhigh or max, and requires provider sdk."), { code });
+  return value;
+}
+const playerBrief = `cbeams: command your fleet in a fictional 2D relic-retrieval strategy game.
+OBJECTIVE: check actual objective, budget, rulesVersion and arrival limits. Public sites hide occupancy. Extra capture modules add capacity, not speed. Extract cargo, keep the hull. Timeout: extractions, then destroyed hardware points (warheads zero).
+UNITS AND EVIDENCE: local km, km/s, radians, simulated seconds. Public gateways link layers for cross-system travel and preserve local velocity; no cargo transit. A lone bearing has no range. Separated receivers can fix range passively. Wide passive coverage helps detect carried relic beacons across layer 0. Check measurement age, delivery and uncertainty. Silence proves no absence; flashes do not confirm hits. Weapons free: prioritize delivered non-allies, including decoys. Allies and bodies block fire. Hold fire and firing emissions with systems.laser.enabled:false or moduleMissions[id].enabled:false.
+DEPLOYMENT: record extraction/denial strategy, engagement tactics, tactic-derived loadouts and each hull's purpose. In intelPlan identify each fleet's observers, coverage and timing. Validate, record fleet_fit, seal.
+PLANNING: review losses, threats, drift, idle fleets, reserves, coverage and captain orders. Give holds a purpose and review point. ${planningWorkflow} Revise or retain and seal. First seal: hypotheses:[{claim,test?}] (1–3); after material change revise or affirm hypothesesStill:true. continueRest retains unaddressed hulls; duration caps execution.
+CAPTAINS: before first seal brief intent, tactics, awareness, ROE, withdrawal and hypothesis evidence. briefAll fills gaps; briefingDeferral only if none required. Briefs grant no authority. Use orders action:'captain' for presets and watches. Luna can handle exceptions unless mode:'hold'.
+SQUADRONS: list_squadron_playbooks, configure_squadron, inspect({kind:'squadron'}).
+DETAILS: inspect evidence; get_rules for mechanics. Forecasts are conditional.
+concede loses. Use report_game_defect to stop both sides unfinished only for a game-blocking defect.`;
 const playerBriefSections = Object.fromEntries(playerBrief.split("\n").map((line, i) =>
   [i === 0 ? "intro" : line.match(/^([A-Z ]+):/)?.[1].toLowerCase() || "stop", line]));
 function playerBriefForPhase(phase, { additions = false } = {}) {
-  if (additions) return 'PLANNING: review losses, threats, drift and reserves. First seal: hypotheses:[{claim,test?}] (1–3), briefAll for conversation-backed captains; briefingDeferral only if no brief is required. ' +
-      'Task or purposefully hold idle hulls. On material change revise hypotheses or affirm hypothesesStill:true. Test for safe disproof; without coverage, silence proves nothing. orders seals inline.';
+  if (additions) return `${playerBriefSections.intro}\nPLANNING: review losses, threats, drift, idle fleets, reserves, sensor coverage and captain orders. ${planningWorkflow} First seal: 1–3 hypotheses, brief intent, tactics, awareness, ROE and withdrawal. briefAll fills gaps; briefingDeferral only if none required. After material change revise or affirm hypothesesStill:true.`;
   const keys = phase === "deployment" ? ["intro", "objective", "units and evidence", "deployment", "details", "stop"] :
     Object.keys(playerBriefSections).filter(key => key !== "deployment");
   return keys.map(key => playerBriefSections[key]).join("\n");
+}
+function startupStrategyGuide(phase) {
+  if (phase !== "deployment" && phase !== "planning") return "";
+  return `OPTIONAL STRATEGY FIELD NOTES | Prior v21 tournaments and trials through Dec 10, 2026
+Adapt or ignore this advice. It sets no orders or required fleet; your current rules and delivered evidence take precedence. Read get_rules with topic "tactics" for evidence, limits and examples.
+
+- Race for two extractions. At timeout compare relics first, then destroyed non-warhead hardware. Consider independent single-slot extractors across 2-3 sites, with escorts in supporting range from deployment. Extra slots add capacity and redundancy, not speed: 3,600 s excavation plus 300 s coupling. Both sides build on the same dig; eligible opposition freezes unfinished work. Bring armed support if you need the site, or pivot early if relief can't reach it. Leaving a nearly finished dig hands that progress to the rival. If denial protects your lead, keep it frozen. Preserve live coupling. On a public site, a completed empty search means the relic is gone; retask.
+- Own the exit before coupling finishes. Stage a star-radial outward escape leg or arm a departure watch. Pickup does not turn a standing orbit into escape. Preview clearance for carrier and followers, confirm outward flight at pickup, then verify the score. Emergency thrust can burn out drives; keep spare propulsion or a donor you can couple at zero-offset station. Near the 600 km/s cap, a pursuer 500-600 s behind rarely catches up. Deny pickup, intercept ahead or race elsewhere.
+- Get real range before committing weapons. Split cheap passive probes early for wide baselines on site activity and carried beacons. Cue active ranging on the observing hull; widen to an active search if the cue misses and keep a wide passive listener. Close echoes burn through jam capped at 120x thermal. Lone bearings and cross-fixes with tens to hundreds of km of position sigma do not supply fire-quality range for lasers or a 12 km warhead pass. Cargo-* fixes cue a search, not a weapon lock. Check sensorHealth before using systems.sensor.excludeFromFusion:true; geometry can resolve conflicting rays, and you can restore fusion after recovery.
+- Mass fires where they serve the objective. Don't send a lone laser picket at an escorted freezer. Bring mutually supporting lasers with laser-synced shields or pair them with off-axis jam. Keep squadron focus-fire off until shooting hulls have fresh, tight local range. Keep fresh receiver-local range through terminal approach at each dart. Try slow or coupling windows and gateway emergences; recover a bad pass instead of launching on stale tracks.
+- Set delegation before contact. Install JS reflexes on extractors and combat hulls; hold-site or whileExtracting:"hold" lets diggers face shields into fire without breaking coupling. Verify returning dodges restore capture flight and tasks. Put compatible MD-1 choices on separate axis keys; size triggers for the per-hull turn budget and reserve calls for critical events. Leave Luna for exceptions. Use captainFlightLock to protect plotted salvos when reflexes would disrupt them. Give Layer 2 reserves jobs and review triggers. Use the three mid-window commander wakes for plan-changing events and continue unchanged hulls to save planning time.`;
 }
 const debriefBrief = `Gameplay has stopped. Complete the reflection request using debrief_request and submit_debrief.
 Explain what you intended and WHY decisions helped or failed, from your own retained experience.
@@ -390,7 +417,8 @@ async function debriefCLI(flags) {
 }
 
 async function runPlayer({ playerFile, out = playerFile + ".debrief.json", playDeadline,
-  debriefDeadline, play, reflect, runtime = {} }) {
+  debriefDeadline, reasoningEffort, play, reflect, runtime = {} }) {
+  commanderReasoningEffort(reasoningEffort);
   setDevFlags({ experiment: true });
   const cli = systemAiCli, now = runtime.now || Date.now;
   const playEnd = parseDeadline(playDeadline), debriefEnd = parseDeadline(debriefDeadline);
@@ -400,17 +428,19 @@ async function runPlayer({ playerFile, out = playerFile + ".debrief.json", playD
   let pending;
   try { pending = await status({ playerFile, out }); }
   catch (error) { if (error.code !== "ENOENT") throw error; }
-  if (pending) return finishReflection({ pending, playerFile, out, reflect, debriefDeadline, debriefEnd, now });
+  if (pending) return finishReflection({ pending, playerFile, out, reflect, debriefDeadline, debriefEnd, now, reasoningEffort });
   let stopped = false, lastObservation = null, lastSubmission = null, terminalReason = "error", errorCode = null;
+  const timing = runtime.timing || (record => console.error(JSON.stringify(record)));
   const io = async (command, args = []) => {
     if (stopped) throw fail("Gameplay stopped; no further game I/O is permitted.");
     if (!["observe", "deploy", "orders", "concede", "validate", "preview"].includes(command) ||
         args.some(arg => ["--player", "--deadline", "--url", "--out", "--action"].includes(arg)))
-      throw fail("Runner owns the player credential and gameplay deadline.");
+      throw fail("Use the runner's player credential and request settings.");
     let delivered;
     if (["deploy", "orders", "concede"].includes(command)) lastSubmission = { action: command, status: "unknown" };
     await cli([command, "--player", playerFile, "--deadline", playDeadline, ...args], {
-      ...runtime, output: runtime.output || (() => {}), onResult: (result, meta) => {
+      ...runtime, timing: ({ deadlineRemainingMs, ...record }) => timing(record),
+      output: runtime.output || (() => {}), onResult: (result, meta) => {
         if (!meta.ok) throw Object.assign(new Error("Game API error; closeout required."), { code: "GAME_API_ERROR" });
         delivered = result;
         if (["observe", "deploy", "orders", "concede"].includes(command)) {
@@ -421,11 +451,14 @@ async function runPlayer({ playerFile, out = playerFile + ".debrief.json", playD
           if (result.phase === "complete") stopped = true;
         }
       },
+    }).catch(error => {
+      if (error.code !== "DEADLINE_EXCEEDED") throw error;
+      throw Object.assign(new Error("Gameplay stopped; no further game I/O is permitted."), { code: error.code });
     });
     return delivered;
   };
   try {
-    const reason = await play({ io, playerBrief, playDeadline });
+    const reason = await play({ io, playerBrief, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) });
     terminalReason = lastObservation?.phase === "complete" ? "complete" :
       now() >= playEnd ? "experiment_budget" : reason;
     if (!terminalReasons.includes(terminalReason) || terminalReason === "complete") {
@@ -437,15 +470,16 @@ async function runPlayer({ playerFile, out = playerFile + ".debrief.json", playD
     errorCode = error?.code || "PLAYER_ERROR";
   } finally { stopped = true; }
   pending = await prepare({ playerFile, out, terminalReason, lastObservation, errorCode, lastSubmission });
-  return finishReflection({ pending, playerFile, out, reflect, debriefDeadline, debriefEnd, now });
+  return finishReflection({ pending, playerFile, out, reflect, debriefDeadline, debriefEnd, now, reasoningEffort });
 }
-async function finishReflection({ pending, playerFile, out, reflect, debriefDeadline, debriefEnd, now }) {
+async function finishReflection({ pending, playerFile, out, reflect, debriefDeadline, debriefEnd, now, reasoningEffort }) {
   if (pending.debriefStatus === "complete" || !reflect || now() >= debriefEnd) return pending;
   const controller = new AbortController();
   let timer;
   try {
     const reflection = await Promise.race([
-      Promise.resolve().then(() => reflect(presentRequest(pending.request), { signal: controller.signal, debriefDeadline })),
+      Promise.resolve().then(() => reflect(presentRequest(pending.request), { signal: controller.signal, debriefDeadline,
+        ...(reasoningEffort === undefined ? {} : { reasoningEffort }) })),
       new Promise((_, reject) => {
         timer = setTimeout(() => { controller.abort(); reject(fail("Debrief deadline exceeded; reflection remains pending.")); },
           Math.min(debriefEnd - now(), 2147483647));
@@ -459,4 +493,5 @@ async function finishReflection({ pending, playerFile, out, reflect, debriefDead
       "Reflection missing, failed or timed out; retry offline in the SAME player context." };
   } finally { clearTimeout(timer); controller.abort(); }
 }
-module.exports = { protocol, strikeHistoryLimit, playerBrief, playerBriefSections, playerBriefForPhase, debriefBrief, presentRequest, prepare, submit, status, debriefCLI, runPlayer, submissionState };
+module.exports = { protocol, strikeHistoryLimit, commanderProcess, commanderReasoningEffort, playerBrief, playerBriefSections,
+  playerBriefForPhase, startupStrategyGuide, debriefBrief, presentRequest, prepare, submit, status, debriefCLI, runPlayer, submissionState };

@@ -1,5 +1,5 @@
 "use strict";
-const { launch } = require("./helpers/browser.cjs");
+const { launch, findMapObject, clearMapSelection } = require("./helpers/browser.cjs");
 const test = require("node:test"), assert = require("node:assert/strict");
 const { timeProjection: Time } = require("../tactical-ui.js");
 const Model = require("../system-model.js");
@@ -199,11 +199,13 @@ test("body horizons, target arrivals and turn ticks respect overlays, public lay
       const before = await snapshot();
       await page.locator("#mapTime").fill(String(before.now + 300));
       assert.deepEqual((await snapshot()).horizons, before.horizons, "scrubbing cannot shift the horizon arc");
-      await page.locator("#map").focus(); await page.keyboard.press("End"); await page.click("#clearSelection");
+      await page.locator("#map").press("End"); await clearMapSelection(page);
+      if ((await snapshot()).selected.length) await clearMapSelection(page);
       await page.locator("#map").focus(); await page.keyboard.press("o");
       data = await snapshot();
+      assert.deepEqual(data.selected, []);
       assert.equal(data.horizons.length, 0); assert.equal(data.ghosts.length, 0, "no target means no overlay exception");
-      await page.keyboard.press("o"); await page.selectOption("#mapObject", ghost.bodyId); await page.click("#fit");
+      await page.keyboard.press("o"); await findMapObject(page, ghost.bodyId); await page.click("#fit");
       assert.ok((await snapshot()).labels.some(l => /forecast/.test(l)), "keyboard body selection reveals the same horizon label");
     } finally {
       await browser?.close();
@@ -213,7 +215,7 @@ test("body horizons, target arrivals and turn ticks respect overlays, public lay
 test("view-only cursor and NOW reset preserve orders, selection, seals and receiver history in the real UI",
   { skip: !playwright(), timeout: 240000 }, async () => {
     const path = require("node:path");
-    const result = await run({ names: ["time-scrubber"], slow: 0,
+    const result = await run({ names: ["time-scrubber"], slow: 0, manifestOnly: true,
       out: path.resolve(__dirname, `../ux-runs/unit-time-${process.pid}-${Date.now()}`) });
     assert.equal(result.status, "passed", JSON.stringify(result.scenarios.flatMap(s => s.steps.filter(t => t.error))));
   });

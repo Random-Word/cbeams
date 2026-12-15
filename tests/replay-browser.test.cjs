@@ -428,6 +428,8 @@ test("replay map plays, seeks exact cargo/topology epochs, switches perspective 
     };
     await clickShip();
     assert.match(await page.textContent("#selection"), /Cargo 1 \/ 1/);
+    assert.match(await page.locator('[aria-label="Recorded module inventory"] .module-pip').first().getAttribute("data-tip"),
+      /operational.*HP/);
     assert.equal(await page.locator(".module-pip.cargo").count(), 1);
     await page.click(".module-pip.cargo");
     assert.equal(await page.evaluate(() => window.replayState().followCargo), "m1");

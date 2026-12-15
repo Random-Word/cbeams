@@ -103,7 +103,7 @@ const tests = [
     } },
 ];
 function fixtures() {
-  const world = S.create(1573, 12, { rulesVersion: 19 });
+  const world = S.create(1573, 12, { rulesVersion: 21 });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, world.entryBearings[side], world.arrival);
     plan.speed = 0; plan.ships = plan.ships.slice(0, side === "a" ? 2 : 1);

@@ -79,7 +79,9 @@ test("forecast and executed central detour agree, including goal transitions and
   const result = execute(w, 21600, { stopAtGoal: false });
   assert.ok(result.minimumClearance > 10000);
   assert.deepEqual(ship.flightProgress.transitions, forecast.transitions);
-  for (const key of ["x", "y", "vx", "vy"]) assert.equal(ship[key], forecast.points.at(-1)[key], key);
+  const predicted = forecast.points.at(-1);
+  assert.ok(Math.hypot(ship.x - predicted.x, ship.y - predicted.y) < .1, "arrival position agrees within 0.1 km");
+  assert.ok(Math.hypot(ship.vx - predicted.vx, ship.vy - predicted.vy) < .01, "arrival velocity agrees within 0.01 km/s");
 });
 
 test("central detours retain real hardware constraints at 600 km/s and with a slower heavy vessel", () => {

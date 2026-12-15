@@ -1,8 +1,10 @@
 "use strict";
 const test = require("node:test"), assert = require("node:assert/strict");
 const S = require("../system-model.js");
+const Fleet = require("../fleet-intelligence.js");
+const { replaceDeliveredContacts } = require("./helpers/delivered-contact.cjs");
 function world() {
-  const w = S.create(1573, 12, { rulesVersion: 19, relicCount: 1, victoryTarget: 1 });
+  const w = S.create(1573, 12, { rulesVersion: 21, relicCount: 1, victoryTarget: 1 });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.ships = plan.ships.slice(0, 1);
@@ -13,7 +15,17 @@ function world() {
 }
 function place(w, ship, bodyId, offset = 80) {
   const body = w.bodies.find(b => b.id === bodyId), p = S.bodyPose(w.bodies, bodyId, w.time);
-  Object.assign(ship, { x: p.x + body.radius + offset, y: p.y, vx: p.vx, vy: p.vy });
+  Object.assign(ship, { layer: 0, x: p.x + body.radius + offset, y: p.y, vx: p.vx, vy: p.vy });
+}
+function qualify(w, ship, bodyId, status = "surveyed") {
+  Fleet.settleBubbles(w);
+  const survey = Fleet.ensureSurvey(ship);
+  (survey.bodyEvidence ||= {})[bodyId] = { bodyId, status, epoch: w.time };
+}
+function captureAt(w, ship, bodyId, surveyed = true) {
+  place(w, ship, bodyId);
+  if (surveyed) qualify(w, ship, bodyId);
+  S.applyCommands(w, ship.side, { groups: [{ shipIds: [ship.id], flight: { mode: "capture", bodyId } }] }, { assess: false });
 }
 function evidence(w, bodyId, { distance = 100000, spectrum = 0, count = 1, start = 0 } = {}) {
   for (let time = start; time <= start + 180; time += 15) for (let i = 0; i < count; i++) {
@@ -31,7 +43,7 @@ function evidence(w, bodyId, { distance = 100000, spectrum = 0, count = 1, start
 }
 test("removed relic commands reject with structured errors at deployment and planning in every supported rules version", () => {
   const Commands = require("../play-commands.js");
-  for (let rulesVersion = 17; rulesVersion <= S.RULES.version; rulesVersion++) {
+  for (let rulesVersion = 21; rulesVersion <= S.RULES.version; rulesVersion++) {
     const w = S.create(1573, 12, { rulesVersion });
     for (const side of ["a", "b"]) {
       const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
@@ -78,9 +90,7 @@ test("removed relic commands reject with structured errors at deployment and pla
 test("explicit capture retargeting reports the new unsurveyed site, not a previous empty operation", () => {
   const w = world(), ship = w.ships[0], oldId = "planet-4-moon-1", nextId = "planet-2-moon-2";
   assert.notEqual(w.relic.bodyId, oldId);
-  w.intel.a.fix = { kind: "body", bodyId: oldId, epoch: 0 };
-  ship.flight = { mode: "capture", bodyId: oldId };
-  place(w, ship, oldId); S.capture(w, 0);
+  captureAt(w, ship, oldId); S.capture(w, 0);
   w.time = S.RULES.excavationDwell + S.RULES.captureDwell; place(w, ship, oldId); S.capture(w, w.time);
   assert.equal(ship.extraction.status, "no-relic-found");
   const localResult = S.clone(w.intel.a.localSites[oldId]), completedSite = S.clone(w.sites[oldId]);
@@ -105,8 +115,7 @@ test("explicit capture retargeting reports the new unsurveyed site, not a previo
   const count = w.events.length;
   w.time += 10; S.capture(w, 10);
   assert.equal(w.events.length, count, "unchanged waiting status does not repeatedly interrupt");
-  w.intel.a.fix = { kind: "body", bodyId: nextId, epoch: w.time };
-  place(w, ship, nextId); S.capture(w, 0);
+  place(w, ship, nextId); qualify(w, ship, nextId); S.capture(w, 0);
   w.time += 20; place(w, ship, nextId); S.capture(w, 20);
   assert.equal(ship.extraction.status, "working");
   assert.equal(ship.extraction.excavation, 20);
@@ -123,14 +132,14 @@ test("explicit capture retargeting reports the new unsurveyed site, not a previo
 });
 test("auto tracking can miss a carried beacon; fixed passive survey detects authentic radiation despite concealment or displacement", () => {
   const w = world(), [receiver, carrier] = w.ships;
-  Object.assign(receiver, { x: 4000000, y: 1000000, vx: 0, vy: 0 });
-  Object.assign(carrier, { x: 4100000, y: 1000000, vx: 0, vy: 0 });
+  Object.assign(receiver, { layer: 0, x: 4000000, y: 1000000, vx: 0, vy: 0 });
+  Object.assign(carrier, { layer: 0, x: 4100000, y: 1000000, vx: 0, vy: 0 });
   w.relic = { kind: "carried", carrierId: carrier.id, moduleId: carrier.inventory.find(m => m.type === "capture").id };
   w.relicHistory = [];
   S.remember(w);
   w.time = 30; S.remember(w);
-  w.intel.a.contacts = [{ id: "old-track", ownerId: receiver.id, kind: "track", layer: 0,
-    x: receiver.x, y: receiver.y + 100000, vx: 0, vy: 0, epoch: 0, deliveredAt: 0 }];
+  replaceDeliveredContacts(w, "a", [{ id: "old-track", ownerId: receiver.id, kind: "track", layer: 0,
+    x: receiver.x, y: receiver.y + 100000, vx: 0, vy: 0, epoch: 0, deliveredAt: 0 }]);
   Object.assign(receiver.systems.sensor, { mode: "auto", width: 2 * Math.PI, active: true });
   S.sense(w);
   assert.equal(w.pendingReports.filter(r => r.type === "beacon" && r.side === "a" && !r.data.anchored).length, 0);
@@ -157,10 +166,7 @@ test("auto tracking can miss a carried beacon; fixed passive survey detects auth
     test("a genuine local opposing tie reports contested once and releases when opposing attendance ends", () => {
       const w = world(), id = w.relic.bodyId;
       w.sites[id] = { excavation: S.RULES.excavationDwell, lastWorkedAt: 0 };
-      for (const ship of w.ships) {
-        w.intel[ship.side].fix = { kind: "body", bodyId: id };
-        ship.flight = { mode: "capture", bodyId: id }; place(w, ship, id);
-      }
+      for (const ship of w.ships) captureAt(w, ship, id);
       S.capture(w, 0);
       assert.equal(w.ships[0].extraction.status, "coupling");
       w.time = S.RULES.captureDwell - 1; for (const s of w.ships) place(w, s, id); S.capture(w, w.time);
@@ -195,7 +201,7 @@ test("auto tracking can miss a carried beacon; fixed passive survey detects auth
       w.intel.a.fix = { kind: "body", bodyId: id };
       w.intel.a.candidates = [{ bodyId: id, status: "surveyed", updatedAt: 0 }];
       w.intel.b.fix = { kind: "body", bodyId: id };
-      ship.flight = { mode: "capture", bodyId: id }; place(w, ship, id);
+      captureAt(w, ship, id);
       S.capture(w, 0);
       const early = S.clone(S.observe(w, "a"));
       const alternative = S.clone(w); alternative.relic = { kind: "carried", carrierId: other.id,
@@ -214,7 +220,7 @@ test("auto tracking can miss a carried beacon; fixed passive survey detects auth
       w.time += 1000; place(w, ship, id); S.capture(w, 1000);
       assert.equal(ship.extraction.status, "no-relic-found"); assert.equal(ship.extraction.complete, true);
       assert.equal(w.events.length, eventCount);
-      assert.throws(() => S.validateCommands(w, "a", { groups: [{ shipIds: [ship.id], flight: ship.flight }] }),
+      assert.throws(() => S.validateCommands(w, "a", { groups: [{ shipIds: [ship.id], flight: { mode: "capture", bodyId: id } }] }),
         e => e.issues[0].code === "CAPTURE_SITE_REFUTED");
     });
     test("independently surveyed body commitments survive preferred-fix changes and aged qualification", () => {
@@ -222,8 +228,7 @@ test("auto tracking can miss a carried beacon; fixed passive survey detects auth
       evidence(w, id); S.triangulate(w, "a");
       const qualification = S.observe(w, "a").relic.anchored.bodyEvidence[id];
       assert.equal(qualification.status, "surveyed");
-      S.applyCommands(w, "a", { groups: [{ shipIds: [ship.id], flight: { mode: "capture", bodyId: id } }] });
-      place(w, ship, id); S.capture(w, 0);
+      captureAt(w, ship, id); S.capture(w, 0);
       w.time += 100; place(w, ship, id); S.capture(w, 100);
       const commitment = S.clone(ship.captureTarget);
       w.intel.a.fix = { kind: "body", bodyId: "planet-4", epoch: w.time };
@@ -238,8 +243,7 @@ test("auto tracking can miss a carried beacon; fixed passive survey detects auth
       const projection = S.preview(w, "a", { groups: [] }, { horizon: 10 });
       assert.equal(projection.paths[0].points[0].mode, "capture");
       const invalid = world(); invalid.intel.a.fix = { kind: "body", bodyId: "planet-4" };
-      invalid.ships[0].flight = { mode: "capture", bodyId: invalid.relic.bodyId };
-      place(invalid, invalid.ships[0], invalid.relic.bodyId); S.capture(invalid, 0);
+      captureAt(invalid, invalid.ships[0], invalid.relic.bodyId, false); S.capture(invalid, 0);
       invalid.time = S.RULES.excavationDwell + S.RULES.captureDwell;
       place(invalid, invalid.ships[0], invalid.relic.bodyId); S.capture(invalid, invalid.time);
       assert.equal(invalid.ships[0].extraction.status, "awaiting-evidence");
@@ -248,25 +252,20 @@ test("auto tracking can miss a carried beacon; fixed passive survey detects auth
     });
     test("actual committed evidence invalidation stops visibly and cannot silently resume", () => {
       const w = world(), ship = w.ships[0], id = w.relic.bodyId;
-      w.intel.a.fix = { kind: "body", bodyId: id, epoch: 0 };
-      ship.flight = { mode: "capture", bodyId: id };
-      place(w, ship, id); S.capture(w, 0);
-      w.intel.a.candidates = [{ bodyId: id, status: "inconsistent", updatedAt: 1 }];
-      w.time = 1; S.capture(w, 1);
+      captureAt(w, ship, id); S.capture(w, 0);
+      w.time = 1; qualify(w, ship, id, "inconsistent"); S.capture(w, 1);
       assert.equal(ship.extraction.status, "invalidated");
       assert.equal(ship.captureTarget.reason, "inconsistent");
       assert.equal(S.activeFlight(ship, ship.flight, w.bodies, w.time).mode, "coast");
-      w.intel.a.candidates = [{ bodyId: id, status: "surveyed", updatedAt: 2 }];
-      w.time = 2; S.capture(w, 1);
+      w.time = 2; qualify(w, ship, id); S.capture(w, 1);
       assert.equal(ship.extraction.status, "invalidated");
-      S.applyCommands(w, "a", { groups: [{ shipIds: [ship.id], flight: ship.flight }] });
+      S.applyCommands(w, "a", { groups: [{ shipIds: [ship.id], flight: { mode: "capture", bodyId: id } }] });
       place(w, ship, id); S.capture(w, 0);
       assert.equal(ship.captureTarget.status, "committed"); assert.equal(ship.extraction.status, "working");
       ship.flight = { mode: "sequence", startedAt: w.time, legs: [
         { mode: "capture", bodyId: id, timeout: 9000 }, { mode: "burn", heading: 0, power: 1, duration: 10 }] };
       delete ship.flightProgress;
-      w.intel.a.candidates = [{ bodyId: id, status: "inconsistent", updatedAt: 3 }];
-      w.time = 3; S.capture(w, 1);
+      w.time = 3; qualify(w, ship, id, "inconsistent"); S.capture(w, 1);
       assert.equal(ship.flightProgress.status, "failed");
       assert.equal(ship.flightProgress.failure.code, "CAPTURE_TARGET_INVALIDATED");
       assert.equal(ship.flightProgress.index, 0);
@@ -285,13 +284,11 @@ test("auto tracking can miss a carried beacon; fixed passive survey detects auth
         assert.ok(validation.warnings.some(w => w.code === "TARGET_UNRESOLVED" && w.targetId === "expired-track"));
         assert.throws(() => S.validateCommands(w, side, patch({ shield: { targetId: "missing-new-track" } })),
           e => e.issues[0].path === "groups[0].systems.shield.targetId");
-        // Tactical frame clocks are relative to the engagement origin; the world
-        // clock must have reached the local contact's delivery (5141485).
         w.mode = "tactical"; w.time = 100; w.engagement = { shipIds: [ship.id], originTime: 100 };
-        w.tacticalFrame = { contacts: [{ id: "local-track", kind: "track", ownerId: ship.id, sourceId: ship.id,
-          epoch: 0, deliveredAt: 0 }] };
+        replaceDeliveredContacts(w, side, [{ id: "local-track", kind: "track", ownerId: ship.id,
+          layer: ship.layer, epoch: w.time, deliveredAt: w.time }]);
         assert.equal(S.validateCommands(w, side, patch({ shield: { targetId: "local-track" } })).valid, true);
-        w.tacticalFrame.contacts[0].ownerId = "another-own-receiver";
+        replaceDeliveredContacts(w, side, []);
         assert.throws(() => S.validateCommands(w, side, patch({ shield: { targetId: "local-track" } })),
           e => e.issues[0].code === "RECEIVER_TARGET_REQUIRED" && /delivered to this receiver/.test(e.message));
       }
@@ -354,8 +351,7 @@ test("separate candidates survive association and close spectral evidence reject
 });
 test("excavation survives departure, coupling resets, and opponent progress is private", () => {
   const w = world(), ship = w.ships[0], id = w.relic.bodyId;
-  ship.flight = { mode: "capture", bodyId: id }; w.intel.a.fix = { kind: "body", bodyId: id };
-  place(w, ship, id); S.capture(w, 0);
+  captureAt(w, ship, id); S.capture(w, 0);
   w.time = S.RULES.excavationDwell + 100; place(w, ship, id); S.capture(w, w.time);
   assert.equal(ship.extraction.excavation, S.RULES.excavationDwell); assert.equal(ship.extraction.coupling, 100);
   place(w, ship, id, 1000); S.capture(w, 0);
@@ -370,11 +366,9 @@ test("excavation survives departure, coupling resets, and opponent progress is p
 });
 test("an opposing extractor freezes persistent work and departure resumes without backlog", () => {
   const w = world(), id = w.relic.bodyId, [newArrival, worker] = w.ships;
-  w.intel.a.fix = w.intel.b.fix = { kind: "body", bodyId: id };
-  worker.flight = { mode: "capture", bodyId: id }; place(w, worker, id); S.capture(w, 0);
+  captureAt(w, worker, id); S.capture(w, 0);
   w.time = 1500; place(w, worker, id); S.capture(w, 1500);
-  newArrival.flight = { mode: "capture", bodyId: id };
-  w.time = 2000; for (const s of w.ships) place(w, s, id); S.capture(w, 500);
+  w.time = 2000; captureAt(w, newArrival, id); place(w, worker, id); S.capture(w, 500);
   assert.equal(w.sites[id].excavation, 1500);
   assert.ok(w.ships.every(ship => ship.extraction.reason === "opposing-excavation-interference"));
   w.time = 2500; for (const s of w.ships) place(w, s, id); S.capture(w, 500);
@@ -386,9 +380,7 @@ test("an opposing extractor freezes persistent work and departure resumes withou
 });
 test("empty-site operations use identical dwell and causal bright evidence, never enemy success", () => {
   const w = world(), [extractor, observer] = w.ships, empty = "planet-4-moon-1";
-  w.intel.a.fix = { kind: "body", bodyId: empty };
-  S.applyCommands(w, "a", { groups: [{ shipIds: [extractor.id], flight: { mode: "capture", bodyId: empty } }] });
-  place(w, extractor, empty); place(w, observer, empty, 2000000);
+  captureAt(w, extractor, empty); place(w, observer, empty, 2000000);
   S.capture(w, 0); S.remember(w); S.sense(w);
   assert.equal(w.pendingReports.filter(r => r.type === "operation").length, 0);
   w.time = 30; place(w, extractor, empty); S.capture(w, 30); S.remember(w); S.sense(w);
@@ -405,8 +397,7 @@ test("empty-site operations use identical dwell and causal bright evidence, neve
 });
 test("occupied and empty-site capture work have identical observable signatures and body occlusion", () => {
   const real = world(), id = real.relic.bodyId, [a, b] = real.ships;
-  a.flight = { mode: "capture", bodyId: id }; real.intel.a.fix = { kind: "body", bodyId: id };
-  place(real, a, id); place(real, b, id, 1000000);
+  captureAt(real, a, id); place(real, b, id, 1000000);
   const empty = S.clone(real);
   empty.relic.bodyId = "planet-4-moon-1";
   for (const w of [real, empty]) {
@@ -417,16 +408,14 @@ test("occupied and empty-site capture work have identical observable signatures 
   assert.deepEqual(real.pendingReports.filter(r => r.type === "operation"), empty.pendingReports.filter(r => r.type === "operation"));
   assert.equal(real.ships[0].extraction.excavation, empty.ships[0].extraction.excavation);
   const occluded = world(), body = occluded.bodies.find(b => b.id === id), p = S.bodyPose(occluded.bodies, id, 0);
-  occluded.intel.a.fix = { kind: "body", bodyId: id };
-  occluded.ships[0].flight = { mode: "capture", bodyId: id }; place(occluded, occluded.ships[0], id);
-  Object.assign(occluded.ships[1], { x: p.x - body.radius - 80, y: p.y, vx: p.vx, vy: p.vy });
+  captureAt(occluded, occluded.ships[0], id);
+  Object.assign(occluded.ships[1], { layer: 0, x: p.x - body.radius - 80, y: p.y, vx: p.vx, vy: p.vy });
   S.capture(occluded, 0); S.remember(occluded); occluded.time = .1; S.remember(occluded); S.sense(occluded);
   assert.equal(occluded.pendingReports.some(r => r.type === "operation" && r.side === "b"), false);
 });
 test("work on a believed site does not secretly consult the true relic host", () => {
   const w = world(), id = "planet-4-moon-1", ship = w.ships[0];
-  w.intel.a.fix = { kind: "body", bodyId: id }; ship.flight = { mode: "capture", bodyId: id };
-  place(w, ship, id); S.capture(w, 0);
+  captureAt(w, ship, id); S.capture(w, 0);
   w.time = 100; place(w, ship, id); S.capture(w, 100);
   assert.equal(ship.extraction.active, true); assert.equal(ship.extraction.excavation, 100);
   assert.equal(w.relic.kind, "body");
@@ -525,6 +514,10 @@ test("anchored/mobile interleaving preserves cargo intelligence and independent 
     assert.ok(o.relic.anchored.bearings.length && o.relic.mobile.bearings.length);
     assert.equal(S.decisionPoints(w, before).some(c => c.reason === "beacon-state-changed"), false);
   }
+  const receiver = w.ships[0];
+  receiver.layer = 0;
+  Fleet.settleBubbles(w);
+  Fleet.ensureSurvey(receiver).fix = S.clone(w.intel.a.fix);
   const saved = S.clone(w), command = { groups: [{ shipIds: ["a-1"], flight: { mode: "capture" } }] };
   const preview = S.preview(w, "a", command, { horizon: 120 });
   assert.deepEqual(w, saved, "preview cannot update private inference or clocks");
@@ -613,8 +606,7 @@ test("an empty local search is superseded only by a later causally inferred sett
       assert.equal(w.intel.a.settlement.bodyId, id);
       const ship = w.ships[0];
       ship.extraction = { bodyId: id, status: "no-relic-found", active: false, coupling: 0, excavation: S.RULES.excavationDwell };
-      S.applyCommands(w, "a", { groups: [{ shipIds: [ship.id], flight: { mode: "capture", bodyId: id } }] });
-      place(w, ship, id); S.capture(w, 0);
+      captureAt(w, ship, id); S.capture(w, 0);
       assert.equal(ship.captureTarget.status, "committed");
       assert.equal(ship.extraction.status, "working");
     }
@@ -622,8 +614,12 @@ test("an empty local search is superseded only by a later causally inferred sett
 });
 // Rules18 delivered-original-mobile-association-v1: association follows delivered
 // original identities, so delivery partition cannot change tracklets or cargo tracks.
-const Fleet = require("../fleet-intelligence.js");
-const mobileTargets = { A: t => ({ x: 2000000 + t * 20, y: 1500000 + t * 12 }), B: t => ({ x: -800000 - t * 15, y: 2600000 }) };
+const mobileTargets = {
+  A: t => ({ x: 2000000 + t * 20, y: 1500000 + t * 12 }),
+  B: t => ({ x: -800000 - t * 15, y: 2600000 }),
+  inbound: t => ({ x: 1800000 - t * 80, y: 0 }),
+  outbound: t => ({ x: 2700000 + t * 120, y: 0 }),
+};
 const mobileObservers = { o1: { id: "a-o1", x: 1000000, y: 1000000 }, o2: { id: "a-o2", x: 3000000, y: 1000000 } };
 function mobileRay(observer, target, t, extra = {}) {
   const o = typeof observer === "string" ? mobileObservers[observer] : observer, path = mobileTargets[target];
@@ -633,7 +629,7 @@ function mobileRay(observer, target, t, extra = {}) {
   return { observerId: o.id, apertureId: `${o.id}:aperture`, receivedAt: t, x: o.x, y: o.y, anchored: false, layer: 0,
     spectrum: 0, spectrumSigma: .1, sigma: .0001, bearing: Math.atan2(p.y - o.y, p.x - o.x), ...extra };
 }
-function mobileReceiver(rulesVersion = 18) {
+function mobileReceiver(rulesVersion = 21) {
   const w = S.create(1573, 12, { rulesVersion });
   return { w, raw: [], survey: { nextId: 1 } };
 }
@@ -649,6 +645,62 @@ function fuseMobile(receiver, at, rays) {
 const associationOf = survey => (survey.mobile?.tracklets || []).map(t => t.rays.map(r => `${r.observerId}@${r.receivedAt}:${r.bearing}`));
 const tracksOf = survey => (survey.mobile?.tracks || []).map(t => ({ id: t.id, fix: t.fix }));
 function batchedMobile(rays, at, rulesVersion) { return fuseMobile(mobileReceiver(rulesVersion), at, rays).survey; }
+const consensusObservers = [
+  mobileObservers.o1, mobileObservers.o2,
+  { id: "a-o3", x: 1800000, y: 2600000 },
+  { id: "a-o4", x: 400000, y: -200000 },
+  { id: "a-o5", x: 2600000, y: 3000000 },
+  { id: "a-o6", x: 2200000, y: 500000 },
+  { id: "a-o7", x: -500000, y: 300000 },
+];
+function assertMobileFix(fix, target, epoch) {
+  const expected = mobileTargets[target](epoch);
+  assert.equal(fix.epoch, epoch);
+  assert.ok(Math.hypot(fix.x - expected.x, fix.y - expected.y) < 10, `${target}: ${JSON.stringify(fix)}`);
+}
+for (const count of [4, 7]) test(`${count} observers resolve one carried relic and keep its identity on fresh evidence`, () => {
+  const receiver = mobileReceiver();
+  const cohort = t => consensusObservers.slice(0, count).map((observer, i) =>
+    mobileRay(observer, "A", t, { observationId: t * 10 + i }));
+  fuseMobile(receiver, 191, [100, 145, 190].flatMap(cohort));
+  const initial = tracksOf(receiver.survey);
+  assert.equal(initial.length, 1);
+  assert.match(initial[0].id, /^cargo-a-/);
+  assert.ok(Number.isSafeInteger(initial[0].fix.cargoOrigin));
+  assertMobileFix(initial[0].fix, "A", 190);
+  assert.equal(initial[0].fix.observations, 3 * count);
+  fuseMobile(receiver, 206, cohort(205));
+  const updated = tracksOf(receiver.survey);
+  assert.deepEqual(updated.map(t => [t.id, t.fix.cargoOrigin]), initial.map(t => [t.id, t.fix.cargoOrigin]));
+  assertMobileFix(updated[0].fix, "A", 205);
+  assert.equal(updated[0].fix.observations, 4 * count);
+});
+test("four observers distinguish two simultaneous carried relics", () => {
+  const rays = [100, 145, 190].flatMap(t => consensusObservers.slice(0, 4).flatMap(observer =>
+    ["A", "B"].map(target => mobileRay(observer, target, t))));
+  const tracks = tracksOf(batchedMobile(rays, 191)).sort((a, b) => b.fix.x - a.fix.x);
+  assert.equal(tracks.length, 2);
+  assert.notEqual(tracks[0].id, tracks[1].id);
+  for (const [i, target] of ["A", "B"].entries()) {
+    assert.match(tracks[i].id, /^cargo-a-/);
+    assertMobileFix(tracks[i].fix, target, 190);
+    assert.equal(tracks[i].fix.observations, 12);
+  }
+});
+test("a shared bearing tracklet cannot join incompatible carried relic fits", () => {
+  // Both relics move along the positive x-axis: the axial receiver cannot distinguish them.
+  const axial = { id: "axial", x: 0, y: 0 };
+  const times = [100, 145, 190];
+  const shared = times.map(t => mobileRay(axial, "inbound", t));
+  const inbound = times.flatMap(t => consensusObservers.slice(0, 2).map(o => mobileRay(o, "inbound", t)));
+  const outbound = times.flatMap(t => consensusObservers.slice(2, 4).map(o => mobileRay(o, "outbound", t)));
+  for (const [target, rays] of [["inbound", inbound], ["outbound", outbound]]) {
+    const isolated = tracksOf(batchedMobile([...rays, ...shared], 191));
+    assert.equal(isolated.length, 1, `${target} independently fits the same axial tracklet`);
+    assertMobileFix(isolated[0].fix, target, 190);
+  }
+  assert.deepEqual(tracksOf(batchedMobile([...inbound, ...outbound, ...shared], 191)), []);
+});
 test("rules18 production Fleet EM watermark fixture associates interleaved delivery exactly like batched delivery", () => {
   const result = require("./fixtures/mobile-watermark.cjs").probe();
   assert.equal(result.parity, true, JSON.stringify(result));
@@ -677,13 +729,6 @@ test("rules18 late originals at an earlier or equal epoch re-associate their bou
   const notes = receiver.survey.mobile.reconciliations;
   assert.deepEqual(notes.map(n => [n.receivedAt, n.windowStart, n.outcome]), [[130, 130, "reassociated"], [115, 115, "reassociated"]]);
   assert.equal(receiver.raw.find(r => r.bearing === lateEarlier.bearing).receivedAt, 115, "a late relay is not a newer measurement");
-  // Rules17 keeps its original reception watermark exactly.
-  const v17 = mobileReceiver(17);
-  for (const t of [100, 115, 130]) fuseMobile(v17, t + 1, all.filter(r => r.receivedAt === t && r !== lateEarlier && r !== lateEqual));
-  fuseMobile(v17, 140, [lateEqual]); fuseMobile(v17, 150, [lateEarlier]);
-  assert.equal(associationOf(v17.survey).flat().length, 10);
-  assert.equal(v17.survey.mobile.processedAt, 130);
-  assert.equal(v17.survey.mobile.originals, undefined);
 });
 test("rules18 duplicate relays of a processed original are not re-admitted and do not refresh evidence age", () => {
   const rays = [100, 115, 130].flatMap(t => [mobileRay("o1", "A", t), mobileRay("o2", "A", t)]);
@@ -700,7 +745,7 @@ test("rules18 duplicate relays of a processed original are not re-admitted and d
   assert.equal(receiver.survey.mobile.tracklets.flatMap(t => t.rays).some(r => r.provenance?.evidenceId === "relay-copy"), false);
   assert.equal(receiver.survey.mobile.reconciliations, undefined);
   // The production receiver also refuses the same report identity on a second delivery.
-  const w = S.create(1573, 12, { rulesVersion: 18 }), ship = { id: "a-r", side: "a" };
+  const w = S.create(1573, 12, { rulesVersion: 21 }), ship = { id: "a-r", side: "a" };
   const report = { id: "beacon-original", kind: "beacon", originId: "a-o1", observedAt: 100, sentAt: 100, data: rays[0] };
   assert.equal(Fleet.receive(w, ship, report, { at: 110 }), true);
   assert.equal(Fleet.receive(w, ship, report, { at: 120 }), false);
@@ -755,13 +800,6 @@ test("rules18 late originals far behind the latest epoch replay retained history
   assert.deepEqual(groupA.map(t => t.rays.map(r => r.receivedAt)), [[100, 130, 145]]);
   assert.deepEqual(evicted.survey.mobile.reconciliations.map(n => [n.observerId, n.receivedAt, n.outcome]), [["a-o1", 115, "history-unavailable"]]);
 });
-test("rules18 production Fleet EM raw-window eviction keeps the retained tracklet chronological", () => {
-  const result = require("./fixtures/mobile-raw-window.cjs").probe();
-  assert.equal(result.rawCount, 1024);
-  assert.deepEqual([result.initial, result.times], [[100, 130, 145], [100, 130, 145]]);
-  assert.equal(result.chronological, true);
-  assert.equal(result.historyUnavailable, true);
-});
 test("rules18 same-epoch mobile originals order numerically, not by identity text (R-S3-83)", () => {
   const steep = mobileRay("o1", "A", 100, { bearing: -0.5 }), shallow = mobileRay("o1", "A", 100, { bearing: -0.25 });
   const follow = mobileRay("o1", "A", 115, { bearing: -0.5 });
@@ -801,7 +839,7 @@ test("rules18 processed-original state is receiver- and side-local", () => {
 });
 test("rules18 Fleet EM mobile association continues identically after a mid-sequence world checkpoint", () => {
   function fleetWorld() {
-    const w = S.create(1573, 12, { rulesVersion: 18 });
+    const w = S.create(1573, 12, { rulesVersion: 21 });
     for (const side of ["a", "b"]) S.deploy(w, side, S.initialPlan(side, w.entryBearings[side], w.arrival));
     w.ships = w.ships.filter(ship => ship.side === "a").slice(0, 3);
     for (const ship of w.ships) Object.assign(ship, { layer: 0, x: 1000000, y: 1000000, vx: 0, vy: 0, nextFleetReport: 1e12 });
@@ -831,4 +869,54 @@ test("rules18 Fleet EM mobile association continues identically after a mid-sequ
   assert.deepEqual(restored.ships[2].receivedIntel.survey.mobile.originals, straight.ships[2].receivedIntel.survey.mobile.originals);
   assert.equal(associationOf(a).flat().length, 6);
   assert.equal(a.mobile.tracks.length, 1);
+});
+
+test("receiver survey reuse matches a cold estimator through expiry, addition, split and merge", () => {
+  const w = S.create(1573, 12, { rulesVersion: 21 });
+  for (const side of ["a", "b"]) S.deploy(w, side, S.initialPlan(side, w.entryBearings[side], w.arrival));
+  w.ships = w.ships.filter(ship => ship.side === "a").slice(0, 2);
+  const [a, b] = w.ships;
+  for (const s of [a, b]) Object.assign(s, { layer: 0, x: 1000000, y: 1000000 });
+  Fleet.settleBubbles(w);
+  let sequence = 0;
+  const receive = (world, index, rays) => rays.forEach(data => Fleet.receive(world, world.ships[index],
+    { id: `beacon-${++sequence}`, kind: "beacon", originId: data.observerId,
+      observedAt: data.receivedAt, sentAt: data.receivedAt, data }));
+  const cohort = t => consensusObservers.slice(0, 4).map(o => mobileRay(o, "A", t));
+  const anchored = t => ({ ...mobileRay("o1", "A", t), anchored: true });
+  w.time = 150;
+  receive(w, 0, [100, 115, 130, 145].flatMap(cohort));
+  Fleet.surveyBubbles(w, S);
+  const initial = a.receivedIntel.survey.mobile.tracks[0].fix;
+  assert.equal(initial.observations, 16, "exercise the consensus refit, not only a triple");
+  let cold = S.clone(w);
+  const compare = (at, index, rays, bOffset) => {
+    const first = sequence;
+    cold = S.clone(cold); // A cold restore has no fit or membership memo.
+    for (const turn of [w, cold]) {
+      sequence = first; turn.time = at;
+      if (bOffset !== undefined) turn.ships[1].x = turn.ships[0].x + bOffset;
+      Fleet.settleBubbles(turn);
+      receive(turn, index, rays);
+      Fleet.surveyBubbles(turn, S);
+    }
+    for (const [i, hull] of w.ships.entries()) assert.deepEqual(Fleet.snapshot(hull).survey, Fleet.snapshot(cold.ships[i]).survey);
+  };
+  compare(151, 0, [anchored(151)]);
+  assert.deepEqual(a.receivedIntel.survey.mobile.tracks[0].fix, initial);
+  compare(1900, 0, [anchored(1900)]);
+  assert.equal(a.receivedIntel.survey.mobile.tracks[0].fix.observations, 12);
+  assert.ok(a.receivedIntel.bearings.every(r => r.receivedAt > 100), "expiry is exclusive at 1800 seconds");
+  assert.equal(a.receivedIntel.seen["beacon-1"], true, "late relay dedup survives raw expiry");
+  compare(1901, 1, cohort(160), 200000);
+  assert.notEqual(a.receivedIntel.survey.mobile, b.receivedIntel.survey.mobile);
+  assert.equal(a.receivedIntel.survey.mobile.tracks[0].fix.epoch, 145);
+  assert.equal(b.receivedIntel.survey.mobile.tracks[0].fix.epoch, 160);
+  compare(1902, 0, [], 0);
+  assert.equal(a.receivedIntel.survey.mobile, b.receivedIntel.survey.mobile);
+  assert.equal(a.receivedIntel.survey.mobile.tracks[0].fix.epoch, 160);
+  w.time = 3702;
+  Fleet.surveyBubbles(w, S);
+  assert.equal(a.receivedIntel.bearings.length, 0, "prune without waiting for another delivery");
+  assert.equal(Fleet.receive(w, a, { id: "beacon-1", kind: "beacon", data: cohort(100)[0] }), false);
 });

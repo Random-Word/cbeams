@@ -1,4 +1,5 @@
 "use strict";
+const { findMapObject, activeLayer, clearMapSelection, openShipTask } = require("../../helpers/browser.cjs");
 const { planning, selectShip } = require("./common.cjs");
 module.exports = {
   name: "layer-navigation", task: "Navigate compressed space without changing orders.",
@@ -24,12 +25,11 @@ module.exports = {
     }, shot: true },
     ...[0, 1, 2].map(layer => ({ caption: `Press ${layer} → layer ${layer}`, run: async c => {
       await c.page.locator("#map").focus(); await c.press(String(layer));
-      c.assert.equal(await c.page.inputValue("#layerSelect"), String(layer));
+      c.assert.equal(await activeLayer(c.page), String(layer));
     }, shot: true })),
     { caption: "Use the layer control → layer 1", run: async c => {
-      if (await c.page.locator('#layerStrips [data-layer="1"]').count()) await c.click('#layerStrips [data-layer="1"]');
-      else { await c.click("#layerSelect"); await c.press("Home"); await c.press("ArrowDown"); await c.press("Enter"); }
-      c.assert.equal(await c.page.inputValue("#layerSelect"), "1");
+      await c.click('#layerStrips [data-layer="1"]');
+      c.assert.equal(await activeLayer(c.page), "1");
     }, shot: true },
     { caption: "Pan empty map space", run: async c => {
       const r = await c.page.locator("#map").boundingBox();
@@ -54,9 +54,10 @@ module.exports = {
     { caption: "Compare public routes near a selected L2 ship without changing layers or orders", run: async c => {
       await c.page.locator("#map").focus(); await c.press("2");
       await selectShip(c);
+      await openShipTask(c.page, "flight");
       const bodyId = await c.page.evaluate(() => window.__systemUI.state.view.publicRelicSites[0].bodyId);
-      await c.page.selectOption("#mapObject", bodyId);
-      c.assert.equal(await c.page.inputValue("#layerSelect"), "2");
+      await findMapObject(c.page, bodyId);
+      c.assert.equal(await activeLayer(c.page), "2");
       c.assert.equal(await c.page.locator("#publicRoutes").isVisible(), true);
       c.assert.equal(await c.page.locator("#routeEstimates li").count(), 24);
       c.assert.match(await c.page.textContent("#publicRoutesTitle"), /Est\. routes/);
@@ -72,7 +73,7 @@ module.exports = {
       await c.page.locator("#publicRoutes summary").focus(); await c.press("Enter");
       c.assert.equal(await c.page.locator("#publicRoutes").evaluate(el => el.open), false);
       await c.press("Enter");
-      await c.click("#clearSelection");
+      await clearMapSelection(c.page);
       c.assert.equal(await c.page.locator("#publicRoutes").isVisible(), false);
       c.assert.equal(await c.page.evaluate(() => window.__systemUI.state.groups.length), 0);
     }, shot: true },

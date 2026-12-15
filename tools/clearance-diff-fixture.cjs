@@ -57,7 +57,7 @@ function fixture(S, Fleet, seed) {
     for (const s of own) s.layer = 2;
   } else if (kind === 4) {
     Object.assign(hull, { layer: 2, x: 100000, y: 100000, vx: 0, vy: 0 });
-    standing = { mode: "sequence", legs: [{ mode: "crash-translate", toLayer: 1, timeout: 2 },
+    standing = { mode: "sequence", legs: [{ mode: "crash-translate", toLayer: 1, timeout: 10 },
       { mode: "coast", duration: 60 }] };
     install({ groups: [group(hull, standing)] });
     advance(w.time + 1);

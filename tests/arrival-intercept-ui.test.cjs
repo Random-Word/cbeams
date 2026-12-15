@@ -1,5 +1,5 @@
 "use strict";
-const { launch } = require("./helpers/browser.cjs");
+const { launch, startGameAgainstAutopilot, findMapObject, activeLayer, openMapContext, openShipTask } = require("./helpers/browser.cjs");
 const { deliverContact } = require("./helpers/delivered-contact.cjs");
 const test = require("node:test"), assert = require("node:assert/strict"), fs = require("node:fs/promises"), path = require("node:path");
 const S = require("../system-model.js"), { createGameServer } = require("../game-server.cjs");
@@ -19,9 +19,9 @@ test("actual deep arrival vectors and compact target-specific intercept profiles
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(url);
     await page.click("#setupOptions > summary"); await page.click('[data-open-dialog="scenarioDialog"]');
-    await page.fill("#pointsBudget", "75"); await page.click("#newMatch");
+    await page.fill("#pointsBudget", "75"); await startGameAgainstAutopilot(page);
     await page.waitForFunction(() => window.__systemUI.state.view?.phase === "deployment" && !window.__systemUI.state.busy);
-    assert.equal(await page.inputValue("#layerSelect"), "2");
+    assert.equal(await activeLayer(page), "2");
     assert.equal(await page.evaluate(() => window.__systemUI.state.plan.speed), 240);
     assert.equal(await page.evaluate(() => window.__systemUI.state.view.gateways.filter(g => g.layer === 2).length), 24, "deployment focus preserves all public gateways, including off-screen nodes");
     await page.locator('[data-vessel="a-1"]').click();
@@ -56,34 +56,35 @@ test("actual deep arrival vectors and compact target-specific intercept profiles
     }
     await routeFixture(page); await page.reload();
     await page.waitForFunction(() => window.__systemUI.state.view?.contacts.some(c => c.id === "local-estimate"));
+    const targetMenu = async p => {
+      await findMapObject(p, "local-estimate");
+      await openMapContext(p, "local-estimate", "contact");
+    };
     async function chooseProfile(p, profile) {
-      await p.selectOption("#mapObject", "a-6");
-      await p.click("#fitSelection");
-      await p.click('[data-mission="intercept"]'); await p.selectOption("#contact", "local-estimate");
-      await p.click(`[data-profile="${profile}"]`);
-      await p.click("#interceptProfiles details > summary");
+      await findMapObject(p, "a-6");
+      if (await p.locator("#shipRevert").getAttribute("aria-disabled") === "false") await p.click("#shipRevert");
+      await targetMenu(p);
+      await p.click('[data-context-action="intercept"]');
+      assert.equal(await p.getByRole("menuitem").count(), 3);
+      await p.click(`[data-context-action="${profile === "combat-flyby" ? "flyby" : profile}"]`);
+      await p.locator("#targetParameterValue").press("Enter");
+      await openShipTask(p, "flight");
       await p.fill("#interceptRange", "2000");
-      await p.click("#interceptProfiles details > summary");
       await p.waitForFunction(() => !window.__systemUI.state.previewing);
-      assert.equal(await p.locator("#interceptProfileButtons button").count(), 3);
-      assert.equal(await p.locator("#interceptProfiles details").evaluate(e => e.open), false);
       const data = await p.evaluate(() => window.__systemUI.state.paths.find(p => p.id === "a-6").intercept);
       assert.equal(data?.profile, profile, JSON.stringify(data));
       assert.ok(data.relativeSpeed > 100); assert.ok(data.window.length > 2); assert.equal(data.layer, 2);
       assert.ok(data.projectedTargetSigma >= 1000); assert.match(data.basis, /NOT predicted legal shots/);
-      const draft = await p.evaluate(() => window.__systemUI.state.groups.find(g => g.shipIds.includes("a-6")).flight);
+      const draft = await p.evaluate(() => window.__systemUI.state.groups.find(g => g.shipIds.includes("a-6")).flight.legs.at(-1));
       assert.equal(draft.relativeSpeed, undefined); assert.equal(draft.contactId, "local-estimate");
-      await p.click("#interceptProfiles details > summary"); await p.click("#fitIntercept");
-      await p.click("#interceptProfiles details > summary");
       assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     }
     await chooseProfile(page, "least-time");
     await page.screenshot({ path: path.join(shots, "least-time-desktop.png") });
     await chooseProfile(page, "combat-flyby");
     await page.screenshot({ path: path.join(shots, "combat-flyby-desktop.png") });
-    assert.equal(await page.getAttribute('[data-mission="strike"]', "aria-disabled"), "true");
-    await page.locator('[data-mission="strike"]').focus();
-    assert.match(await page.getAttribute('[data-mission="strike"]', "data-tip"), /live warhead/);
+    await targetMenu(page);
+    assert.equal(await page.locator('[data-context-action="strike"]').count(), 0, "a hull without a warhead cannot stage a strike");
     w = S.create(1573, 12);
     for (const side of ["a", "b"]) {
       const p = S.observe(w, side).plan; p.ships = [p.ships[5]];
@@ -95,9 +96,11 @@ test("actual deep arrival vectors and compact target-specific intercept profiles
       x: 30000, y: 600, vx: 20, vy: 0, epoch: 0, deliveredAt: 0, positionSigma: 60, velocitySigma: 1.6 });
     await page.reload();
     await page.waitForFunction(() => window.__systemUI.state.view?.own.some(s => s.modules.warhead));
-    await page.selectOption("#mapObject", "a-6"); await page.click("#fitSelection");
-    await page.locator('[data-mission="strike"]').focus(); await page.keyboard.press("Enter");
-    await page.selectOption("#contact", "local-estimate");
+    await findMapObject(page, "a-6");
+    if (await page.locator("#shipRevert").getAttribute("aria-disabled") === "false") await page.click("#shipRevert");
+    await targetMenu(page);
+    await page.locator('[data-context-action="strike"]').press("Enter");
+    await page.locator("#targetParameterValue").press("Enter");
     await page.waitForFunction(() => {
       const s = window.__systemUI.state;
       return !s.previewing && s.paths.some(p => p.intercept?.mode === "strike");
@@ -107,18 +110,22 @@ test("actual deep arrival vectors and compact target-specific intercept profiles
     const strike = await page.evaluate(() => window.__systemUI.state.groups.find(g => g.shipIds.includes("a-6")).flight);
     assert.equal(strike.mode, "strike"); assert.equal(strike.profile, undefined);
     assert.equal(strike.contactId, "local-estimate");
-    await page.click("#interceptProfiles details > summary");
+    await openShipTask(page, "flight");
     assert.equal(await page.inputValue("#strikeArm"), "terminal");
     assert.equal(await page.inputValue("#strikeArmRange"), "100");
     await page.selectOption("#strikeArm", "immediate");
-    await page.waitForFunction(() => window.__systemUI.state.groups.find(g => g.shipIds.includes("a-6"))?.flight.arm === "immediate");
+    await page.waitForFunction(() => {
+      const f = window.__systemUI.state.groups.find(g => g.shipIds.includes("a-6"))?.flight;
+      return (f?.legs?.at(-1) ?? f)?.arm === "immediate";
+    });
     assert.equal(await page.locator("#strikeArmRangeField").isVisible(), false);
     await page.selectOption("#strikeArm", "terminal");
     await page.fill("#strikeArmRange", "250");
     await page.fill("#fuseRadius", "4");
     await page.waitForFunction(() => {
       const f = window.__systemUI.state.groups.find(g => g.shipIds.includes("a-6"))?.flight;
-      return f?.arm === "terminal" && f.armRange === 250 && f.fuseRadius === 4;
+      const leg = f?.legs?.at(-1) ?? f;
+      return leg?.arm === "terminal" && leg.armRange === 250 && leg.fuseRadius === 4;
     });
     await page.waitForFunction(() => {
       const s = window.__systemUI.state;
@@ -127,11 +134,11 @@ test("actual deep arrival vectors and compact target-specific intercept profiles
     await page.locator("#strikeArm").focus();
     assert.equal(await page.locator("#strikeArm").evaluate(e => e === document.activeElement), true);
     await page.screenshot({ path: path.join(shots, "strike-desktop.png") });
-    const metrics = await page.locator("#selectionOrders").evaluate(el => {
+    const metrics = await page.locator("#planning").evaluate(el => {
       const r = el.getBoundingClientRect();
       return { width: r.width, height: r.height, overflow: document.documentElement.scrollWidth > innerWidth };
     });
-    assert.ok(metrics.width <= 300 && metrics.height <= 750 && !metrics.overflow);
+    assert.ok(metrics.width <= 290 && metrics.height <= 360 && !metrics.overflow);
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();

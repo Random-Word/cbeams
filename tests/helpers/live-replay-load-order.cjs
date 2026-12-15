@@ -19,7 +19,7 @@ async function main(order, logDir) {
   else if (order === "host-first") { server = host(); S = require("../../replay-live-hooks.cjs").load(ROOT); }
   else S = require("../../system-model.js");
   const B = require("../../system-battle.js"), Fleet = require("../../fleet-intelligence.js");
-  const w = S.create(1573, 24, { rulesVersion: 20 }), C = S.Captains;
+  const w = S.create(1573, 24, { rulesVersion: 21 }), C = S.Captains;
   for (const side of ["a", "b"]) {
     const plan = S.observe(w, side).plan, template = plan.ships[0];
     plan.speed = 0;

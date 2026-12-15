@@ -1,9 +1,10 @@
 (function (root, factory) {
-  const api = factory(typeof module === "object" && module.exports ?
-    require("./fleet-contact-bubbles.js") : root.FleetContactBubbles);
+  const api = typeof module === "object" && module.exports ?
+    factory(require("./fleet-contact-bubbles.js"), require("./contact-targeting.js")) :
+    factory(root.FleetContactBubbles, root.ContactTargeting);
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.CbeamsFormation = api;
-})(typeof globalThis === "object" ? globalThis : this, function (Bubbles) {
+})(typeof globalThis === "object" ? globalThis : this, function (Bubbles, Targeting) {
 "use strict";
 
 const patterns = ["line", "column", "wedge", "custom"];
@@ -91,14 +92,35 @@ function cubicHeat(ship, end, seconds, api) {
   }
   return api.heat(ship, segments);
 }
+function slotIssues(members, flight) {
+  const issues = [], leadId = flight.leadId ?? members[0];
+  const reject = (code, message, path = "flight", recovery = "Choose an addressed lead and use one slot per hull.") =>
+    issues.push({ code, shipId: leadId, path, message, recovery });
+  if (!members.includes(leadId)) reject("FORMATION_LEAD", "The lead must be one of the explicitly ordered own hulls.");
+  if (flight.pattern === "custom" && flight.offsets?.length !== members.length)
+    reject("FORMATION_SLOTS", "Custom offsets need exactly one slot per hull, lead first.");
+  if (flight.offsets !== undefined && flight.pattern !== "custom")
+    reject("FORMATION_SLOT_CONFLICT", "Offsets require pattern:'custom'; line, column and wedge use spacing.", "flight.offsets",
+      "Choose pattern:'custom' with offsets, or omit offsets and use line, column or wedge with spacing.");
+  if (flight.spacing !== undefined && flight.pattern === "custom")
+    reject("FORMATION_SLOT_CONFLICT", "Spacing does not apply to explicit custom offsets.", "flight.spacing",
+      "Omit spacing for custom offsets, or choose line, column or wedge with spacing.");
+  if (flight.leadMaxAge !== undefined && !flight.maintainStation)
+    reject("FORMATION_STATION_CONFLICT", "leadMaxAge applies only to maintained stations using delivered lead navigation.", "flight.leadMaxAge",
+      "Set maintainStation:true to follow the lead after arrival, or omit leadMaxAge.");
+  return issues;
+}
+function executionPlan({ ratedEarliestAfter, emergencyEarliestAfter, emergencyCost, ...hull }) {
+  return hull;
+}
 function plan(members, flight, at, api) {
   const issues = [], reject = (code, shipId, message, details = {}) => issues.push({
     code, shipId, path: "flight", message,
     recovery: "Increase arrivalAfter/timeout, shorten the route or slot spacing, or exclude the constrained hull and explicitly replot.", ...details });
   const leadId = flight.leadId || members[0]?.id;
   const ordered = [...members.filter(s => s.id === leadId), ...members.filter(s => s.id !== leadId)];
-  if (!members.some(s => s.id === leadId)) reject("FORMATION_LEAD", leadId, "The lead must be one of the explicitly ordered own hulls.");
   if (!members.length) return { issues, hulls: [] };
+  issues.push(...slotIssues(members.map(s => s.id), flight));
   const objective = flight.objective, layer = members[0].layer ?? 0;
   let reference, bodyId;
   if (objective.point) reference = { ...objective.point, epoch: at };
@@ -107,25 +129,16 @@ function plan(members, flight, at, api) {
     if (!api.bodies.some(b => b.id === bodyId) || layer !== 0)
       reject("FORMATION_BODY", leadId, "A body-relative objective requires a public body and layer 0.");
   } else {
-    const contact = api.contacts.find(c => api.matches(c, objective.contactId) && c.kind === "track");
-    if (!contact) reject("FORMATION_CONTACT", leadId, "The objective requires a delivered ranged track.");
+    const resolution = api.resolveContact(objective.contactId), contact = resolution.contact;
+    if (!contact) reject("FORMATION_CONTACT", leadId, "The objective requires one delivered ranged track.",
+      { ...Targeting.referenceDetails(resolution),
+        recovery: "Choose an acceptedForms address for the delivered ranged formation objective." });
     else reference = { x: contact.x, y: contact.y, vx: contact.vx, vy: contact.vy,
       layer: contact.layer ?? 0, epoch: contact.epoch, contactId: contact.id,
       positionSigma: contact.positionSigma ?? null, velocitySigma: contact.velocitySigma ?? null };
   }
   if (reference && (reference.layer ?? 0) !== layer)
     reject("FORMATION_LAYER", leadId, "The objective and every formation hull must share a layer.");
-  if (flight.pattern === "custom" && flight.offsets?.length !== members.length)
-    reject("FORMATION_SLOTS", leadId, "Custom offsets need exactly one slot per hull, lead first.");
-  if (flight.offsets !== undefined && flight.pattern !== "custom")
-    reject("FORMATION_SLOT_CONFLICT", leadId, "offsets require pattern:'custom'; line, column and wedge use spacing.",
-      { path: "flight.offsets", recovery: "Choose pattern:'custom' with offsets, or omit offsets and use line, column or wedge with spacing." });
-  if (flight.spacing !== undefined && flight.pattern === "custom")
-    reject("FORMATION_SLOT_CONFLICT", leadId, "spacing does not apply to explicit custom offsets.",
-      { path: "flight.spacing", recovery: "Omit spacing for custom offsets, or choose line, column or wedge with spacing." });
-  if (flight.leadMaxAge !== undefined && !flight.maintainStation)
-    reject("FORMATION_STATION_CONFLICT", leadId, "leadMaxAge applies only to maintained stations using delivered lead navigation.",
-      { path: "flight.leadMaxAge", recovery: "Set maintainStation:true to follow the lead after arrival, or omit leadMaxAge." });
   if (reference && Math.hypot(reference.vx, reference.vy) > api.maxSpeed + (flight.velocityTolerance ?? 1))
     reject("FORMATION_VELOCITY_LIMIT", leadId, "Matching this objective velocity exceeds the physical ship speed limit.",
       { actual: Math.hypot(reference.vx, reference.vy), max: api.maxSpeed });
@@ -144,8 +157,8 @@ function plan(members, flight, at, api) {
     const found = search(test, flight.timeout, usable);
     // Report both power settings so a rated-infeasible clock shows its emergency alternative.
     const rated = emergency ? search(tester(api.acceleration(ship, false)), flight.timeout, usable) : found;
-    const overdriveTest = api.emergencyAvailable ? tester(api.acceleration(ship, true)) : null;
-    const overdrive = !overdriveTest ? null : emergency ? found : search(overdriveTest, flight.timeout, usable);
+    const overdriveTest = tester(api.acceleration(ship, true));
+    const overdrive = emergency ? found : search(overdriveTest, flight.timeout, usable);
     if (found === null) {
       reject(!a ? "NO_PROPULSION" : (ship.layer ?? 0) !== layer ? "FORMATION_LAYER" : "FORMATION_SEARCH_FAILED",
         ship.id, "No feasible timed cubic approach was found inside the timeout; this is not proof every trajectory is impossible.",
@@ -159,7 +172,8 @@ function plan(members, flight, at, api) {
   const slowest = hulls.reduce((a, b) => a.earliestAfter >= b.earliestAfter ? a : b);
   const arrivalAfter = flight.arrivalAfter ?? Math.ceil(slowest.earliestAfter * 1.1);
   for (const [i, hull] of hulls.entries()) {
-    const seconds = arrivalAfter + i * (flight.echelonSeconds ?? 0), limits = hull.test(seconds);
+    const index = api.slotIndex?.(hull.shipId) ?? i;
+    const seconds = arrivalAfter + index * (flight.echelonSeconds ?? 0), limits = hull.test(seconds);
     hull.arrivalAt = at + seconds; hull.constraint = limits.constraint;
     hull.peakAcceleration = limits.peakAcceleration; hull.speedBound = limits.speedBound;
     hull.feasible = limits.feasible && seconds <= flight.timeout;
@@ -266,6 +280,6 @@ function rotatingTargetInto(out, lead, age, heading, rate, forward, lateral) {
   out.vy = lead.vy + rate * x;
   return out;
 }
-return { patterns, offsets, rotate, allocateSlots, envelope, search, plan, target, stationTarget, goal, force, encounters, forecastFor, standingSlots,
+return { patterns, offsets, rotate, allocateSlots, envelope, search, slotIssues, executionPlan, plan, target, stationTarget, goal, force, encounters, forecastFor, standingSlots,
   rotatingTargetInto };
 });

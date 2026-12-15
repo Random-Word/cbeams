@@ -12,8 +12,20 @@ module.exports = {
       await R.presentation(c);
     }, shot: true },
     { caption: "Drag one physical module onto the eligible partner", run: async c => {
-      await c.drag(c.page.locator(R.source).first(), R.target); await R.ready(c);
-      c.assert.equal(await R.kind(c), "transfer");
+      const source = c.page.locator(R.source).first();
+      await source.click({ trial: true });
+      const from = await c.point(source);
+      await c.page.mouse.move(from.x, from.y);
+      await c.page.mouse.down();
+      try {
+        await c.page.mouse.move(from.x + 8, from.y);
+        await c.page.locator("#regroupClusters.carrying").waitFor({ timeout: 3000 });
+        const to = await c.point(R.target);
+        await c.page.mouse.move(to.x, to.y, { steps: 12 });
+        await c.page.locator('#regroupClusters [data-cluster="a-2"].drop-target').waitFor({ timeout: 3000 });
+      } finally { await c.page.mouse.up(); }
+      await R.ready(c);
+      c.assert.equal(await R.kind(c), "dock", await c.page.textContent("#orderConfirmPill"));
     }, shot: true },
     { caption: "Undo transfer; split a module at unchanged pose and velocity", run: async c => {
       await R.undo(c); await c.drag(c.page.locator(R.source).first(), "#regroupClusters .new-cluster"); await R.ready(c);

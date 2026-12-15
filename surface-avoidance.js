@@ -1,7 +1,5 @@
 "use strict";
 
-const Rules = require("./ordinary-rules.js");
-const enabled = version => Rules.forVersion(version)?.surfaceAvoidancePolicy === "commander-consent-v1";
 const consentMode = mode => mode === "burn" || mode === "coast" || mode === "strike";
 const isImpact = code => code === "PREDICTED_SURFACE_IMPACT" || code === "EXPECTED_SURFACE_LOSS";
 
@@ -15,8 +13,7 @@ function consentLeg(ship, at, flight = ship.flight, progress = ship.flightProgre
   return at >= (start ?? at) + duration ? null : leg;
 }
 
-function waived(version, ship, bodyId, at, guidance) {
-  if (!enabled(version)) return false;
+function waived(ship, bodyId, at, guidance) {
   return ship.systems?.surfaceAvoidance === false || bodyId != null &&
     consentLeg(ship, at, guidance?.flight, guidance?.progress, guidance?.interceptPlan)?.impactBodyId === bodyId;
 }
@@ -32,4 +29,4 @@ function stripConsent(flight) {
   return rest;
 }
 
-module.exports = { enabled, consentMode, consentLeg, waived, isImpact, stripConsent };
+module.exports = { consentMode, consentLeg, waived, isImpact, stripConsent };

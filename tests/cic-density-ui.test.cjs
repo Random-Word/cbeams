@@ -1,5 +1,5 @@
 "use strict";
-const { launch } = require("./helpers/browser.cjs");
+const { launch, startGameAgainstAutopilot, findMapObject, clearMapSelection, openShipTask } = require("./helpers/browser.cjs");
 const test = require("node:test"), assert = require("node:assert/strict"), fs = require("node:fs/promises");
 const os = require("node:os"), path = require("node:path"), { createGameServer } = require("../game-server.cjs");
 let chromium;
@@ -42,14 +42,13 @@ test("CIC content-sized instruments, contextual controls and unobscured focus at
       new Set(buttons.map(b => b.getBoundingClientRect().top)).size), 1, "palette occupies one row");
 
     await page.goto(url + "/system.html");
-    await page.route("**/api/system/matches", route => route.continue({
-      postData: JSON.stringify({ ...route.request().postDataJSON(), relicCount: 1, victoryTarget: 1, arrivalScenario: "legacy-normal" }),
-    }));
-    assert.equal(await page.locator("header:visible").count(), 0, "no persistent header");
-    await page.click("#setupOptions > summary"); await page.click('[data-open-dialog="scenarioDialog"]');
+    await page.locator('#intro [data-open-dialog="scenarioDialog"]').click();
     assert.equal(await page.locator("#scenarioDialog").isVisible(), true);
-    await page.fill("#pointsBudget", "75"); await page.click("#newMatch");
+    await page.fill("#pointsBudget", "75");
+    await startGameAgainstAutopilot(page, { relicCount: 1, victoryTarget: 1, arrivalScenario: "fold-arrival" });
     await page.waitForFunction(() => window.__systemUI.state.view?.phase === "deployment" && !window.__systemUI.state.busy);
+    assert.equal(await page.locator("header:visible:not(#adjutantPanel > header)").count(), 0,
+      "no persistent header outside the Adjutant panel during assembly");
     await palette();
     assert.equal(await page.locator(".transfer-controls, #deploymentDetails, #dockToggle, #intelToggle").count(), 0);
     assert.equal(await page.locator("#vectorDialog").isVisible(), false);
@@ -88,30 +87,26 @@ test("CIC content-sized instruments, contextual controls and unobscured focus at
     await page.locator('[data-vessel="a-1"]').click();
     await page.click("#deploy");
     await page.waitForFunction(() => window.__systemUI.state.view.phase === "planning" && !window.__systemUI.state.busy);
-    await page.waitForFunction(() => (document.getElementById("missionNote").dataset.tip || "").includes("Captain diversions are assessed per hull"));
-    assert.equal(await page.locator("#missionNote").isVisible(), false, "fleet-wide captain diversion caveat stays in tooltip, not inline prose");
-    const planner = await page.locator(".planner").boundingBox();
-    assert.ok(planner.height < 460, `one content-sized callout includes coasting controls and modules: ${JSON.stringify(planner)}`);
-    assert.match(await page.getAttribute('#missionToolbar [data-mission="coast"]', "data-tip"), /Captain diversions are assessed per hull/);
-    assert.equal(await page.locator("#mission").isVisible(), false, "mission choice is not duplicated");
-    const verbs = await page.locator("#missionToolbar button:visible").evaluateAll(buttons => buttons.map(b => b.dataset.mission));
-    assert.deepEqual(verbs, ["coast", "burn", "rendezvous", "intercept", "strike", "waypoint", "sequence", "formation",
-      "capture", "escape", "translate", "crash-translate"]);
-    for (const id of ["burnFields", "destinationField", "contactField", "draftDetails"])
-      assert.equal(await page.locator("#" + id).isVisible(), false, `${id} appears only when needed`);
+    const strip = await page.locator("#shipCommandStrip").boundingBox();
+    assert.ok(strip && strip.height <= 72, "selection reveals one compact command strip with hardware");
+    assert.equal(await page.locator("#planning").isVisible(), false, "an unopened socket consumes no map space");
+    await page.click("#shipOrders");
+    for (const verb of ["add-burn", "transit-orders", "capture-orders", "crash-translate"])
+      assert.equal(await page.locator(`[data-context-action="${verb}"]`).isVisible(), true);
+    await page.keyboard.press("Escape");
     assert.equal(await page.locator("#clearOrders").getAttribute("aria-disabled"), "true", "revert keeps its stable place when there are no drafts");
-    await page.click("#systemSettings > summary");
+    await openShipTask(page, "sensor");
     assert.equal(await page.locator("#sensorMode").isVisible(), true);
     assert.equal(await page.locator("#effect").isVisible(), false, "Systems omits hardware not installed on the selected hull");
-    await page.click("#systemSettings > summary");
-    await page.click("#clearSelection");
-    assert.equal(await page.locator("#selectionOrders").isVisible(), false, "no task editor without an editable selection");
-    await page.selectOption("#mapObject", "a-1");
+    await page.click("#closeSocket");
+    await clearMapSelection(page);
+    assert.equal(await page.locator("#shipCommandStrip").isVisible(), false, "no task editor without an editable selection");
+    await findMapObject(page, "a-1");
     await focus(true);
     const bearingMarker = await page.evaluate(() => {
       const s = window.__systemUI.state;
       const prior = s.view.contacts;
-      s.view.contacts = [{ id: "delivered-bearing", ownerId: "a-1", kind: "bearing", bearing: 0, deliveredAt: s.view.time - 12 }];
+      s.view.contacts = [{ id: "delivered-bearing", ownerId: "a-1", layer: s.layer, kind: "bearing", bearing: 0, deliveredAt: s.view.time - 12 }];
       window.__systemUI.draw();
       const marker = s.markers.find(m => m.id === "delivered-bearing");
       s.view.contacts = prior;
@@ -123,7 +118,7 @@ test("CIC content-sized instruments, contextual controls and unobscured focus at
       await focus(true); await noOverflow();
       await shot(`system-planning-${width}`);
     }
-    await page.click("#clearSelection");
+    await clearMapSelection(page);
     assert.equal(await page.locator(".planner").isVisible(), false, "no fleet window remains after deselection");
     assert.equal(await page.locator("#relicSummary").isVisible(), true, "beacon evidence stays on the map");
 

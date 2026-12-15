@@ -1,9 +1,9 @@
 "use strict";
-const { launch } = require("./helpers/browser.cjs");
+const { launch, findMapObject, clearMapSelection, openShipTask, shipOrder } = require("./helpers/browser.cjs");
 const { acceptedTurn } = require("./helpers/accepted-turn.cjs");
 const { acceptedReplay } = require("./helpers/accepted-replay.cjs");
 const test = require("node:test"), assert = require("node:assert/strict"), fs = require("node:fs/promises");
-const os = require("node:os"), path = require("node:path");
+const path = require("node:path");
 const crypto = require("node:crypto");
 const { createGameServer } = require("../game-server.cjs"), { decide } = require("../system-policy.js");
 const S = require("../system-model.js");
@@ -21,36 +21,36 @@ test("v21 selected deceiver offers seven manual bands and stages a keyboard-sele
     for (const side of ["a", "b"]) S.deploy(w, side, S.observe(w, side).plan);
     const ship = w.ships.find(s => s.side === "a" && s.inventory.some(m => m.type === "deceiver"));
     Object.assign(ship, { layer: 0, x: -200, y: 100, vx: 0, vy: 0 });
-    const o = { ...S.observe(w, "a"), matchId: "cloak-fixture", submitted: false };
+    const o = { ...S.observe(w, "a"), matchId: crypto.randomUUID(), submitted: false };
     browser = await launch({ chromium });
     const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
     await page.addInitScript(player => localStorage.setItem("cbeams-system-player", JSON.stringify(player)),
-      { matchId: o.matchId, token: "fixture-private", url });
-    await page.route("**/api/system/matches/cloak-fixture**", route => route.fulfill({ json:
+      { matchId: o.matchId, side: "a", token: "fixture-private", url });
+    await page.route(`**/api/system/matches/${o.matchId}**`, route => route.fulfill({ json:
       route.request().url().endsWith("/preview") ? { paths: [], warnings: [] } : o }));
     await page.goto(url + "/system.html");
     await page.waitForFunction(() => window.__systemUI.state.view?.phase === "planning");
-    await page.locator("canvas").focus(); await page.keyboard.press("0");
+    await page.locator("canvas").focus(); await page.keyboard.press("Shift+0");
     const canvas = await page.locator("canvas").boundingBox();
     const marker = await page.evaluate(id => window.__systemUI.state.markers.find(m => m.kind === "ship" && m.id === id), ship.id);
     await page.mouse.click(canvas.x + marker.x, canvas.y + marker.y);
     await page.locator("canvas").focus(); await page.keyboard.press("f");
-    await page.locator("#systemSettings > summary").click();
+    await openShipTask(page, "ew");
     await page.locator("#effect").selectOption("conceal");
     for (const kind of ["drive", "sensor", "laser", "shield", "capture", "warhead"])
-      await page.locator(`[data-band-task="${kind}"]`).click();
-    assert.match(await page.locator("#bandSplit").textContent(), /÷7/);
+      await page.locator(`[data-band-task="${kind}"][data-band-action="conceal"]`).click();
+    assert.equal(await page.locator("#bandSplit").textContent(), "14% power");
     const allocation = page.getByRole("combobox", { name: "Allocation", exact: true });
     await allocation.focus(); await page.keyboard.press("End"); await page.keyboard.press("Enter");
     assert.equal(await page.locator("#deceiverAllocation").inputValue(), "hide-identity");
     await page.waitForFunction(() => window.__systemUI.state.groups.some(g => g.systems?.deceiver?.allocation === "hide-identity"));
     const task = await page.evaluate(() => window.__systemUI.state.groups.find(g => g.systems?.deceiver).systems.deceiver);
     assert.equal(task.concealBands, null); assert.equal(task.projectBands, null);
-    assert.equal(await page.locator("#signatureBands").isVisible(), false);
-    const analysis = page.locator("#observerAnalysis > summary");
-    assert.equal(await analysis.textContent(), "Expected return · wide reference");
+    assert.equal(await page.locator("#bandSplit").textContent(), "No manual bands");
+    assert.equal(await page.locator('#signatureBands button[aria-pressed="true"]').count(), 0);
+    const analysis = page.locator('[data-map-overlay="observer"]');
     await analysis.click();
-    assert.equal(await page.locator("#observerReadout").isVisible(), true);
+    assert.equal(await analysis.getAttribute("aria-pressed"), "true");
   } finally {
     if (browser) await browser.close();
     await new Promise(resolve => server.close(resolve));
@@ -158,10 +158,12 @@ test("v21 collision controls stage distinct leg and hull edits and retain the lo
       ui.state.layer = 0;
       ui.render();
     }, o);
-    await page.selectOption("#mapObject", ship.id);
+    await findMapObject(page, ship.id);
     await page.click("#fitSelection");
+    await openShipTask(page, "flight");
     await page.locator('#flightLegs [data-leg="2"]').click();
-    await page.waitForFunction(() => /forecast stops.*surface impact/.test(document.querySelector("#plotNote").textContent));
+    await page.waitForFunction(() => !window.__systemUI.state.previewing && !window.__systemUI.state.standingPreviewing);
+    assert.match(await page.locator("#plotNote").textContent(), /forecast stops.*surface impact/i);
     assert.equal(await page.evaluate(() => window.__systemUI.state.markers.some(m => m.kind === "leg-start" && m.index === 2)), false);
     await page.locator('#flightLegs [data-leg="1"]').click();
     await page.evaluate(({ x, y }) => {
@@ -172,6 +174,8 @@ test("v21 collision controls stage distinct leg and hull edits and retain the lo
     const consent = page.getByRole("button", { name: `Allow impact · ${star.name}` });
     await consent.waitFor({ state: "visible" });
     await consent.focus(); await page.keyboard.press("Space");
+    await page.locator('#commitPhase[data-signal="hazard"]').waitFor();
+    await page.click("#commitPhase");
     await page.locator("#surfaceLossWarning").waitFor({ state: "visible" });
     assert.match(await page.locator("#surfaceLossWarning").innerText(), /HULL LOSS/);
     assert.deepEqual(await page.evaluate(() => window.__systemUI.state.groups[0].flight.legs.map(l => l.impactBodyId ?? null)),
@@ -182,15 +186,17 @@ test("v21 collision controls stage distinct leg and hull edits and retain the lo
       await fs.mkdir(process.env.PLAY_UX_SHOTS, { recursive: true });
       await page.screenshot({ path: path.join(process.env.PLAY_UX_SHOTS, "v21-surface-consent.png") });
     }
-    await page.click("#closePlot");
-    assert.equal(await page.locator("#surfaceLossWarning").isVisible(), true);
+    await page.keyboard.press("Escape");
+    if (await page.locator("#closePlot").isVisible()) await page.click("#closePlot");
+    assert.match(await page.locator("#commitPhase").getAttribute("data-tip"), /HULL LOSS/);
+    await openShipTask(page, "flight");
     const hull = page.getByRole("button", { name: "Collision avoidance" });
     await hull.click();
     assert.equal(await hull.getAttribute("aria-pressed"), "false");
     assert.equal(await page.evaluate(() => window.__systemUI.state.groups[0].systems.surfaceAvoidance), false);
-    await page.click("#clearSelection");
+    await clearMapSelection(page);
     assert.equal(await hull.isVisible(), false);
-    assert.equal(await page.locator("#surfaceLossWarning").isVisible(), true);
+    assert.match(await page.locator("#commitPhase").getAttribute("data-tip"), /HULL LOSS/);
     assert.deepEqual(errors, []);
   } finally {
     await browser?.close();
@@ -205,8 +211,8 @@ test("human planner uses private API through design, preview, reload and complet
   // Pin the public starting site without altering credentials or runtime physics.
   t.mock.method(crypto, "randomBytes", (...args) => args[0] === 4 && args.length === 1 ?
     Buffer.from(placementSeed) : randomBytes(...args));
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cbeams-system-browser-"));
-  const server = createGameServer({ logDir: dir });
+  const dir = path.resolve(".test-work", `cbeams-system-browser-${crypto.randomUUID()}`);
+  const server = createGameServer({ logDir: dir, liveReplay: true });
   let browser;
   try {
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -217,7 +223,7 @@ test("human planner uses private API through design, preview, reload and complet
     await page.goto(url + "/system.html");
     await page.route("**/api/system/matches", route => route.continue({
       postData: JSON.stringify({ ...route.request().postDataJSON(), seed: 295, relicCount: 1, victoryTarget: 1,
-        arrivalScenario: "legacy-normal" }),
+        arrivalScenario: "fold-arrival" }),
     }));
     await page.click("#setupOptions > summary");
     await page.click('[data-open-dialog="scenarioDialog"]');
@@ -259,14 +265,22 @@ test("human planner uses private API through design, preview, reload and complet
     await page.locator('#deploy[aria-disabled="false"]').click();
     await page.waitForFunction(() => window.__systemUI.state.view.phase === "planning");
     const planning = await call("a");
-    assert.equal(planning.rules.version, 20);
+    assert.equal(planning.rules.version, 21);
     assert.equal(planning.publicRelicSites.length, 1);
     assert.equal(planning.publicRelicSites[0].knowledge, "public-starting-site");
     const bodyId = planning.publicRelicSites[0].bodyId;
     await page.reload(); await page.waitForFunction(id =>
       window.__systemUI.state.view?.publicRelicSites.some(site => site.bodyId === id), bodyId);
-    await page.selectOption("#mapObject", "a-1");
-    await page.click('[data-mission="capture"]'); await page.selectOption("#destination", bodyId);
+    await findMapObject(page, "a-1");
+    const courier = planning.own.find(h => h.id === "a-1");
+    if (courier.layer === 0) {
+      await shipOrder(page, "capture-orders");
+      await findMapObject(page, bodyId);
+    } else {
+      const routes = require("../play-state.js").publicRoutes(require("../play-state.js").commander(planning), courier, bodyId).routes;
+      await shipOrder(page, "transit-orders");
+      await findMapObject(page, routes[0].steps[0].nodeId);
+    }
     await page.waitForFunction(() => !window.__systemUI.state.previewing);
     assert.ok(await page.locator("#error").isHidden(), await page.textContent("#error"));
     // The uncommanded budget reserve can also have a path while it survives.
@@ -285,7 +299,7 @@ test("human planner uses private API through design, preview, reload and complet
       if (process.env.CIC_DENSITY_SHOTS && !capturedSite && own.own[0].extraction?.active) {
         capturedSite = true;
         await page.reload(); await page.waitForFunction(() => window.__systemUI.state.view?.own[0]?.extraction?.active);
-        await page.selectOption("#mapObject", "a-1"); await page.click("#fitSelection");
+        await findMapObject(page, "a-1"); await page.click("#fitSelection");
         assert.match(await page.textContent("#siteTelemetry"),
           new RegExp(`excavation.*${S.RULES.excavationDwell}.*coupling.*${S.RULES.captureDwell}`));
         assert.ok(await page.evaluate(() => {
@@ -320,13 +334,13 @@ test("concise warnings, coalesced deferred interrupts, jammer tracking and range
   let browser;
   try {
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-    const url = `http://127.0.0.1:${server.address().port}`, w = S.create(1573, 12, { rulesVersion: 20 });
+    const url = `http://127.0.0.1:${server.address().port}`, w = S.create(1573, 12, { rulesVersion: 21 });
     for (const side of ["a", "b"]) S.deploy(w, side, S.observe(w, side).plan);
     const jammer = w.ships.find(s => s.side === "a" && s.inventory.some(m => m.type === "deceiver"));
     const missile = w.ships.find(s => s.side === "a" && s.inventory.some(m => m.type === "warhead")) || w.ships.find(s => s.side === "a" && s.id !== jammer.id);
     Object.assign(jammer, { layer: 0, x: -400, y: 0, vx: 0, vy: 0 });
     Object.assign(missile, { layer: 0, x: -600, y: 200, vx: 0, vy: 0 });
-    const o = { ...S.observe(w, "a"), matchId: "ux-fixes-fixture", submitted: false };
+    const o = { ...S.observe(w, "a"), matchId: crypto.randomUUID(), submitted: false };
     const ownerId = o.own.find(s => s.id === jammer.id).contactPictureOwnerId ?? jammer.id;
     o.contacts = [
       { id: "bearing-overlap", ownerId, receiverId: jammer.id, kind: "bearing", layer: 0,
@@ -347,32 +361,30 @@ test("concise warnings, coalesced deferred interrupts, jammer tracking and range
     const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } }), errors = [];
     page.on("pageerror", e => errors.push(e.message));
     await page.addInitScript(player => localStorage.setItem("cbeams-system-player", JSON.stringify(player)),
-      { matchId: o.matchId, token: "fixture-private", url });
-    await page.route("**/api/system/matches/ux-fixes-fixture**", route => route.fulfill({ json:
+      { matchId: o.matchId, side: "a", token: "fixture-private", url });
+    await page.route(`**/api/system/matches/${o.matchId}**`, route => route.fulfill({ json:
       route.request().url().endsWith("/preview") ? { paths: [], warnings: previewWarnings } : o }));
     await page.goto(url + "/system.html");
     await page.waitForFunction(() => window.__systemUI.state.view?.phase === "planning");
-    // 1. Coalesced deferred interrupts stay compact in #commitPhase with details in data-tip.
-    const phaseText = await page.textContent("#commitPhase");
-    assert.match(phaseText, /\(×6\)/, "repeated deferred notices coalesce instead of spamming #commitPhase");
+    // 1. Coalesced deferred interrupts live in the status disclosure and tooltip, not in the strip.
+    const phaseText = await page.textContent("#commitState");
+    assert.match(phaseText, /\(×6\)/, "repeated deferred notices coalesce");
     assert.doesNotMatch(phaseText, /deferred to boundary/, "deferred timestamps live in tooltip, not inline");
     assert.match(await page.getAttribute("#commitPhase", "data-tip"), /T\+100 s \(deferred\)/);
-    assert.ok((await page.locator("#commitPhase").boundingBox()).height <= 90);
+    assert.equal((await page.locator("#commitPhase").boundingBox()).height, 30);
     // 2. Concise human #missionNote without raw AI-agent onFailure prose or hull ID prefix.
     await page.locator("canvas").focus();
-    await page.keyboard.press("0");
-    await page.selectOption("#mapObject", missile.id);
-    await page.waitForFunction(() => document.getElementById("missionNote").textContent.includes("Path hits"));
-    const noteText = await page.textContent("#missionNote");
+    await page.keyboard.press("Shift+0");
+    await findMapObject(page, missile.id);
+    await openShipTask(page, "flight");
+    const noteText = await page.textContent("#plotNote");
     assert.doesNotMatch(noteText, /onFailure|Captain diversions not assessed/, "raw agent recovery and fleet caveat stay out of inline #missionNote");
-    // 3. Jammer auto-enables #patchSystems on Systems edits and supports right-click Jam contact + arc cue menu.
-    await page.selectOption("#mapObject", jammer.id);
-    await page.locator("#systemSettings > summary").click();
-    assert.equal(await page.locator("#patchSystems").isChecked(), false);
+    // 3. Jammer edits draft immediately and supports right-click Jam contact + arc cue menu.
+    await findMapObject(page, jammer.id);
+    await openShipTask(page, "ew");
     await page.selectOption("#effect", "jam");
-    assert.equal(await page.locator("#patchSystems").isChecked(), true, "editing a system control auto-checks Apply settings");
     await page.waitForFunction(() => window.__systemUI.state.groups.some(g => g.systems?.deceiver?.effect === "jam"));
-    await page.locator("#systemSettings > summary").click();
+    await page.click("#closeSocket");
     // Place the ranged contact at the exact pixel of the bearing cue to verify hit priority + right-click Jam contact.
     const hitPoint = await page.evaluate(() => {
       const ui = window.__systemUI, c = document.getElementById("map"), r = c.getBoundingClientRect();
@@ -387,12 +399,12 @@ test("concise warnings, coalesced deferred interrupts, jammer tracking and range
     await page.getByRole("menuitem", { name: /Jam contact/i }).click();
     await page.waitForFunction(() => window.__systemUI.state.groups.some(g =>
       g.systems?.deceiver?.effect === "jam" && g.systems?.deceiver?.mode === "track" && g.systems?.deceiver?.targetId === "ranged-target"));
-    // Deceiver heading arc handle opens the tracking cue menu via keyboard Enter.
+    // The arc's keyboard context menu opens the delivered tracking cues.
     const deceiverHandle = page.locator('#moduleArcHandles [data-system="deceiver"][data-arc-control="heading"]');
     await deceiverHandle.waitFor({ state: "visible" });
-    await deceiverHandle.focus();
-    await page.keyboard.press("Enter");
-    assert.equal(await page.getByRole("menu").getByRole("menuitem", { name: "ranged-target" }).isVisible(), true);
+    await deceiverHandle.press("Shift+F10");
+    await page.getByRole("menuitem", { name: "Track target…" }).press("Enter");
+    await page.locator('[role="menu"] [data-context-action="ranged-target"]').waitFor();
     assert.deepEqual(errors, []);
   } finally {
     if (browser) await browser.close();
@@ -401,7 +413,7 @@ test("concise warnings, coalesced deferred interrupts, jammer tracking and range
   }
 });
 test("inline ship hardware strip, destroyed hull map visuals, incident focus chips and post-reload turn playback", { skip: !chromium }, async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cbeams-combat-ux-"));
+  const dir = path.resolve(".test-work", `cbeams-combat-ux-${crypto.randomUUID()}`);
   const server = createGameServer({ logDir: dir, liveReplay: false });
   let browser;
   try {
@@ -409,7 +421,7 @@ test("inline ship hardware strip, destroyed hull map visuals, incident focus chi
     const url = `http://127.0.0.1:${server.address().port}`;
     const w = S.create(4109, 12);
     for (const side of ["a", "b"]) S.deploy(w, side, S.observe(w, side).plan);
-    const o = { ...S.observe(w, "a"), matchId: "combat-ux-fixture", submitted: false, time: 600, turn: 2,
+    const o = { ...S.observe(w, "a"), matchId: crypto.randomUUID(), submitted: false, time: 600, turn: 2,
       turnReport: { startTime: 0, endTime: 600, counts: { "combat-damage": 2, "combat-kill": 1, "combat-fire": 1 }, ships: {}, notices: [], hardwareLoss: [] } };
     const lost = o.own[0], damaged = o.own[1];
     lost.alive = false; lost.layer = 0; lost.x = -1200; lost.y = 400; lost.vx = 4; lost.vy = -1;
@@ -438,13 +450,23 @@ test("inline ship hardware strip, destroyed hull map visuals, incident focus chi
     const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } }), errors = [];
     page.on("pageerror", e => errors.push(e.message));
     await page.addInitScript(player => localStorage.setItem("cbeams-system-player", JSON.stringify(player)),
-      { matchId: o.matchId, token: "fixture-private", url });
-    await page.route("**/api/system/matches/combat-ux-fixture**", route => route.fulfill({ json:
+      { matchId: o.matchId, side: "a", token: "fixture-private", url });
+    await page.route(`**/api/system/matches/${o.matchId}**`, route => route.fulfill({ json:
       route.request().url().endsWith("/preview") ? { paths: [], warnings: [] } : o }));
+    const recorded = [0, 360, 380, 410, 600].map(time => ({ time,
+      ships: o.own.map(ship => ship.id === lost.id && time < 380 ?
+        { ...ship, alive: true, x: -2200, inventory: ship.inventory.map(m => ({ ...m, hp: m.maxHp })) } : ship),
+      contacts: time >= 410 ? o.contacts : [], relic: {}, events: o.events.filter(e => e.at <= time),
+    }));
+    await page.route(`**/api/system/matches/${o.matchId}/playback`, route => route.fulfill({ json: { status: "ready", side: "a",
+      index: { chunks: [{ start: 0, end: 600, count: recorded.length }], capture: { complete: true, gaps: [] } } } }));
+    await page.route(`**/api/system/matches/${o.matchId}/playback/chunks/0`, route => route.fulfill({ json: recorded }));
+    const captured = page.waitForResponse(r => r.url().endsWith("/playback/chunks/0") && r.ok());
     await page.goto(url + "/system.html");
+    await captured;
     await page.waitForFunction(() => window.__systemUI.state.view?.phase === "planning");
     await page.locator("canvas").focus();
-    await page.keyboard.press("0");
+    await page.keyboard.press("Shift+0");
     // 1. Native incident focus chips and replay trigger appear inside #error.
     await page.locator("#incidentChips").waitFor({ state: "visible" });
     const lostChip = page.locator(`#incidentChips [data-focus-ship="${lost.id}"]`);
@@ -454,12 +476,8 @@ test("inline ship hardware strip, destroyed hull map visuals, incident focus chi
     assert.equal(await page.evaluate(name => window.__systemUI.state.labelBounds.some(l => l.text.includes(name) && /DESTROYED/.test(l.text)), lost.name), true);
     // 2. Clicking the damaged hull chip selects and focuses it; inline hardware strip shows live/damaged/lost modules including lost warhead.
     await page.locator(`#incidentChips [data-focus-ship="${damaged.id}"]`).click();
-    await page.locator("#selectedHardware").waitFor({ state: "visible" });
-    assert.equal(await page.locator("#selectedHardware .hw-pill.lost").count(), 1, "destroyed warhead pill is clearly marked lost");
-    assert.equal(await page.locator("#selectedHardware .hw-pill.damaged").count(), 1, "damaged module pill is clearly marked damaged");
-    assert.equal(await page.locator("#moduleTopology").getAttribute("open"), null);
-    await page.locator("#selectedHardware .hw-pill.lost").click();
-    assert.notEqual(await page.locator("#moduleTopology").getAttribute("open"), null, "clicking hardware pill opens Fleet module inventory");
+    assert.equal(await page.locator("#shipCommandName").textContent(), damaged.name);
+    assert.match(await page.locator(`#incidentChips [data-focus-ship="${damaged.id}"]`).textContent(), /−4 HP/);
     if (process.env.PLAY_UX_SHOTS) {
       await fs.mkdir(process.env.PLAY_UX_SHOTS, { recursive: true });
       await page.screenshot({ path: path.join(process.env.PLAY_UX_SHOTS, "combat-losses-hardware-1920.png") });
@@ -481,7 +499,8 @@ test("inline ship hardware strip, destroyed hull map visuals, incident focus chi
     if (process.env.PLAY_UX_SHOTS) {
       await page.screenshot({ path: path.join(process.env.PLAY_UX_SHOTS, "combat-playback-361-1920.png") });
     }
-    // Pressing Replay turn starts playback, and NOW returns cleanly.
+    // Incident controls belong to live planning, not the historical frame.
+    await page.locator("#timeNow").click();
     await page.locator("#incidentChips [data-replay-turn]").click();
     assert.equal(await page.locator("#timePlay").getAttribute("aria-pressed"), "true");
     await page.locator("#timeNow").click();

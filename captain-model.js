@@ -10,7 +10,6 @@ const Reflexes = require("./captain-reflexes.js");
 const PatternLinks = require("./pattern-links.js");
 const StrikePlans = require("./pattern-strike.js");
 const Physical = require("./module-physics.js");
-const SurfaceAvoidance = require("./surface-avoidance.js");
 const FireControlFeedback = require("./fire-control-feedback.js");
 const MissionLedger = require("./mission-ledger.cjs");
 const MutualAid = require("./captain-mutual-aid-core.cjs");
@@ -67,8 +66,14 @@ function fail(code, message) { return Object.assign(new Error(message), { code }
 const { responseEvents: events, escalationEvents } = Commands;
 const systems = ["sensor", "laser", "shield", "deceiver"];
 const watchVerbs = ["orbit", "intercept", "rendezvous", "evade", "tail", "point"];
-// Rules v18 default captains also wake (never evade automatically) on a closing warhead-band contact.
-const defaultWarheadWake = Object.freeze({ type: "contact-band", band: "warhead", minConfidence: .5, maxAgeSeconds: 60, closing: true });
+// The watch can wake on a closing warhead-band contact without authorizing evasion.
+const defaultWarheadWake = Object.freeze({ type: "contact-band", band: "warhead", minConfidence: .5,
+  maxAgeSeconds: 60, rangeKm: 4000, closing: true });
+function activeStrike(ship) {
+  const { flight, flightProgress } = ship;
+  if (["failed", "complete"].includes(flightProgress?.status)) return false;
+  return (flight?.mode === "sequence" ? flight.legs?.[flightProgress?.index ?? 0] : flight)?.mode === "strike";
+}
 const thinkingRules = Object.freeze({ secondsPerRound: 5, maxRounds: 10, wakeWindowSeconds: 60 });
 const wakeLimits = Object.freeze({ routine: 1, urgent: 2 });
 // Escape clearance also forecasts this coast after the burn; blocked escapes retry after this interval.
@@ -87,7 +92,7 @@ const topFlightIs = (ship, id) => ship.flightLayers?.order.layers.at(-1)?.ownerI
 const flightRecoveryStatus = ship => ship.flightLayers?.order.layers.at(-1)?.recoveryWarning || ship.captain?.flightRecovery;
 const flightResponseActive = (ship, id) => MissionLedger.has(ship.flightLayers, flightResponse(ship, id));
 const resumeOrder = flight => Primitives.authoredFlight(flight);
-const flightModeNames = Object.freeze(["coast", "burn", "escape", "evasive", "orbit", "waypoint", "station", "intercept", "strike", "rendezvous", "translate", "crash-translate", "capture", "sequence"]);
+const flightModeNames = Object.freeze(["coast", "burn", "escape", "evasive", "orbit", "waypoint", "station", "intercept", "strike", "rendezvous", "translate", "crash-translate", "breach-intercept", "capture", "sequence"]);
 // Field-level diagnostics: every failing field is named with its value, allowed range and a concrete recovery.
 // Allowlisted structured reason for a captain conversation that produced no accepted decision.
 const responseReasons = ["no-completion-call", "submit-rejected"];
@@ -108,7 +113,8 @@ const responseSelector = (ship, id) => ({ ownerKind: "response", ownerShipId: sh
 // Ordered escape alternatives of a response: explicit escape, else a cover withdrawal with ±90° fallbacks.
 const latency = Object.freeze({
   reflex: { wall: "none (no model)", simulated: "next own review: shield-low and coverage-loss crossings are checked at every own review (tactical frame or strategic physical step); new own damage likewise; received beams, shield-draining and other events within reviewSeconds without a watch" },
-  md1: { wall: "about 2–3 s per consult", simulated: "0 s: the decision applies at the review epoch" },
+  md1: { wall: "about 0.3–1 s per warm consult", simulated: "0 s: the decision applies at the review epoch",
+    budget: "10 calls per hull per own turn by default; protect 3 for watch.reserveSignals. Set watch.decisionSeconds to 15–600 s." },
   captain: { wall: "about 25–60 s per wake", simulated: "applies at wake epoch + rounds×5 s (5–50 s); default rolling60s per hull: routine1, urgent2, separate; execution compilation spends routine" },
   meaning: "Simulation pauses for the whole match while any officer decides, so wall time costs session time, not tactical time; simulated latency is what the enemy can exploit. Standing orders and reflexes run during a captain's simulated latency.",
 });
@@ -126,10 +132,12 @@ const algorithms = immutable({
 // Optional host hook workBudgetFor({turn,time}) returns null or {budget,perDecision}.
 // The host owns durable window identity and ledger restoration, never a fresh
 // budget per review. Replay uses recorded work metadata and never calls the hook.
-function createRuntime({ strategy = algorithms, coreReflexes, watchAbsentLocal, entries, record, recordProvider, timeoutMs = 10000, replay = false,
+function createRuntime({ strategy = algorithms, decide, coreReflexes, watchAbsentLocal, entries, record, recordProvider, timeoutMs = 10000, replay = false,
   onTiming = () => {}, workBudgetFor, signal, boundaryId, recordedStrategy, matchId,
-  wakeWindowSeconds = thinkingRules.wakeWindowSeconds, wakeBudget: limits = wakeLimits } = {}) {
+  wakeWindowSeconds = thinkingRules.wakeWindowSeconds, wakeBudget: limits = wakeLimits,
+  md1TurnLimit = CaptainSchema.DEFAULT_MD1_TURN_LIMIT } = {}) {
   if (!strategy || typeof strategy.decide !== "function" || typeof strategy.id !== "string" || typeof strategy.version !== "string" ||
+      decide !== undefined && typeof decide !== "function" ||
       !Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 120000 || typeof onTiming !== "function" ||
       workBudgetFor !== undefined && typeof workBudgetFor !== "function" ||
       signal !== undefined && (typeof signal?.aborted !== "boolean" || typeof signal?.addEventListener !== "function"))
@@ -138,16 +146,23 @@ function createRuntime({ strategy = algorithms, coreReflexes, watchAbsentLocal, 
       !object(limits) || Object.keys(limits).sort().join(",") !== "routine,urgent" ||
       ["routine", "urgent"].some(k => !Number.isSafeInteger(limits[k]) || limits[k] < 1 || limits[k] > 16))
     throw fail("CAPTAIN_CONFIGURATION", "Captain wakeWindowSeconds is 60–3600; wakeBudget needs routine and urgent limits of 1–16 each.");
+  if (!Number.isSafeInteger(md1TurnLimit) || md1TurnLimit < 1 || md1TurnLimit > 100)
+    throw fail("CAPTAIN_CONFIGURATION", "Captain md1TurnLimit must be an integer from 1 to 100.");
   const slots = strategy.maxConcurrentDecisions;
   if (slots !== undefined && (!Number.isSafeInteger(slots) || slots < 1))
     throw fail("CAPTAIN_CONFIGURATION", "Captain maxConcurrentDecisions must be a positive integer when set.");
   const officerPolicy = recordProvider && !replay && watchAbsentLocal !== false && strategy !== algorithms ? OfficerWatchPolicy : null;
   const offlineCapabilities = officerPolicy?.watchAbsentCapabilities(strategy.decide);
+  const builtinReplay = replay && strategy === algorithms && (recordedStrategy ?
+    recordedStrategy.builtin !== false && recordedStrategy.id === algorithms.id && recordedStrategy.version === algorithms.version :
+    !entries?.length || entries.every(e => e.strategy?.id === algorithms.id && e.strategy?.version === algorithms.version));
   return { strategy, coreReflexes, offlineCapabilities, watchInstalled: officerPolicy?.watchInstalled,
     entries: entries || [], record, recordProvider, timeoutMs, replay, onTiming, workBudgetFor, signal, boundaryId, wakeWindowSeconds, matchId,
-    wakeLimits: { ...limits },
+    wakeLimits: { ...limits }, md1TurnLimit,
     maxConcurrent: replay ? undefined : slots,
-    recordedStrategy, defaultCaptains: replay ? recordedStrategy?.defaultCaptains ??
+    squadronDecider: decide ?? (strategy !== algorithms && strategy.capabilities?.squadron !== false ?
+      (strategy.decideSquadron ?? strategy.decide).bind(strategy) : undefined),
+    recordedStrategy, builtinReplay, defaultCaptains: replay ? recordedStrategy?.defaultCaptains ??
       !!entries?.some(e => e.routing?.available?.conversation) : !!strategy.capabilities?.conversation, consumed: new Set() };
 }
 function inertStandingOrders(runtime, program) {
@@ -155,7 +170,7 @@ function inertStandingOrders(runtime, program) {
   return runtime.strategy === algorithms && (!identity ||
     (identity.builtin === undefined || identity.builtin === true) &&
     identity.id === algorithms.id && identity.version === algorithms.version) &&
-    !program.watch && program.responses.length === 0 && program.fallback === "continue" &&
+    !program.watch && program.responses.length === 0 &&
     program.authority.flightModes.length === 0 && program.authority.systems.length === 0 &&
     !["moduleMissions", "amendOrders", "communicate", "separate"].some(key => program.authority[key]);
 }
@@ -168,9 +183,21 @@ function inertStandingOrders(runtime, program) {
 // last 60 s (the captain observation window). Never uses opposing truth.
 function shieldReserve(w, S, ship, basis, at) {
   const rules = { shieldCapacity: S.SENSOR?.shieldCapacity };
-  if (!["weakest", "facing"].includes(basis)) return Orders.shieldReserve(ship, rules, basis);
+  if (!["weakest", "facing", "any-facing"].includes(basis)) return Orders.shieldReserve(ship, rules, basis);
   const incomingBeams = Reactions.incomingBeams(w, ship, { from: at - 60, at });
   return Orders.shieldReserve({ ...ship, ...(incomingBeams ? { incomingBeams } : {}) }, rules, basis);
+}
+function wakeSuppressionDiagnostic(reason) {
+  if (reason === "captain-result-pending") return {
+    explanation: "The previous captain response is still pending; another wake would overlap it.",
+    recovery: "Wait for the pending response at availableAt, then inspect the applied orders."
+  };
+  if (reason === "wake-window") return {
+    explanation: "This hull has used the wake allowance for this lane in the current window.",
+    recovery: "Wait until availableAt for the coalesced request to become eligible; use standing orders or a prepared reflex for time-critical action."
+  };
+  return { explanation: "This wake did not pass the recorded routing gate.",
+    recovery: "Inspect this hull's officer policy and the recorded reason before changing its watch." };
 }
 // Usable protective coverage under recent delivered pressure: own received beams or own HP loss within
 // pressureSeconds. No pressure leaves the trigger idle. Own hardware, settings and own receipts only.
@@ -194,7 +221,7 @@ function coverageTrigger(r, { pressure, coverage }) {
 }
 function watchTriggers(w, S, ship, program, contacts, { at, hpLoss, beamAt }, prior = {}) {
   const layer = S.Space.layer(ship), inside = {}, since = {}, met = [], counts = {};
-  let live = Number.isFinite(beamAt) && at - beamAt <= 30;
+  let live = Number.isFinite(beamAt) && at >= beamAt && at - beamAt <= 30;
   const present = new Set(contacts.map(c => c.id));
   const within = (key, { rangeKm, maxAgeSeconds = 30 }, point, pointLayer) => {
     const was = new Set(prior.inside?.[key] || []), ids = [];
@@ -203,8 +230,7 @@ function watchTriggers(w, S, ship, program, contacts, { at, hpLoss, beamAt }, pr
       const age = at - c.epoch;
       if (["friendly", "bearing"].includes(c.kind) || c.layer !== pointLayer ||
           ![c.x, c.y, c.vx, c.vy, age].every(Number.isFinite) || age < 0 || age > maxAgeSeconds) continue;
-      const sigma = Math.max(0, c.positionSigma || 0) + Math.max(0, c.velocitySigma || 0) * age;
-      const distance = Math.hypot(c.x + c.vx * age - point.x, c.y + c.vy * age - point.y) - sigma;
+      const distance = Orders.watchRangeDistance(c, age, point, rangeKm);
       const strict = distance <= rangeKm;
       const relaxed = distance <= rangeKm * 1.2;
       if (strict || relaxed && (was.has(c.id) || spare-- > 0)) ids.push(c.id);
@@ -219,25 +245,37 @@ function watchTriggers(w, S, ship, program, contacts, { at, hpLoss, beamAt }, pr
     if (ids.length) inside[key] = ids;
     return ids.length > 0;
   };
-  const ranges = [2000, ...(program.watch?.options || []).filter(o => o.precondition?.type !== "contact-band").map(o => o.precondition?.rangeKm || 0),
-    ...(program.watch?.wakeWhen || []).filter(o => o.condition?.type !== "contact-band").map(o => o.condition?.rangeKm || 0)].filter(n => n > 0);
-  for (const range of [...new Set(ranges)].sort((a, b) => a - b)) {
-    within(`band:${range}`, { rangeKm: range }, ship, layer);
+  const watch = program.watch, options = watch?.options || [], wakes = watch?.wakeWhen || [];
+  const tactical = options.some(o => !o.precondition) || !!watch?.verbs?.length ||
+    !!watch?.escalations?.some(e => e.when === "contacts");
+  const contactEvents = !watch || tactical || program.responses.some(r => r.when === "contacts");
+  const ranges = new Map(contactEvents ? [[2000, 30]] : []);
+  for (const condition of [...options.map(o => o.precondition), ...wakes.map(o => o.condition)]) {
+    if (condition?.type === "contact-within") ranges.set(condition.rangeKm,
+      Math.max(ranges.get(condition.rangeKm) ?? 0, condition.maxAgeSeconds ?? 30));
+  }
+  for (const [range, maxAgeSeconds] of ranges) {
+    within(`band:${range}`, { rangeKm: range, maxAgeSeconds }, ship, layer);
     counts[range] = inside[`band:${range}`]?.length || 0;
-    live ||= counts[range] > 0;
+    live ||= tactical && range === 2000 && counts[range] > 0;
   }
   const lost = ship.captainReview?.reactions?.lost || {};
   const totalHp = ship.inventory.reduce((n, m) => n + (m.maxHp ?? m.hp), 0);
-  for (const { id, condition: c } of program.watch?.wakeWhen || []) {
+  for (const { id, condition: c } of wakes) {
     const key = `wake:${id}`;
     if (c.type === "hp-loss") {
       const band = Math.floor(hpLoss / (c.amount ?? c.fraction * totalHp));
       if (band >= 1) met.push(`${key}:${band}`);
-    } else if (c.type === "shield-below") {
+      continue;
+    }
+    if (c.type === "capability-lost") {
+      if (lost[c.capability === "weapon" ? "laser" : c.capability] !== undefined) met.push(key);
+      continue;
+    }
+    const before = met.length;
+    if (c.type === "shield-below") {
       const fraction = shieldReserve(w, S, ship, c.basis, at)?.fraction ?? null;
       if (fraction !== null && fraction < c.fraction + (prior.met?.includes(key) ? .05 : 0)) met.push(key);
-    } else if (c.type === "capability-lost") {
-      if (lost[c.capability === "weapon" ? "laser" : c.capability] !== undefined) met.push(key);
     } else if (c.type === "flight-failed") {
       if (ship.flightProgress?.status === "failed") met.push(key);
     } else if (c.type === "contact-within") {
@@ -250,16 +288,22 @@ function watchTriggers(w, S, ship, program, contacts, { at, hpLoss, beamAt }, pr
       }
     } else if (c.type === "contact-band") {
       if (banded(key, c)) met.push(key);
-    } else if (c.type === "text") live ||= contacts.some(contact => contact.kind !== "friendly" &&
-      at - (contact.epoch ?? contact.deliveredAt ?? -Infinity) <= 30);
+    } else if (c.type === "text") live ||= contacts.some(contact => {
+      const age = at - (contact.epoch ?? contact.deliveredAt);
+      return contact.kind !== "friendly" && contact.layer === layer && age >= 0 && age <= 30;
+    });
+    live ||= met.length > before;
   }
-  for (const { id, precondition: p } of program.watch?.options || []) {
+  for (const { id, precondition: p } of options) {
     const key = `option:${id}`;
-    if (p?.type === "incoming-beams" ? Number.isFinite(beamAt) && at - beamAt <= 30 :
+    if (p?.type === "incoming-beams" ? Number.isFinite(beamAt) && at >= beamAt && at - beamAt <= 30 :
       p?.type === "contact-band" ? banded(key, p) :
-      p?.type === "contact-within" && within(key, p, ship, layer)) met.push(key);
+      p?.type === "contact-within" && within(key, p, ship, layer)) {
+      met.push(key);
+      live = true;
+    }
   }
-  return { inside, since, met: met.sort(), counts, live: live || met.length > 0,
+  return { inside, since, met: met.sort(), counts, live,
     ...(Number.isFinite(beamAt) ? { lastBeamAt: beamAt } : Number.isFinite(prior.lastBeamAt) ? { lastBeamAt: prior.lastBeamAt } : {}),
     ...(prior.ack ? { ack: clone(prior.ack) } : {}) };
 }
@@ -302,16 +346,64 @@ async function bounded(fn, milliseconds, outerSignal, track) {
   }
   finally { clearTimeout(timer); outerSignal?.removeEventListener("abort", onAbort); controller.abort(); }
 }
+async function decideSquadron(runtime, job) {
+  const { key, receiverId, side, at, packet } = job, { turn } = runtime;
+  const requestHash = hash(packet);
+  const saved = runtime.entries.find(entry => entry.turn === turn && entry.key === key);
+  if (saved) {
+    if (saved.requestHash !== requestHash)
+      throw fail("CAPTAIN_REPLAY", "Recorded squadron decision does not match the delivered leader picture.");
+    runtime.consumed.add(saved);
+    return { ...(saved.decision ? job.prepare(saved.decision) : {}), status: saved.status };
+  }
+  if (runtime.replay) return { status: "unavailable" };
+  let prepared, providerMetadata, routing, status = "applied", error;
+  try {
+    const raw = await bounded((signal, deadlineAt) => runtime.squadronDecider(packet, {
+      receiverId, side, signal, deadlineAt, matchId: runtime.matchId,
+      recordProviderMetadata: data => { if (data) providerMetadata = clone(data); },
+      recordRouting: data => { routing = clone(data); },
+    }), runtime.timeoutMs, runtime.signal);
+    prepared = job.prepare(raw);
+    if (!prepared.config) status = "retained";
+  } catch (failure) {
+    if (runtime.signal?.aborted) throw fail("CAPTAIN_ABORTED", "Parent cancelled squadron execution.");
+    status = "rejected";
+    error = { code: failure?.path ? "CAPTAIN_SQUADRON_DECISION" :
+      ["CAPTAIN_TIMEOUT", "CAPTAIN_ABORTED"].includes(failure?.code) ? failure.code : "CAPTAIN_PROVIDER",
+    ...(failure?.path ? { path: failure.path } : {}) };
+  }
+  const entry = { turn, key, time: at, shipId: receiverId, requestHash, status,
+    strategy: { id: runtime.strategy.id, version: runtime.strategy.version },
+    ...(prepared?.decision ? { decision: prepared.decision } : {}), ...(error ? { error } : {}),
+    ...(routing ? { routing } : {}),
+    ...(providerMetadata ? { providerMetadata } : {}) };
+  if (runtime.recordProvider) await runtime.recordProvider([entry]);
+  if (runtime.record) await runtime.record(clone([entry]));
+  runtime.entries.push(entry);
+  if (runtime.signal?.aborted) throw fail("CAPTAIN_ABORTED", "Parent cancelled after recording the squadron result.");
+  return { ...prepared, status };
+}
 function evaluateShipReview(w, S, runtime, frame, context, state, ship) {
   const {
     at, due, patternDispatch, jobs, elided, work,
-    reviewSettlement, settlementOwnerById, scalarBubbleCache,
+    reviewSettlement, settlementOwnerById, scalarBubbleCache, squadronOfficers,
   } = state;
 
     const delayed = due.some(result => result.ship === ship);
-    const captain = ensure(ship), deterministicOnly = !!ship.patternSlot,
-      defaultCaptain = !deterministicOnly && runtime.defaultCaptains && defaultProgram(captain.program);
+    const captain = ensure(ship), squadronDelegated = squadronOfficers?.has(ship.id), deterministicOnly = !!ship.patternSlot,
+      isDefault = defaultProgram(captain.program),
+      exceptionFallback = !deterministicOnly && !squadronDelegated && !(isDefault && activeStrike(ship)) &&
+        runtime.defaultCaptains && captain.program.mode !== "hold",
+      defaultCaptain = exceptionFallback && isDefault;
+    const canReactToWarhead = exceptionFallback && (ship.inventory.some(m => m.hp > 0 &&
+      ["shield", "laser", "deceiver"].includes(m.type)) || captain.program.authority.flightModes.includes("burn") &&
+      ship.inventory.some(m => m.hp > 0 && m.type === "drive"));
+    let exceptionEvents = exceptionFallback && ship.captainReview?.exceptionEvents ?
+      new Set(ship.captainReview.exceptionEvents) : undefined;
     const trace = (id, trigger, status, reason, orders = {}, detail = {}) => {
+      if (exceptionFallback && status === "blocked" && reason.startsWith("escape-blocked:"))
+        (exceptionEvents ||= new Set()).add("escape-blocked");
       if (["blocked", "suppressed", "trigger-fired"].includes(status) ||
           status === "skipped" && !["trigger-not-fired", "trigger-not-met", "no-new-damage"].includes(reason))
         (((ship.captainReview ||= {}).responses ||= {})[id] ||= {}).lastAttempt = { at, status, reason };
@@ -319,7 +411,7 @@ function evaluateShipReview(w, S, runtime, frame, context, state, ship) {
     };
     let program = defaultCaptain ? { ...Orders.compile({ orders: Orders.defaultCaptainOrders }, ship),
       watch: { options: [], wakeWhen: [{ id: "default-contact", condition: { type: "contact-within", rangeKm: 2000 } },
-        ...(S.spectral?.(w) ? [{ id: "default-warhead", condition: defaultWarheadWake }] : [])] } } :
+        ...(canReactToWarhead ? [{ id: "default-warhead", condition: defaultWarheadWake }] : [])] } } :
       executableProgram(captain.program);
     const capability = capabilityRecovery(ship, program, at);
     const hasDrive = ship.inventory.some(m => m.type === "drive" && m.hp > 0);
@@ -336,9 +428,9 @@ function evaluateShipReview(w, S, runtime, frame, context, state, ship) {
     }
     if (capability?.missing.length || ship.captain.capabilityRecovery?.missing.length) program = capabilityProgram(program, ship,
       capability?.missing.includes("drive") && !ship.captain.capabilityRecovery?.missing.includes("drive"));
-    const dynamic = program.responses.some(r => Reflexes.kind(r));
+    const dynamicReflexDue = program.responses.some(r => !r.pickupEscape && Reflexes.kind(r));
     const priorHp = ship.captainReview?.reactions?.hp;
-    const reaction = Reactions.monitor(w, S, ship, { at, defaultCaptain });
+    const reaction = Reactions.monitor(w, S, ship, { at, defaultCaptain, exceptionFallback });
     if ((!priorHp || reaction.hardwareEdited) && ship.inventory.some(m =>
       (m.type === "sensor" || m.type === "deceiver") && m.hp <= 0 && (!priorHp || priorHp[m.id] > 0)) &&
       S.repairMissionReferences(w, ship)) (state.doctrineChanges ||= []).push(ship.id);
@@ -438,6 +530,19 @@ function evaluateShipReview(w, S, runtime, frame, context, state, ship) {
     const coverages = {}, coverageOf = r => (coverages[r.id] ??= coverageState(w, S, ship, r, at));
     const coverageLow = r => !!coverageOf(r).coverage && coverageOf(r).coverage.fraction < r.coverageBelow - 1e-12;
     const priorLatch = ship.captainReview.responses || {};
+    let pickupReady = false, pickupOwn;
+    for (const r of program.responses) if (r.pickupEscape?.allowFlightChange) {
+      pickupOwn ||= { layer: S.Space.layer(ship), flight: ship.flight, flightProgress: ship.flightProgress,
+        cargoModules: S.carriedRelics(w, ship).map(r => r.moduleId) };
+      const { cargoModules: slots } = pickupOwn, last = priorLatch[r.id];
+      if (last?.pickupSlots?.some(id => !slots.includes(id)))
+        last.pickupSlots = last.pickupSlots.filter(id => slots.includes(id));
+      if (Reflexes.escaping(pickupOwn) && slots.some(id => !last?.pickupSlots?.includes(id)))
+        ((ship.captainReview.responses ||= {})[r.id] ||= {}).pickupSlots = slots;
+      if (Reflexes.pickupPending(pickupOwn, last) &&
+          (last?.pickupBlockedAt === undefined || at - last.pickupBlockedAt >= program.reviewSeconds))
+        pickupReady = true;
+    }
     const shieldCrossing = program.responses.some(r => r.when === "shield-low" &&
       shieldOf(r) !== null && shieldOf(r) < r.shieldBelow && !priorLatch[r.id]?.shieldLow);
     const coverageCrossing = program.responses.some(r => r.when === "coverage-loss" && coverageLow(r) && !priorLatch[r.id]?.coverageLow);
@@ -459,8 +564,12 @@ function evaluateShipReview(w, S, runtime, frame, context, state, ship) {
       return expiry?.kind === "response-recovery" && expiry.notBefore <= at + 1e-8 &&
         expiry.notBefore > (previous?.time ?? -Infinity) + 1e-8;
     });
-    const beamCrossing = program.responses.some(r => r.when === "incoming-beams" || r.cover || r.protectedTerminal || r.ranging) &&
-      (w.incomingLight?.[ship.id] || []).some(receipt => receipt.at <= at && receipt.at > (previous?.signatures.beams ?? -Infinity));
+    const lastBeam = previous?.signatures.beams ?? -Infinity;
+    const incoming = w.incomingLight?.[ship.id];
+    const exceptionBeam = exceptionFallback && !defaultCaptain && incoming?.length &&
+      at - lastBeam > 30 && Reactions.latestBeamAt(w, ship, lastBeam, at) > lastBeam;
+    const beamCrossing = exceptionBeam || program.responses.some(r => r.when === "incoming-beams" || r.cover || r.protectedTerminal || r.ranging) &&
+      incoming?.some(receipt => receipt.at <= at && receipt.at > lastBeam);
     const bandReview = program.responses.some(r => r.when === "contact-band" && !priorLatch[r.id]?.strikeSuspension);
     const fireReview = program.responses.some(r => (r.fireQuality || r.coldHunter) && !priorLatch[r.id]?.schemaSuspension);
     const closingPolicies = program.responses.filter(r => r.payloadDefense?.uncertaintySigma > 0 &&
@@ -475,12 +584,18 @@ function evaluateShipReview(w, S, runtime, frame, context, state, ship) {
         .some(t => t.id !== priorLatch[r.id]?.threat?.id &&
           t.id !== priorLatch[r.id]?.predicateTrace?.latest?.actual?.contact));
     })();
-    if (!capability && !program.watch && !fireReview && !closingReview && !reaction.urgent && !beamCrossing && !shieldCrossing && !coverageCrossing && !heatCrossing && !bandReview && !evasionDue && !returnCheck && !coverDue && !missionDue && previous && at - previous.time < program.reviewSeconds - 1e-8) return;
+    const doctrineFault = exceptionFallback && ship.captain.doctrineState?.errorAt === at;
+    const retryException = exceptionFallback && captain.coalescedWake?.availableAt <= at + 1e-8;
+    const exceptionClosing = canReactToWarhead && !defaultCaptain && (Orders.contactBandMatches(defaultWarheadWake,
+      settlementOwnerById?.get(ship.id)?.contacts ?? Fleet.contactsOf(ship), ship, at, null, true) ||
+      Orders.contactBandMatches(defaultWarheadWake, w.intel[ship.side].contacts, ship, at, null, true, ship.id));
+    const closingChanged = exceptionFallback && !!previous?.triggers?.exceptionClosing !== !!exceptionClosing;
+    if (!capability && !program.watch && !fireReview && !closingReview && !reaction.urgent && !beamCrossing && !shieldCrossing && !coverageCrossing && !heatCrossing && !pickupReady && !bandReview && !evasionDue && !returnCheck && !coverDue && !missionDue && !exceptionEvents && !retryException && !doctrineFault && !closingChanged && previous && at - previous.time < program.reviewSeconds - 1e-8) return;
     const deferred = previous?.workDeferred;
     const alertHash = reviewHash(ship, "alerts", reaction.alerts.map(a => [a.id, a.severity, a.active]));
     const previousResult = runtime.entries.find(entry =>
       entry.turn === runtime.turn && entry.key === `${at}:${ship.id}`);
-    if (!capability && !safetyAction && !fireReview && !beamCrossing && !shieldCrossing && !coverageCrossing &&
+    if (!capability && !safetyAction && !fireReview && !beamCrossing && !shieldCrossing && !coverageCrossing && !pickupReady &&
         !program.responses.some(r => r.when === "damage" && reaction.alerts.some(a => a.event === "damage")) && deferred && (work || runtime.replay) &&
         !(runtime.replay && previousResult) &&
         (!work || deferred.windowId === work.budget.window.id) &&
@@ -488,7 +603,7 @@ function evaluateShipReview(w, S, runtime, frame, context, state, ship) {
         deferred.alertHash === alertHash) return;
     const inert = inertStandingOrders(runtime, program) && !previousResult;
     const scalarReview = !early && !safetyAction && !ship.captain.program.responses.length && !evadeState &&
-      !pendingReturn && (w.rules?.version ?? w.rulesVersion ?? 0) >= 20 && !!reviewSettlement;
+      !pendingReturn && !!reviewSettlement;
     let view = early || (scalarReview ? scalarReviewObservation(w, S, ship, frame, at, settlementOwnerById, scalarBubbleCache) :
       observation(w, S, ship, frame, { at, scoped: true }));
     const hp = Object.fromEntries(ship.inventory.map(m => [m.id, m.hp]));
@@ -496,7 +611,7 @@ function evaluateShipReview(w, S, runtime, frame, context, state, ship) {
     const hpLoss = ship.captainReview.reactions.hpLoss || 0;
     const newDamage = hpLoss > (previous?.reactions?.reviewedHpLoss || 0);
     const signatures = { orders: `${captain.revision}:${ship.flightRevision || 0}`,
-      hp: reviewHash(ship, "hp", hp), cargo: reviewHash(ship, "cargo", view.own.cargoModules), flight: ship.flightProgress?.status || "",
+      hp: reviewHash(ship, "hp", hp), cargoRevision: reaction.cargoRevision, flight: ship.flightProgress?.status || "",
       capture: reviewHash(ship, "capture", [ship.captureTarget?.bodyId ?? null, ship.captureTarget?.status ?? null, ship.extraction?.bodyId ?? null,
         !!ship.extraction?.complete, !!ship.extraction?.blockedByOpposing]),
       beams: Math.max(-Infinity, ...(view.own.incomingBeams?.groups || []).map(g => g.lastAt)),
@@ -515,7 +630,7 @@ function evaluateShipReview(w, S, runtime, frame, context, state, ship) {
     if (newDamage) {
       changed.push("damage"); ship.captainReview.lastDamageAt = ship.captainReview.reactions.lastDamageEvidenceAt ?? at;
     }
-    if (previous && previous.signatures.cargo !== signatures.cargo) changed.push("cargo");
+    if (previous && (previous.signatures.cargoRevision ?? 0) !== signatures.cargoRevision) changed.push("cargo");
     if (previous?.signatures.flight !== signatures.flight && signatures.flight === "failed") changed.push("flight-failed");
     if (previous?.signatures.flight !== signatures.flight && signatures.flight === "complete") changed.push("flight-complete");
     if (previous?.signatures.capture !== undefined && previous.signatures.capture !== signatures.capture) changed.push("capture");
@@ -524,7 +639,7 @@ function evaluateShipReview(w, S, runtime, frame, context, state, ship) {
     if (actionEnded) changed.push("flight-complete");
     const newBeam = signatures.beams > (previous?.signatures.beams ?? -Infinity);
     if (newBeam) changed.push("incoming-beams");
-    if (dynamic) changed.push(...program.responses.filter(r => Reflexes.kind(r)).map(r => r.when));
+    if (pickupReady) changed.push("cargo-acquired");
     if (previous ? previous.signatures.messages !== signatures.messages : signatures.messages) changed.push("messages");
     const triggers = ship.captainReview.triggers = watchTriggers(w, S, ship, program, view.contacts,
       { at, hpLoss, beamAt: signatures.beams }, previous?.triggers);
@@ -537,13 +652,16 @@ function evaluateShipReview(w, S, runtime, frame, context, state, ship) {
     // recovers. The sample lives with the reaction monitor's hull state so officer-gated reviews keep it.
     let drain = null;
     if (program.responses.some(r => ["shield-draining", "sustained-cover"].includes(r.when))) {
-      const fraction = Orders.shieldFraction(ship, { shieldCapacity: S.SENSOR?.shieldCapacity });
+      const rules = { shieldCapacity: S.SENSOR?.shieldCapacity };
+      const fraction = Orders.shieldFraction(ship, rules);
       const monitor = ship.captainReview.reactions, trend = monitor.shieldTrend, dt = trend ? at - trend.time : 0;
       if (fraction !== null && !(trend && dt < 1 - 1e-8)) monitor.shieldTrend = { time: at, fraction };
       if (fraction !== null && trend && dt >= 1 - 1e-8) {
         const rate = (trend.fraction - fraction) / dt;
         drain = { shield: fraction, drainPerSecond: rate, secondsToEmpty: rate > 0 ? fraction / rate : null };
       }
+      if (program.responses.some(r => ["weakest", "lowest", "facing"].includes(r.cover?.shieldBasis)))
+        monitor.shieldBankTrend = Orders.sampleShieldBanks(ship, rules, at, monitor.shieldBankTrend);
     }
     if (drain) ship.captainReview.reactions.shieldDrain = { ...drain, at };
     const draining = r => drain && drain.secondsToEmpty !== null && drain.secondsToEmpty < r.secondsToEmpty;
@@ -589,7 +707,7 @@ function evaluateShipReview(w, S, runtime, frame, context, state, ship) {
       (r.revert.restore === "pre-response" || captain.revision === responseExpiry(r.id).captainRevision) &&
       at - quietSince(r) >= r.revert.afterSeconds - 1e-8 &&
       (r.revert.shieldAtLeast === undefined || revertShield(r) !== null && revertShield(r) >= r.revert.shieldAtLeast - 1e-9));
-    const reflexDue = capability || fireReview || closingReview || evasionDue || returnCheck || coverDue || heatCrossing || missionDue || sustainable.length > 0 || reverting.length > 0 || shieldCrossing || coverageCrossing || newBeam && program.responses.some(r => r.cover || r.when === "incoming-beams") ||
+    const reflexDue = capability || fireReview || closingReview || evasionDue || returnCheck || coverDue || heatCrossing || pickupReady || missionDue || sustainable.length > 0 || reverting.length > 0 || shieldCrossing || coverageCrossing || newBeam && program.responses.some(r => r.cover || r.when === "incoming-beams") ||
       program.responses.some(r => r.when === "shield-draining" && draining(r) && !latched[r.id]?.shieldDrain) || bandCrossing ||
       crossings.some(event => program.responses.some(r => r.when === event));
     const defaultEvents = defaultCaptain ? [...new Set([
@@ -602,6 +720,13 @@ function evaluateShipReview(w, S, runtime, frame, context, state, ship) {
       ...(previous && changed.includes("capture") ? ["capture-geometry-changed"] : [])])] : [];
     const defaultWake = defaultCaptain && (defaultEvents.length > 0 ||
       captain.coalescedWake && at >= captain.coalescedWake.availableAt - 1e-8);
+    if (exceptionFallback && !defaultCaptain) {
+      for (const a of reaction.alerts) if (a.active) (exceptionEvents ||= new Set()).add(a.event);
+      if (fireOnset) (exceptionEvents ||= new Set()).add("incoming-beams");
+      if (doctrineFault) (exceptionEvents ||= new Set()).add("doctrine-fault");
+      if (exceptionClosing && closingChanged) (exceptionEvents ||= new Set()).add("warhead-band-closing");
+      if (exceptionClosing) triggers.exceptionClosing = true;
+    }
     const doctrineSwitchAt = (captain.doctrineState?.switchedAt ?? at) + (program.doctrineDwellSeconds ?? 30);
     const doctrineSwitchReady = program.doctrines && program.watch?.options?.some(o => o.doctrine !== undefined &&
       o.doctrine !== captain.doctrineState?.active) && at >= doctrineSwitchAt - 1e-8 &&
@@ -609,8 +734,12 @@ function evaluateShipReview(w, S, runtime, frame, context, state, ship) {
     // A crossing preempted by a reflex still calls for an officer review as soon as the reflex settles.
     const crossingPending = program.mode !== "hold" &&
       previous?.pendingEvents?.some(event => event === "contacts" || event === "trigger");
-    const material = !!program.watch && (doctrineSwitchReady || defaultWake || crossingPending || captain.coalescedWake && at >= captain.coalescedWake.availableAt - 1e-8 ||
-      fireOnset || changed.some(event => ["orders", "contacts", "trigger", "cargo", "capture", "flight-failed",
+    // Baseline a newly installed hybrid for JS without waking its officer on a quiet hull.
+    const quietReflexInstall = program.watch && !previous && (program.responses.length || program.doctrines?.length) &&
+      deterministicProgram(program) && !program.watch.escalations?.some(e => e.when === "orders");
+    const reviewEvents = quietReflexInstall ? changed.filter(event => event !== "orders") : changed;
+    const material = !!exceptionEvents || retryException || !!program.watch && (doctrineSwitchReady && triggers.live || defaultWake || crossingPending || captain.coalescedWake && at >= captain.coalescedWake.availableAt - 1e-8 ||
+      fireOnset || reviewEvents.some(event => ["orders", "contacts", "trigger", "cargo", "capture", "flight-failed",
         "flight-complete", "capability-lost"].includes(event)));
     if (!reaction.urgent && !material && !reflexDue && previous && at - previous.time < program.reviewSeconds - 1e-8) {
       ship.captainReview = { ...previous, reactions: ship.captainReview.reactions, triggers };
@@ -647,24 +776,25 @@ function evaluateShipReview(w, S, runtime, frame, context, state, ship) {
         changed.push("depletion-under-fire");
     // Decision1 is asked on material change, or at the review cadence only while a trigger is live.
     // Prepared reflexes still run between officer reviews without consulting Decision1.
-    let officerDue = !(fireReview && !program.watch && deterministicProgram(program));
-    const officerEvents = program.watch ? [...new Set([...changed, ...(previous?.pendingEvents || [])])] : changed;
+    let officerDue = !squadronDelegated && !(fireReview && !program.watch && deterministicProgram(program));
+    const officerEvents = program.watch ? [...new Set([...reviewEvents, ...(previous?.pendingEvents || [])])] : reviewEvents;
     if (program.watch) {
       ship.captainReview.pendingEvents = officerEvents;
       ship.captainReview.nextOfficerAt = previous?.nextOfficerAt ?? 0;
       const live = triggers.live || captain.compilation?.status === "pending" ||
         ship.captainReview.pendingEvents.some(event => event !== "messages") ||
-        Object.keys(ship.captainReview.reactions.active || {}).some(id => /^(damage|navigation:|proximity:)/.test(id));
-      officerDue = program.mode !== "hold" && (defaultCaptain ? !!defaultWake :
+        Object.keys(ship.captainReview.reactions.active || {}).some(id => /^(navigation:|proximity:)/.test(id));
+      officerDue = !squadronDelegated && program.mode !== "hold" && (defaultCaptain ? !!defaultWake :
         reaction.urgent || material || live && at >= ship.captainReview.nextOfficerAt - 1e-8);
-      if (!capability && !fireReview && !officerDue && !evasionDue && !returnCheck && !sustainable.length && !reverting.length && !program.responses.some(r => r.cover || changed.includes(r.when))) return;
+      if (!capability && !fireReview && !officerDue && !dynamicReflexDue && !evasionDue && !returnCheck && !sustainable.length && !reverting.length && !program.responses.some(r => r.cover || changed.includes(r.when))) return;
     }
-    if (!fireReview && !changed.length && !evasionDue && !returnCheck && !missionDue && !sustainable.length && !reverting.length && !program.watch && !program.responses.some(r => r.cover)) return;
+    if (!fireReview && !changed.length && !dynamicReflexDue && !evasionDue && !returnCheck && !missionDue && !sustainable.length && !reverting.length && !program.watch && !material && !program.responses.some(r => r.cover)) return;
     if (scalarReview && !inert) view = observation(w, S, ship, frame, { at, scoped: true });
     // A prepared response re-arms only on new loss since it last fired (any new loss
     // without minHpLoss). While its own applied flight still runs, repeats coalesce
     // into that activation instead of restarting the burn and its clocks.
     const fired = ship.captainReview.responses || {};
+    let activeSiteWork;
     const running = (last, flight) => last?.flightApplied && (ship.flightRevision || 0) === last.flightRevision &&
       captain.revision === last.captainRevision && !["complete", "failed"].includes(ship.flightProgress?.status) &&
       !(Number.isFinite(flight.duration) && at >= last.at + flight.duration - 1e-8);
@@ -673,7 +803,7 @@ function evaluateShipReview(w, S, runtime, frame, context, state, ship) {
       const layer = MissionLedger.flightResponse(ship, undefined, r.id);
       state.phase = layer?.phase || (layer ? "withdraw" : undefined);
       if (state.heading !== undefined) state.appliedPhase = state.phase || "cover";
-      let orders = Orders.coverOrders(r, view, state, drain);
+      let orders = Orders.coverOrders(r, view, state, drain, ship.captainReview.reactions.shieldBankTrend);
       const coverResume = state.resumeDue && topFlightIs(ship, r.id);
       if (coverResume) {
         const lower = MissionLedger.flightBelow(ship, flightResponse(ship, r.id));
@@ -723,7 +853,8 @@ function evaluateShipReview(w, S, runtime, frame, context, state, ship) {
           "designated-contact-does-not-qualify" : "strike-trigger-needs-range");
       if (r.evasion) {
         const state = ship.captainReview.evasionHistory;
-        const reason = evadeState ? "response-active" : state?.count >= r.evasion.maxCount ? "count-exhausted" :
+        const active = r.evasion.return === false && state && state.flightRevision === ship.flightRevision && at < state.startedAt + state.duration;
+        const reason = evadeState || active ? "response-active" : state?.count >= r.evasion.maxCount ? "count-exhausted" :
           state && at < state.startedAt + r.evasion.cooldown - 1e-8 ? "cooldown" : null;
         if (reason) {
           return skip(reason);
@@ -731,6 +862,13 @@ function evaluateShipReview(w, S, runtime, frame, context, state, ship) {
         if (last?.blockedAt !== undefined && at - last.blockedAt < escapeRetrySeconds - 1e-8) return skip("escape-retry");
       }
       if (!changed.includes(r.when)) return skip("trigger-not-fired");
+      if (r.whileExtracting === "only" && !(activeSiteWork ??= !!extractionCost(ship))) return false;
+      if (r.whileExtracting === "never" && (activeSiteWork ??= !!extractionCost(ship))) return false;
+      if (program.entrySources?.responses?.[r.id] === "preset:withdraw-on-fire") {
+        const active = escapeLayer(ship);
+        if (active && program.entrySources.responses[active.ownerId] === "preset:withdraw-on-fire" &&
+            active.burnEndsAt > at) return skip("response-active");
+      }
       if (last?.rearmPending) return skip("rearm-pending");
       if (r.when === "shield-low" && !(shieldOf(r) !== null && shieldOf(r) < r.shieldBelow && !last?.shieldLow)) return false;
       if (r.when === "shield-draining" && !(draining(r) && !last?.shieldDrain)) return false;
@@ -753,7 +891,7 @@ function evaluateShipReview(w, S, runtime, frame, context, state, ship) {
       return last && r.when === "damage" && since <= 0 ? skip("no-new-damage") : true;
     }).map(r => ({ id: r.id, description: r.description, orders: Orders.responseOrders(r, view),
       ...(r.when === "shield-low" ? { trigger: { shield: shieldOf(r), below: r.shieldBelow,
-        ...(["weakest", "lowest", "facing"].includes(r.shieldBasis) ? { basis: reserveOf(r).basis,
+        ...(["weakest", "lowest", "facing", "any-facing"].includes(r.shieldBasis) ? { basis: reserveOf(r).basis,
           ...(reserveOf(r).moduleId ? { moduleId: reserveOf(r).moduleId } : {}),
           ...(Number.isFinite(reserveOf(r).modules) ? { modules: reserveOf(r).modules } : {}),
           ...(Number.isFinite(reserveOf(r).bearing) ? { bearing: round3(reserveOf(r).bearing) } : {}) } : {}) } } :
@@ -765,8 +903,10 @@ function evaluateShipReview(w, S, runtime, frame, context, state, ship) {
           r.when === "drive-heat" ? { trigger: { driveHeat: { peakHeat: round3(heat.peak), heatAbove: r.heatAbove, hotDrives: heat.hot,
             nextMinuteRisk: round3(heat.nextMinuteRisk, 4), emergencyLegs: heat.legs } } } :
           r.when === "damage" ? { trigger: { hpLoss: round3(hpLoss - (fired[r.id]?.hpLoss ?? 0)) } } : {}) }))];
+    const flightLocked = Commands.captainFlightLocked(ship, at);
     for (const r of program.responses.filter(r => Reflexes.kind(r))) {
       const last = fired[r.id] || {};
+      if (r.pickupEscape && (!pickupReady || !Reflexes.pickupPending(view.own, last))) continue;
       if (last.strikeSuspension) {
         trace(r.id, r.when, "skipped", "strike-suspended", {}, { inputs: { suspension: clone(last.strikeSuspension) } });
         continue;
@@ -793,12 +933,11 @@ function evaluateShipReview(w, S, runtime, frame, context, state, ship) {
       }
       const plan = extended || replan();
       const traceLatch = (ship.captainReview.responses ||= {})[r.id] ||= {};
+      if (r.pickupEscape && plan.met && !plan.orders) traceLatch.pickupBlockedAt = at;
       if (plan.conditionState) traceLatch.conditionState = clone(plan.conditionState);
       traceLatch.predicateTrace = Reflexes.trace(traceLatch.predicateTrace, plan, at);
-      trace(r.id, r.when, plan.writeBlock ? "blocked" : plan.orders ? "trigger-fired" : "skipped",
-        plan.writeBlock ? `write-shadowed by ${plan.writeBlock.rows[0].owner.scope}/${plan.writeBlock.rows[0].owner.kind}` :
-          plan.reason || plan.predicate?.condition || (plan.met ? "ready" : "trigger-not-met"), plan.orders, {
-          ...(plan.rejectedWrites ? { rejectedWrites: plan.rejectedWrites } : {}),
+      if (!flightLocked || !plan.orders?.flight) trace(r.id, r.when, plan.orders ? "trigger-fired" : "skipped",
+        plan.reason || plan.predicate?.condition || (plan.met ? "ready" : "trigger-not-met"), plan.orders, {
           inputs: triggerInputs({ ...view, time: at, hpLoss }, { value: plan.value, threshold: plan.threshold,
             ...(plan.threat ? { threat: plan.threat } : {}) }, plan.predicate) });
       if (plan.orders) actions.push({ id: r.id, description: r.description, orders: plan.orders,
@@ -807,8 +946,7 @@ function evaluateShipReview(w, S, runtime, frame, context, state, ship) {
         ...(plan.cue ? { cueDuration: plan.duration } : {}), ...(plan.threat ? { threat: plan.threat } : {}),
         ...(plan.extension ? { extension: true } : {}), ...(plan.partial ? { partial: true } : {}),
         ...(plan.payloadReturn ? { payloadReturn: true } : {}),
-        trigger: { value: plan.value, threshold: plan.threshold, ...(plan.skipped ? { skipped: plan.skipped } : {}),
-          ...(plan.rejectedWrites ? { rejectedWrites: plan.rejectedWrites } : {}) } });
+        trigger: { value: plan.value, threshold: plan.threshold, ...(plan.skipped ? { skipped: plan.skipped } : {}) } });
       else if (plan.met && plan.reason) {
         const latch = (ship.captainReview.responses ||= {})[r.id] ||= {};
         if (latch.outcome !== plan.reason) {
@@ -816,9 +954,8 @@ function evaluateShipReview(w, S, runtime, frame, context, state, ship) {
           S.record(w, "captain-reflex-waiting", {
           side: ship.side, shipId: ship.id, responseId: r.id, at, time: at, status: "waiting",
           activity: { source: `response:${r.when}`, id: r.id, officer: "core",
-            reason: plan.writeBlock ? `write-shadowed by ${plan.writeBlock.rows[0].owner.scope}/${plan.writeBlock.rows[0].owner.kind}` : plan.reason,
+            reason: plan.reason,
             trigger: { value: plan.value, threshold: plan.threshold, ...(plan.recovery ? { recovery: plan.recovery } : {}),
-              ...(plan.writeBlock ? { rejectedWrites: plan.rejectedWrites } : {}),
               ...(plan.requiredSeconds ? { requiredSeconds: plan.requiredSeconds, limitSeconds: plan.limitSeconds } : {}) } } });
         }
         latch.outcome = plan.reason;
@@ -891,16 +1028,72 @@ function evaluateShipReview(w, S, runtime, frame, context, state, ship) {
             trigger: { heldSite: siteWork, recovery: "Keep whileExtracting:'hold' to preserve coupling; explicitly choose 'depart' only after reviewing its pre-seal objective cost." } } });
       }
     }
+    if (flightLocked) for (let i = actions.length - 1; i >= 0; i--) {
+      const action = actions[i], response = program.responses.find(r => r.id === action.id);
+      if (!action.orders.flight && (action.revert || action.heldSite || !response?.escape && !response?.evasion)) continue;
+      const condition = response?.when ?? "flight";
+      const latch = (fired[action.id] ||= {});
+      if (latch.lockSuppressedRevision !== (ship.flightRevision ?? 0)) {
+        latch.lockSuppressedRevision = ship.flightRevision ?? 0;
+        trace(action.id, condition, "suppressed", "captain-flight-locked", { flight: true });
+        S.record(w, "captain-rule-suppressed", { side: ship.side, shipId: ship.id, at, time: at, status: "suppressed",
+          activity: { source: `response:${condition}`, id: action.id, officer: "core", reason: "captain-flight-locked" } });
+      }
+      const { flight, ...systems } = action.orders;
+      if (Object.keys(systems).length) {
+        action.orders = systems;
+        action.trigger = { ...action.trigger, flightSuppression: "captain-flight-locked" };
+        delete action.evasion; delete action.temporaryDuration; delete action.payloadReturn;
+        if (action.coverState?.phase === "withdraw") {
+          action.coverState.phase = action.coverState.appliedPhase = "cover";
+          delete action.coverState.flight; delete action.coverState.withdrawBearing;
+        }
+      } else actions.splice(i, 1);
+    }
     resolveEscapeAndReturnActions({
       w, S, ship, at, captain, program, view, actions, fired,
       evasionDue, pendingReturn, returnCheck, trace,
       hpLoss, evadeState, heat, lastBeamAt,
     });
     composePreparedActions(ship, program, actions, safetyAction);
+    let handledExceptions;
+    if (exceptionEvents) {
+      const handle = event => {
+        if (exceptionEvents.delete(event)) (handledExceptions ||= []).push(event);
+      };
+      const selected = actions[0];
+      // Prepared actions own their trigger, not unrelated exceptions in the same cohort.
+      if (selected) for (const action of selected.components ? actions.filter(a => selected.components.includes(a.id)) : [selected]) {
+        const response = program.responses.find(r => r.id === action.id);
+        if (response && !action.revert) {
+          handle(response.when);
+          if (response.cover || response.coverageBelow !== undefined || response.steadyShield && action.threat?.id === "received-fire") handle("incoming-beams");
+          if (response.payloadDefense || response.contactBand?.band === "warhead") handle("warhead-band-closing");
+        }
+        if (action.surfaceSafety) handle("navigation-danger");
+      }
+      const doctrine = captain.doctrineState;
+      if (doctrine?.appliedAt === at) {
+        if (doctrine.lastPatch?.flight) {
+          exceptionEvents.delete("flight-failed");
+          exceptionEvents.delete("navigation-danger");
+        }
+        if (doctrine.lastPatch?.systems?.shield || ship.inventory.some(m => m.type === "shield" && doctrine.lastPatch?.moduleMissions?.[m.id])) {
+          exceptionEvents.delete("incoming-beams");
+          exceptionEvents.delete("damage");
+        }
+      }
+      if (!exceptionEvents.size) {
+        exceptionEvents = undefined;
+        delete ship.captainReview.exceptionEvents;
+      }
+    }
+    if (exceptionEvents) ship.captainReview.exceptionEvents = [...exceptionEvents];
     enqueueShipReviewJob({
       w, runtime, context, ship, at, jobs, elided, captain, deterministicOnly, defaultCaptain,
       program, previous, previousResult, alertHash, reaction, inert, view, capability,
-      safetyAction, delayed, hpLoss, triggers, officerDue, officerEvents, actions, defaultEvents,
+      safetyAction, delayed, hpLoss, triggers, officerDue: officerDue || !!exceptionEvents || retryException, officerEvents, actions, defaultEvents,
+      exceptionEvents, retryException, handledExceptions,
     });
 }
 function resolveEscapeAndReturnActions({
@@ -995,7 +1188,8 @@ function resolveEscapeAndReturnActions({
       trace(action.id, program.responses.find(r => r.id === action.id).when, "blocked", "lane-public-clearance-blocked");
     }
   }
-  const evasionActions = actions.filter(a => !a.heldSite && program.responses.find(r => r.id === a.id)?.evasion);
+  const evasionActions = actions.filter(a => !a.heldSite && !a.trigger?.flightSuppression &&
+    program.responses.find(r => r.id === a.id)?.evasion);
   for (const action of evasionActions) {
     const r = program.responses.find(r => r.id === action.id);
     const from = Orders.bearingInput(view).present ? "bearing:incoming" : "nearestContact";
@@ -1011,12 +1205,17 @@ function resolveEscapeAndReturnActions({
           trigger: { recovery: "set_captain_orders with burn authority and params.allowFlightChange:true only if site departure is intended; otherwise use hold-site." } } });
       continue;
     }
-    const resolved = Orders.resolveEscape({ alternatives: [Math.PI / 2, -Math.PI / 2].map(offset =>
-      ({ from, offset, seconds: r.evasion.duration })) }, view, () => {}, { lateralOnly: true, power: r.evasion.power, rankOnly: true });
+    const oneWay = r.evasion.return === false, lateralOnly = r.evasion.direction !== "away";
+    const resolved = Orders.resolveEscape({ alternatives: lateralOnly ? [Math.PI / 2, -Math.PI / 2].map(offset =>
+      ({ from, offset, seconds: r.evasion.duration })) : Orders.openingAlternatives(r.evasion.duration) }, view,
+      oneWay || !lateralOnly ? clearFor : () => {}, { lateralOnly, power: r.evasion.power, rankOnly: !oneWay,
+        rankedHeadings: !oneWay && !lateralOnly });
     let plan;
-    if (resolved.flight) {
+    if (resolved.flight && oneWay) plan = { burn: resolved.flight, forecast: resolved.ranking, return: false };
+    else if (resolved.flight) {
       try { plan = Safety.evasionPlan(view, { heading: resolved.flight.heading, duration: r.evasion.duration,
         power: r.evasion.power, own: ship, saved: S.continuingGuidance(ship, { includeWork: false }),
+        headings: resolved.headings,
         authority: program.authority, budget: r.evasion.budget, validate: flight => {
           try { S.validateCommands(localWorld(w, S, ship, view), ship.side, commandFor(ship.id, { flight })); }
           catch (error) {
@@ -1032,11 +1231,13 @@ function resolveEscapeAndReturnActions({
           reason: error.bindingReason, field: error.field, actual: error.actual, limit: error.limit });
       }
     }
-    if (resolved.flight && !actions.some(a => a !== action && a.evasion)) {
+    if (resolved.flight && !actions.some(a => a !== action && (a.evasion || a.oneWayEvasion))) {
       action.orders.flight = plan.burn;
-      action.evasion = true;
+      if (oneWay) action.oneWayEvasion = true;
+      else action.evasion = true;
       action.trigger = { ...action.trigger, evasion: { power: r.evasion.power, duration: r.evasion.duration,
-        cooldown: r.evasion.cooldown, maxCount: r.evasion.maxCount, direction: from, inputs: resolved.inputs,
+        cooldown: r.evasion.cooldown, maxCount: r.evasion.maxCount, direction: from,
+        ...(r.evasion.direction ? { maneuverDirection: r.evasion.direction } : {}), inputs: resolved.inputs,
         continuation: plan.continuation, previewFlight: plan.maneuver, forecast: plan.forecast,
         return: plan.return, returnAttempts: plan.returnAttempts,
         ...(plan.admission ? { admission: plan.admission, objectiveCost: plan.objectiveCost } : {}) } };
@@ -1294,7 +1495,7 @@ function composePreparedActions(ship, program, actions, safetyAction) {
   }
   // Composed deterministic programs act on disjoint fields in the same review, so ongoing fire
   // cannot starve a ranging cue behind the protective response. Same-resource triggers retain priority.
-  if (Array.isArray(program.preset) && !safetyAction) {
+  if ((Array.isArray(program.preset) || ["armed-escort", "extractor-evac", "withdraw-on-fire"].includes(program.preset)) && !safetyAction) {
     const selected = [], written = new Set(), orders = {};
     const fieldsOf = action => [...(action.orders.flight ? ["flight"] : []),
       ...Object.keys(action.orders.systems || {}).map(type => `systems.${type}`),
@@ -1328,19 +1529,27 @@ function composePreparedActions(ship, program, actions, safetyAction) {
     }
   }
 }
+function sameWatchAbsentRoute(entry, strategy, available) {
+  const prior = entry?.routing;
+  return entry?.status === "decided" && prior?.reason === "watch-absent" &&
+    entry.strategy?.id === strategy?.id && entry.strategy?.version === strategy?.version &&
+    prior.available?.choice === available?.choice && prior.available?.conversation === available?.conversation;
+}
 function enqueueShipReviewJob({
   w, runtime, context, ship, at, jobs, elided, captain, deterministicOnly, defaultCaptain,
   program, previous, previousResult, alertHash, reaction, inert, view, capability,
-  safetyAction, delayed, hpLoss, triggers, officerDue, officerEvents, actions, defaultEvents,
+  safetyAction, delayed, hpLoss, triggers, officerDue, officerEvents, actions, defaultEvents, exceptionEvents, retryException, handledExceptions,
 }) {
   if ((delayed || !officerDue) && !actions.length) return;
   // Builtin reflexes leave the inbox for the next officer pass. A callback offered
   // prepared actions still receives that inbox, without moving the routine cadence.
   const officerPass = officerDue && !actions.length, previousTriggerAck = triggers.ack;
+  const exceptionWake = !defaultCaptain && officerPass && (exceptionEvents || retryException);
   const acknowledge = () => {
+    if (exceptionWake) delete ship.captainReview.exceptionEvents;
     if (program.watch) {
       ship.captainReview.pendingEvents = [];
-      if (officerPass) ship.captainReview.nextOfficerAt = at + (program.watch.decisionSeconds ?? program.reviewSeconds);
+      if (officerPass) ship.captainReview.nextOfficerAt = at + Orders.watchDecisionSeconds(program);
     }
     triggers.ack = { met: [...triggers.met], counts: { ...triggers.counts } };
   };
@@ -1357,12 +1566,24 @@ function enqueueShipReviewJob({
   }
   const wakeStateBefore = clone(previous?.wakeState || {});
   const wakeState = ship.captainReview.wakeState = clone(wakeStateBefore);
-  const reflexFirst = deterministicOnly || !!safetyAction || delayed ||
+  const reflexFirst = deterministicOnly || !!safetyAction || delayed || !!handledExceptions ||
     (runtime.strategy === algorithms || (runtime.coreReflexes ?? runtime.strategy.coreReflexes === true)) && (actions.length > 0 || !officerDue);
-  const watchAbsent = !reflexFirst && runtime.offlineCapabilities && !runtime.watchInstalled(program);
+  const watchAbsent = !reflexFirst && runtime.offlineCapabilities && !exceptionWake && !runtime.watchInstalled(program);
+  const quiet = !actions.length && !reaction.urgent && !reaction.alerts.length && !capability && !handledExceptions;
+  const localOnly = runtime.recordProvider && (reflexFirst || watchAbsent || runtime.strategy === algorithms);
+  const quietBuiltin = (runtime.replay ? runtime.builtinReplay : runtime.record) && runtime.strategy === algorithms && !program.watch;
   // Builtins run against this paused cohort, with no pending result or tool callback to retain a packet.
-  const local = runtime.recordProvider && !runtime.record && !runtime.replay && !previousResult && !context.deferApply &&
-    (reflexFirst || watchAbsent || runtime.strategy === algorithms);
+  const local = !runtime.replay && !previousResult && !context.deferApply && localOnly;
+  if (!previousResult && !context.deferApply && quiet && (quietBuiltin ||
+      local && watchAbsent && sameWatchAbsentRoute(captain.lastDecision, runtime.strategy, runtime.offlineCapabilities) &&
+      captain.lastDecision.commandRevision === (captain.commandRevision || 0))) {
+    if (reflexFirst ? officerPass : true) acknowledge();
+    elided.push({ ship, reaction, clearAttention: true, entry: { turn: runtime.turn, key: `${at}:${ship.id}`, time: at, shipId: ship.id,
+      urgent: false, triggers: [], strategy: { id: runtime.strategy.id, version: runtime.strategy.version },
+      decision: { kind: "continue" }, status: "decided",
+      ...(watchAbsent ? { routing: captain.lastDecision.routing } : {}) } });
+    return;
+  }
   const own = local && actions.length ? { ...view.own, systems: { ...view.own.systems },
     ...(view.own.inventory === ship.inventory ? { inventory: ship.inventory.map(m => ({ ...m })) } : {}) } : view.own;
   const patternGrants = !reflexFirst && !watchAbsent && w.patterns && PatternLinks.offered(w, ship);
@@ -1371,16 +1592,22 @@ function enqueueShipReviewJob({
     events: program.watch ? officerEvents : [...new Set(officerEvents)], hpLoss, actions,
     damage: Orders.damageReport(ship),
     alerts: clone(reaction.alerts), urgent: reaction.urgent };
+  if (handledExceptions) packetData.handledExceptions = handledExceptions;
   if (defaultCaptain) packetData.fleetDirective.program = local ? program : clone(program);
   const recordedRules = runtime.replay ? previousResult?.rules : null;
   const wakeWindowSeconds = recordedRules?.wakeWindowSeconds ?? runtime.wakeWindowSeconds;
   const limits = recordedRules?.wakeBudget ?? runtime.wakeLimits;
-  if (program.watch) packetData.captainTask = {
+  const sideTurn = w.planningSchedule?.[ship.side]?.sideTurn ?? runtime.turn;
+  // Older provider receipts hashed the packet without the turn budget.
+  const md1Limit = previousResult ? previousResult.rules?.md1Budget?.limit : runtime.md1TurnLimit;
+  if (program.watch || exceptionWake) packetData.captainTask = {
     compile: !defaultCaptain && captain.compilation?.status === "pending",
     ...(defaultCaptain ? { defaultWake: defaultEvents.map(event => ({ id: event, description: `Material own-receiver event: ${event}` })) } : {}),
+    ...(exceptionWake ? { exceptionWake: exceptionEvents ? Array.from(exceptionEvents, id => ({ id })) : [] } : {}),
     availableAt: (captain.lastWakeAt ?? -wakeWindowSeconds) + wakeWindowSeconds,
     wakeWindowSeconds,
     wakeBudget: wakeBudget(ship, at, wakeWindowSeconds, limits),
+    ...(md1Limit !== undefined ? { md1Budget: md1Budget(ship, sideTurn, program, md1Limit) } : {}),
     ...(captain.coalescedWake ? { coalescedWake: clone(captain.coalescedWake) } : {}),
     ...(captain.pending ? { pendingApplyAt: captain.pending.applyAt } : {}) };
   if (program.watch?.wakeWhen && officerPass) packetData.wakeConditions = Orders.evaluate(program, packetData, wakeState);
@@ -1434,11 +1661,13 @@ async function dispatchOfficerBatch(w, S, runtime, frame, context, state) {
   }
   function entryFor(job, decision, extra = {}) {
     const { status, error, ...metadata } = extra;
+    const budget = job.packet.captainTask?.md1Budget;
     return { turn: runtime.turn, key: `${at}:${job.ship.id}`, time: at, shipId: job.ship.id,
       ...(job.capability ? { capabilityRecovery: clone(job.capability) } : {}),
       ...(!job.local ? { requestHash: job.requestHash } : {}), urgent: !!job.packet.urgent,
       ...(job.packet.captainTask ? { rules: { ...thinkingRules, wakeWindowSeconds: job.packet.captainTask.wakeWindowSeconds,
-        wakeBudget: Object.fromEntries(["routine", "urgent"].map(k => [k, job.packet.captainTask.wakeBudget[k].limit])) } } : {}),
+        wakeBudget: Object.fromEntries(["routine", "urgent"].map(k => [k, job.packet.captainTask.wakeBudget[k].limit])),
+        ...(budget ? { md1Budget: { limit: budget.limit, reserve: budget.reserve } } : {}) } } : {}),
       triggers: (job.packet.alerts || []).map(a => ({ id: a.id, event: a.event, active: a.active })),
       strategy: { id: runtime.strategy.id, version: runtime.strategy.version }, decision, ...metadata,
       status: status || (decision.kind === "escalate" ? "unresolved" : "decided"), ...(error ? { error } : {}) };
@@ -1611,25 +1840,6 @@ async function dispatchOfficerBatch(w, S, runtime, frame, context, state) {
     catch (error) { if (!surfaceOnly(error)) throw error; }
     if (validationOrders.patternDirectives)
       PatternLinks.directives(w, S, result.ship.side, validationOrders.patternDirectives, { captain: true, at });
-    const shadowed = Commands.responseWriteRoutes(result.ship, { id: result.entry.decision.actionId || "captain",
-      orders: result.orders }).filter(row => row.status === "shadowed");
-    if (shadowed.length) {
-      result.entry.writeShadow = { rows: shadowed.slice(0, 8), omitted: Math.max(0, shadowed.length - 8) };
-      const effect = result.ship.inventory.some(m => m.hp > 0 &&
-        !isDeepStrictEqual(Commands.moduleSettings(result.ship, m), Commands.moduleSettings(result.ship, m, result.orders)));
-      const other = Object.keys(result.orders).some(key => !["systems", "moduleMissions", "resetModuleMissions"].includes(key));
-      const issues = shadowed.slice(0, 8).map(row => ({ code: "CAPTAIN_WRITE_SHADOWED", shipId: result.ship.id,
-        path: `groups[0].${row.authoredScope === "module" ? `moduleMissions.${row.moduleId}.${row.field.split(".").slice(1).join(".")}` : `systems.${row.field}`}`,
-        owner: row.owner, proposed: row.proposed, effective: row.effective, recovery: row.recovery,
-        message: `Write shadowed by ${row.owner.scope}/${row.owner.kind}.` }));
-      if (!effect && !other) throw Object.assign(fail("CAPTAIN_WRITE_SHADOWED", issues[0].message), { issues });
-      result.entry.status = "partial";
-      result.entry.partial = { omitted: [], ...result.entry.partial, shadowed: shadowed.length };
-      const previous = (result.entry.error?.issues || []).filter(issue => issue.code !== "CAPTAIN_WRITE_SHADOWED");
-      result.entry.error = { ...result.entry.error, code: previous.length ? "CAPTAIN_PARTIAL_ORDERS" : "CAPTAIN_WRITE_SHADOWED",
-        issues: [...previous, ...issues], recovery: previous.length ?
-          "Independent writes applied; shadowed fields and omitted flight did not. Re-author the named winning scope or flight." : issues[0].recovery };
-    }
     // Then validate exactly what applyReview will hand to S.applyCommands, so a recorded decision can never fail
     // there (a resumed flight above skipped its hardware checks, e.g. station-keeping thrust after drive loss).
     for (const part of componentOrders(result.packet, result.entry.decision, result.orders)) {
@@ -1655,6 +1865,12 @@ async function dispatchOfficerBatch(w, S, runtime, frame, context, state) {
   const captainError = error => error.code === "INVALID_COMMAND" || String(error.code || "").startsWith("CAPTAIN_");
   for (const result of results) {
     result.orders = authorize(result.entry.decision, result.packet);
+    if (result.orders?.flight && Commands.captainFlightLocked(result.ship, at) &&
+        !result.packet.actions.some(a => a.id === result.entry.decision.actionId && a.surfaceSafety)) {
+      delete result.orders.flight;
+      result.entry.flightSuppression = "captain-flight-locked";
+      if (!Object.keys(result.orders).length) result.orders = null;
+    }
     if (result.orders && Safety.sameTimedFlight(result.ship, result.orders.flight, at)) {
       delete result.orders.flight;
       result.entry.coalesced = "running-identical-timed-flight";
@@ -1755,6 +1971,8 @@ async function dispatchOfficerBatch(w, S, runtime, frame, context, state) {
     result.reaction.restore();
     const review = result.ship.captainReview, program = result.packet.standingOrders;
     review.pendingEvents = [...new Set([...(review.pendingEvents || []), ...result.packet.events])];
+    if (result.packet.captainTask?.exceptionWake?.length)
+      review.exceptionEvents = result.packet.captainTask.exceptionWake.map(condition => condition.id);
     review.time = result.previousReviewTime ?? at - program.reviewSeconds;
     review.nextOfficerAt = result.previousOfficerAt ?? 0;
     if (review.triggers) {
@@ -1773,7 +1991,7 @@ async function dispatchOfficerBatch(w, S, runtime, frame, context, state) {
     if (provider.length) await runtime.recordProvider(provider);
   }
   if (!runtime.recordProvider || runtime.record) {
-    const fresh = results.filter(result => !result.saved).map(receiptFor);
+    const fresh = results.filter(result => !result.saved && !(runtime.recordProvider && result.local)).map(receiptFor);
     if (fresh.length) {
       if (runtime.record) await runtime.record(clone(fresh));
       runtime.entries.push(...clone(fresh));
@@ -1781,13 +1999,34 @@ async function dispatchOfficerBatch(w, S, runtime, frame, context, state) {
   }
   if (runtime.signal?.aborted)
     throw fail("CAPTAIN_ABORTED", "Parent cancelled captain execution; result receipts were recorded and no new orders were applied.");
-  const prepared = { at, results: [...results, ...due], elided, mutualAid, doctrineChanges, missionRetirements, patternDispatch };
+  const prepared = { at, results: [...results, ...due], elided, mutualAid, doctrineChanges, missionRetirements, patternDispatch, frame,
+    ...(w.squadrons?.items.length && (runtime.squadronDecider ||
+      runtime.replay && runtime.entries.some(e => e.turn === runtime.turn && e.key?.startsWith("squadron:"))) ?
+      { squadronDecider: job => decideSquadron(runtime, job) } : {}) };
   return context.deferApply ? prepared : applyReview(w, S, prepared);
+}
+const compactedCaptainLogs = new WeakSet();
+const quietCaptainFields = new Set(["turn", "key", "time", "shipId", "requestHash", "urgent", "triggers",
+  "strategy", "decision", "status", "routing"]);
+function compactCaptainLog(w) {
+  if (!w.captainLog || compactedCaptainLogs.has(w)) return;
+  compactedCaptainLogs.add(w);
+  const recorded = new Map();
+  w.captainLog = w.captainLog.filter(row => {
+    const previous = recorded.get(row.shipId);
+    recorded.set(row.shipId, row);
+    if (row.urgent || row.triggers?.length || row.decision?.kind !== "continue" || row.status !== "decided" ||
+        row.routing?.reason !== "watch-absent" || row.routing.choiceInvoked || row.routing.conversationInvoked ||
+        row.routing.suppressedWake || Object.keys(row.decision).length !== 1 ||
+        !Object.keys(row).every(key => quietCaptainFields.has(key))) return true;
+    return !sameWatchAbsentRoute(previous, row.strategy, row.routing.available);
+  });
 }
 async function review(w, S, runtime, frame, context = {}) {
   if (!["planning", "complete"].includes(w.phase)) return [];
   const at = context.at ?? w.time;
   if (!Number.isFinite(at)) throw fail("CAPTAIN_LOCAL_CLOCK", "Captain reviews require a finite epoch.");
+  if (!runtime.replay && (runtime.recordProvider || runtime.record)) compactCaptainLog(w);
   if (frame && !context.fleetSettled) Fleet.advance(w, S, frame);
   const mutualAid = await MutualAid.review(w, S, runtime,
     ship => ({ ...observation(w, S, ship, frame), standingOrders: ship.captain.program }), at);
@@ -1818,16 +2057,12 @@ async function review(w, S, runtime, frame, context = {}) {
       for (const response of receiver.captain?.program?.responses || [])
         for (const id of response.launch?.protectedIds || []) if (id !== receiver.id) {
           const key = `${receiver.side}:${id}`;
-          if (!subscriptions.has(key)) subscriptions.set(key, { recipients: new Set(), navigationSeconds: 5 });
-          const subscription = subscriptions.get(key);
-          subscription.recipients.add(receiver.id);
-          subscription.navigationSeconds = Math.min(subscription.navigationSeconds, response.launch.maxAgeSeconds / 2);
+          if (!subscriptions.has(key)) subscriptions.set(key, new Set());
+          subscriptions.get(key).add(receiver.id);
         }
     for (const ship of subjects.filter(s => s.alive && s.inventory.length)) {
-      const subscription = subscriptions.get(`${ship.side}:${ship.id}`);
-      const recipients = subscription ? [...subscription.recipients] : [];
-      if (recipients.length) Reactions.reportThreat(w, S, ship, at, recipients,
-        { navigationSeconds: subscription.navigationSeconds });
+      const recipients = subscriptions.get(`${ship.side}:${ship.id}`);
+      if (recipients) Reactions.reportThreat(w, S, ship, at, [...recipients]);
     }
   }
   const due = subjects.filter(s => s.captain?.pending && (s.captain.pending.applyAt <= at + 1e-8 ||
@@ -1858,11 +2093,40 @@ async function review(w, S, runtime, frame, context = {}) {
   const settlementOwnerById = reviewSettlement ? new Map(reviewSettlement.owners.map(q => [q.id, q])) : null;
   const scalarBubbleCache = reviewSettlement ? new Map() : null;
   const state = { at, work, workResources, due, patternDispatch, jobs, elided, mutualAid,
-    reviewSettlement, settlementOwnerById, scalarBubbleCache, doctrineChanges, missionRetirements };
+    reviewSettlement, settlementOwnerById, scalarBubbleCache, doctrineChanges, missionRetirements,
+    squadronOfficers: runtime.defaultCaptains ? S.Squadrons?.delegatedHulls?.(w) : undefined };
   for (const ship of subjects.filter(s => w.phase !== "complete" && s.alive && s.inventory.length)) {
     evaluateShipReview(w, S, runtime, frame, context, state, ship);
   }
   return dispatchOfficerBatch(w, S, runtime, frame, context, state);
+}
+function applyMd1Budget(w, S, ship, entry, packet, at) {
+  const routing = entry.routing, budget = packet?.captainTask?.md1Budget;
+  if (!budget || !routing || !(routing.choiceInvoked && routing.choiceLane || routing.suppressedChoice)) return;
+  let ledger = ship.captain.md1Ledger;
+  if (!ledger || ledger.turn !== budget.turn) ledger = ship.captain.md1Ledger = CaptainObservation.md1Ledger(budget.turn);
+  const { limit, reserve, reserveSignals } = budget;
+  ship.captain.md1Policy = { limit, reserve, reserveSignals: reserveSignals.slice() };
+  ledger.lastAt = at;
+  if (routing.choiceInvoked) {
+    const calls = routing.choiceCalls || 1;
+    ledger.used += calls;
+    if (routing.choiceLane === "reserve") ledger.reserveUsed += calls;
+    else ledger.routineUsed += calls;
+  }
+  if (!routing.suppressedChoice) return;
+  const { lane, reason, signals } = routing.suppressedChoice;
+  const suppressed = ledger.suppressed;
+  suppressed[lane]++;
+  suppressed.total++;
+  Object.assign(suppressed, { lastAt: at, lastLane: lane, lastReason: reason, lastSignals: signals.slice() });
+  const after = retainedMd1Budget(ship);
+  noteCaptainTrace(ship, at, "md1-budget", "officer-choice", "suppressed", reason, {}, { md1Budget: after });
+  const total = reason === "md1-turn-budget-exhausted";
+  if (suppressed[lane] === 1 || total && !ledger.turnExhaustionRecorded)
+    S.record(w, "captain-md1-suppressed", { side: ship.side, shipId: ship.id, at, time: at, reason, status: "suppressed",
+      activity: { source: "md1-budget", officer: "watch", reason, trigger: { md1Budget: after } } });
+  if (total) ledger.turnExhaustionRecorded = true;
 }
 function applyReview(w, S, prepared) {
   const { at } = prepared;
@@ -1872,7 +2136,7 @@ function applyReview(w, S, prepared) {
     return componentOrders(result.packet, result.entry.decision, result.orders).map((part, index) => {
       const entry = { ...result.entry, decision: { ...result.entry.decision, actionId: part.actionId } };
       if (index) delete entry.responseFailure;
-      return { ...result, orders: part.orders, entry };
+      return { ...result, orders: part.orders, entry, additionalComponent: index > 0 };
     });
   });
   if (prepared.applied) throw fail("CAPTAIN_LOCAL_CLOCK", "A recorded cohort can be applied only once.");
@@ -1881,7 +2145,8 @@ function applyReview(w, S, prepared) {
   const officerOf = (entry, packet) => entry.decision.officer ||
     (packet?.actions.some(a => a.id === entry.decision.actionId && a.surfaceSafety) ? "core" : "watch");
   const remember = (ship, entry, packet) => {
-    ship.captain.lastDecision = clone(entry);
+    const last = ship.captain.lastDecision = clone(entry);
+    last.commandRevision = ship.captain.commandRevision || 0;
     const attempted = packet?.actions.find(a => a.id === entry.attemptedDecision?.actionId && a.flightRecovery);
     if (attempted && entry.status === "fallback") ship.captain.flightRecovery = { ...clone(attempted.flightRecovery),
       status: "needs-orders", forecast: "unavailable", at, responseId: attempted.id,
@@ -1902,7 +2167,7 @@ function applyReview(w, S, prepared) {
           .filter(Boolean).join("; ") || entry.decision.kind } : {}),
       ...(entry.routing ? { routing: Object.fromEntries(Object.entries(clone(entry.routing)).filter(([key]) => key !== "catalogue")) } : {}) });
     if (history.length > 12) history.splice(0, history.length - 12);
-    if (entry.status !== "decided" && !(entry.status === "partial" && entry.writeShadow) || entry.routing?.suppressedWake)
+    if (entry.status !== "decided" || entry.routing?.suppressedWake)
       noteCaptainTrace(ship, at, entry.decision.actionId || "captain", "officer-result",
         entry.routing?.suppressedWake ? "suppressed" : entry.status,
         entry.dropReason || entry.error?.code || entry.routing?.suppressedWake?.reason || entry.decision.reason,
@@ -1910,7 +2175,10 @@ function applyReview(w, S, prepared) {
           inputs: triggerInputs(packet, { events: entry.triggers,
           ...(entry.routing?.suppressedWake ? { wake: entry.routing.suppressedWake } : {}) }) });
   };
-  for (const { ship, entry } of prepared.elided || []) remember(ship, entry);
+  for (const { ship, entry, clearAttention } of prepared.elided || []) {
+    remember(ship, entry);
+    if (clearAttention) attentionChanged(ship, entry, at);
+  }
   // Defence in depth: validateFor checks these exact orders before recording, but a recorded decision that
   // still fails command validation here is dropped deterministically rather than failing the whole transition.
   const dropInvalid = (ship, entry, error) => {
@@ -1928,6 +2196,14 @@ function applyReview(w, S, prepared) {
   for (const result of results) {
     const { ship, entry, packet } = result;
     let { orders } = result;
+    if (!result.delayed && !result.additionalComponent) applyMd1Budget(w, S, ship, entry, packet, at);
+    if (entry.flightSuppression && !result.delayed) {
+      const id = entry.decision.actionId || "captain";
+      const officer = entry.decision.officer || "captain";
+      noteCaptainTrace(ship, at, id, "flight", "suppressed", entry.flightSuppression, { flight: true });
+      S.record(w, "captain-rule-suppressed", { side: ship.side, shipId: ship.id, at, time: at, status: "suppressed",
+        activity: { source: `${officer}:flight`, id, officer, reason: entry.flightSuppression } });
+    }
     if (entry.capabilityRecovery && !result.delayed) {
       const recovery = entry.capabilityRecovery;
       ship.captain.capabilityRecovery = clone(recovery);
@@ -1971,9 +2247,10 @@ function applyReview(w, S, prepared) {
     }
     if (entry.routing?.suppressedWake) {
       const suppressed = entry.routing.suppressedWake, kind = suppressed.lane || wakeLane(packet, suppressed.conditions);
+      const diagnostic = wakeSuppressionDiagnostic(suppressed.reason);
       const ledger = ship.captain.wakeLedger ||= { routine: [], urgent: [], suppressed: { routine: 0, urgent: 0 } };
       ledger.suppressed[kind] = Math.min(Number.MAX_SAFE_INTEGER, ledger.suppressed[kind] + 1);
-      ledger.suppressed.last = { at, lane: kind, reason: suppressed.reason, availableAt: suppressed.availableAt };
+      ledger.suppressed.last = { at, lane: kind, reason: suppressed.reason, availableAt: suppressed.availableAt, ...diagnostic };
       ship.captain.wakePolicy = { windowSeconds: entry.rules.wakeWindowSeconds, limits: clone(entry.rules.wakeBudget) };
       ship.captain.coalescedWake = { time: at, availableAt: entry.routing.suppressedWake.availableAt,
         ...(ship.captain.coalescedWake?.failures ? { failures: ship.captain.coalescedWake.failures,
@@ -1982,9 +2259,9 @@ function applyReview(w, S, prepared) {
           ...clone(entry.routing.suppressedWake.conditions)].map(condition =>
           [condition.id ?? hash(condition), condition])).values()] };
       S.record(w, "captain-wake-suppressed", { side: ship.side, ...clone(entry.routing.suppressedWake),
-        at, time: at, status: "suppressed",
-        activity: { source: "wake-suppressed", officer: "watch", reason: suppressed.reason,
-          trigger: { wake: { lane: kind, reason: suppressed.reason, availableAt: suppressed.availableAt,
+        ...diagnostic, at, time: at, status: "suppressed",
+        activity: { source: "wake-suppressed", officer: "watch", reason: suppressed.reason, ...diagnostic,
+          trigger: { wake: { lane: kind, reason: suppressed.reason, availableAt: suppressed.availableAt, ...diagnostic,
             budget: wakeBudget(ship, at, entry.rules.wakeWindowSeconds, entry.rules.wakeBudget) } } } });
     }
     if (ship.captain.compilation?.status === "pending" && entry.routing?.available?.conversation === false)
@@ -2053,7 +2330,8 @@ function applyReview(w, S, prepared) {
         const requires = [...new Set([...Object.keys(orders.systems || {}),
           ...ship.inventory.filter(m => Object.hasOwn(orders.moduleMissions || {}, m.id)).map(m => m.type)])];
         const duration = renewal?.duration ?? firing?.cueDuration;
-        missionOperation = { remove: selector, recoveryOnly: !!firingResponse?.revert && requires.length === 0, add: { ...selector,
+        missionOperation = { remove: selector, recoveryOnly: !!firingResponse?.revert && requires.length === 0,
+          preserveUnchangedTasks: !!(firingResponse?.ranging || firingResponse?.fireQuality), add: { ...selector,
           expiry: { startedAt: at, requires,
             ...(duration ? { kind: "cue", at: at + duration, threat: clone(renewal?.threat ?? actuator.threat) } :
               { kind: "response-recovery", captainRevision: ship.captain.revision, notBefore: at + firingResponse.revert.afterSeconds }) },
@@ -2066,12 +2344,18 @@ function applyReview(w, S, prepared) {
       const preBefore = preTargets && settingState(ship, preTargets);
       const transitionBefore = settingState(ship, settingTargets(ship, orders));
       const traceBefore = traceFields(ship, orders);
+      const priorOrder = orders.flight ? `flight:${ship.flight.mode}` : orders.systems?.shield ?
+        `shield:${ship.systems.shield?.strategy ?? ship.systems.shield?.mode ?? "auto"}` :
+        orders.systems?.sensor ? `sensor:${ship.systems.sensor?.mode ?? "auto"}` :
+        orders.systems?.laser ? `laser:${ship.systems.laser?.mode ?? "auto"}` :
+        orders.moduleMissions ? "module settings" : orders.captain ? "captain program" : null;
       const returnAction = packet.actions.find(a => a.id === entry.decision.actionId && a.escapeReturn);
       const flightAction = selected || restoring || firing;
       const resumed = projectedResume(ship, flightAction, orders.flight);
       const removeFlight = flightRelease(ship, flightAction);
       const rated = !!flightAction?.ratedReissue && !!resumed;
       const evasionBefore = evasionAction?.evasion && orders.flight;
+      const oneWayEvasion = firing?.oneWayEvasion && orders.flight;
       const departReturn = (firing?.payloadReturn || firing?.trigger?.escape && firing.trigger.escape.chosen !== null) && orders.flight &&
         returnSpecOf(firingResponse);
       const pendingWithdrawal = departReturn && withdrawalLayer(ship, firing.id);
@@ -2137,8 +2421,12 @@ function applyReview(w, S, prepared) {
         if (orders.patternDirectives)
           PatternLinks.directives(w, S, ship.side, orders.patternDirectives, { captain: true, at, apply: true });
       } catch (error) { if (!dropInvalid(ship, entry, error)) throw error; orders = null; break apply; }
+      if (priorOrder) entry.intervention = { replacedOrder: priorOrder, ...(orders.flight ? { flightChanged: true,
+        resumeStatus: flightAction?.flightRecovery || noReturnEscape || noReturnCover || oneWayEvasion || firingResponse?.pickupEscape ? "manual-review-required" :
+          resumed && !rated ? "resumed" : "held-by-captain" } : {}) };
       const response = packet.standingOrders.responses.find(r => r.id === entry.decision.actionId);
-      if (evasionBefore) ship.captainReview.evasionHistory = { count: (ship.captainReview.evasionHistory?.count || 0) + 1, startedAt: at };
+      if (evasionBefore || oneWayEvasion) ship.captainReview.evasionHistory = { count: (ship.captainReview.evasionHistory?.count || 0) + 1,
+        startedAt: at, ...(oneWayEvasion ? { duration: orders.flight.duration, flightRevision: ship.flightRevision } : {}) };
       if (returnBefore) {
         entry.escapeReturn = { armed: Orders.returnLabel(departReturn) };
         S.record(w, "captain-return-armed", { side: ship.side, shipId: ship.id, responseId: firingResponse.id, at, time: at, status: "armed",
@@ -2173,6 +2461,7 @@ function applyReview(w, S, prepared) {
       if (preTargets) missionOperation.add.expiry.audit = preResponseRecord(preBefore, settingState(ship, preTargets), orders);
       if (orders.doctrine !== undefined) {
         const state = ship.captain.doctrineState ||= {};
+        if (state.active !== orders.doctrine) resetDoctrineLogs(state);
         Object.assign(state, { active: orders.doctrine, switchedAt: at, needsReview: true });
         delete state.lastPatch; delete state.error;
       }
@@ -2182,7 +2471,11 @@ function applyReview(w, S, prepared) {
           !isDeepStrictEqual(previous.doctrines, orders.captain.doctrines);
         if (!isDeepStrictEqual(previous, orders.captain))
           retireProgramLayers(S, w, ship, doctrinesChanged, changed);
-        if (doctrinesChanged) delete ship.captain.doctrineState;
+        if (doctrinesChanged) {
+          const logState = ship.captain.doctrineState?.logState;
+          delete ship.captain.doctrineState;
+          if (logState) resetDoctrineLogs(ship.captain.doctrineState = { logState });
+        }
         ship.captain.program = clone(orders.captain);
         ship.captain.revision++;
         ship.captain.installedAt = at;
@@ -2208,6 +2501,7 @@ function applyReview(w, S, prepared) {
           ...(priorLatch?.lastAttempt ? { lastAttempt: priorLatch.lastAttempt } : {}),
           outcome: entry.partial ? "partial" : "applied",
           flightApplied: !!orders.flight,
+          ...(response?.pickupEscape && orders.flight ? { pickupSlots: Reflexes.cargoSlots(packet.own) } : {}),
           ...(Reflexes.kind(response) ? { count: (priorLatch?.count || 0) + (selectedAction.extension || selectedAction.guardHold ? 0 : 1),
             ...(priorLatch?.conditionState || selectedAction.fireEngage ? { conditionState: {
               ...priorLatch?.conditionState, ...(selectedAction.fireEngage ? { engagedAt: at } : {}) } } : {}),
@@ -2228,15 +2522,13 @@ function applyReview(w, S, prepared) {
         Orders.noteResponseFiring(response, ship.captainReview.responses?.[entry.decision.actionId], packet.own, S.SENSOR);
       noteCaptainTrace(ship, at, selectedAction?.id || option || "captain", selectedAction?.revert ? "restoration" : response?.when || entry.decision.kind,
         selectedAction?.flightRecovery ? "resume-blocked" : selectedAction?.evasionRestore || selectedAction?.escapeReturn ? "resumed" :
-          selectedAction?.revert ? "restored" : entry.writeShadow ? "partial" : "applied",
-        entry.writeShadow ? `write-shadowed by ${entry.writeShadow.rows[0].owner.scope}/${entry.writeShadow.rows[0].owner.kind}` :
-          selectedAction?.flightRecovery?.reason || selectedAction?.trigger?.skipped?.join(",") ||
+          selectedAction?.revert ? "restored" : "applied",
+        selectedAction?.flightRecovery?.reason || selectedAction?.trigger?.skipped?.join(",") ||
           selectedAction?.description || entry.decision.reason, orders, { before: traceBefore,
             ...(entry.stage ? { stage: { ...entry.stage, status: "applied", outcomeAt: at } } : {}),
           inputs: triggerInputs(packet, selectedAction?.trigger || {}), rules: S.rulesFor(w),
           ...(entry.retarget ? { retarget: entry.retarget } : {}),
-          ...(entry.writeShadow || selectedAction?.trigger?.rejectedWrites ? { rejectedWrites: [
-            ...(selectedAction?.trigger?.rejectedWrites || []), ...(entry.writeShadow?.rows || [])] } : {}),
+          ...(selectedAction?.trigger?.rejectedWrites ? { rejectedWrites: selectedAction.trigger.rejectedWrites } : {}),
           ...(selectedAction?.revert ? { restoration: { status: selectedAction.flightRecovery ? "blocked" : orders.flight ? "returned" : "restored",
             variant: selectedAction.trigger?.return?.variant ?? (resumed ? "restore" : null),
             ...(selectedAction.restorationSkipped?.length ? { keptNewerFields: selectedAction.restorationSkipped } : {}),
@@ -2264,13 +2556,6 @@ function applyReview(w, S, prepared) {
       if (ship.captainReview?.signatures)
         ship.captainReview.signatures.orders = `${ship.captain.revision}:${ship.flightRevision || 0}`;
       changed.push(ship.id, ...(orders.separations || []).map(s => s.childId));
-    }
-    if (entry.writeShadow && !orders) {
-      const owner = entry.writeShadow.rows[0].owner, id = entry.attemptedDecision?.actionId || "captain";
-      noteCaptainTrace(ship, at, id, ship.captain.program.responses.find(r => r.id === id)?.when || "write-shadowed", "blocked",
-        `write-shadowed by ${owner.scope}/${owner.kind}`, {}, { rules: S.rulesFor(w),
-          rejectedWrites: entry.writeShadow.rows.map(row => ({ ...row, code: "CAPTAIN_WRITE_SHADOWED" })),
-          inputs: triggerInputs(packet) });
     }
     if (entry.responseFailure) {
       const failure = entry.responseFailure, last = (ship.captainReview.responses ||= {})[failure.id] ||= {};
@@ -2301,12 +2586,17 @@ function applyReview(w, S, prepared) {
         { restoration: { status: "blocked", ...clone(failure) }, rules: S.rulesFor(w) });
     }
     (w.captainLog ||= []).push(clone(entry));
+    if ((!orders || entry.status === "fallback") && packet.handledExceptions?.length) {
+      const review = ship.captainReview;
+      review.exceptionEvents = [...new Set([...(review.exceptionEvents || []), ...packet.handledExceptions])];
+    }
     remember(ship, entry, packet);
     const attentionDue = attentionChanged(ship, entry, at, failedWake);
     if (entry.status !== "dropped" && (orders || entry.status !== "decided" ||
         entry.routing?.conversationInvoked && !ship.captain.pending) && attentionDue)
       S.record(w, ["fallback", "unresolved", "partial"].includes(entry.status) ? "captain-attention" : "captain-decision",
       { side: ship.side, shipId: ship.id, decision: clone(entry.decision), status: entry.status,
+        commandRevision: ship.captain.commandRevision || 0,
         activity: activityOf(entry, packet, orders),
         ...(entry.effectiveTransition ? { effectiveTransition: clone(entry.effectiveTransition) } : {}),
         ...(entry.responseFailure ? { responseFailure: clone(entry.responseFailure) } : {}),
@@ -2339,7 +2629,8 @@ function applyReview(w, S, prepared) {
     if (expired) for (const owner of expired) retireExpiredCue(w, S, ship, owner, changed);
   }
   PatternLinks.apply(w, S, at, prepared.patternDispatch, changed);
-  return changed;
+  const squadronReview = S.Squadrons?.review(w, S, at, prepared.frame, changed, prepared.squadronDecider);
+  return squadronReview ? squadronReview.then(() => changed) : changed;
 }
 function retireExpiredCue(w, S, ship, owner, changed) {
   if (!MissionLedger.responseExpiry(ship, owner.ownerId, w)) return;
@@ -2354,7 +2645,7 @@ const captainCtx = {};
 const captainDeps = {
   Combat, Commands, Doctrine, FireControlFeedback, Fleet, MissionLedger, Orders, PatternLinks,
   Physical, Primitives, Reactions, Reflexes, SURFACE_FORECAST_MAX_SECONDS,
-  SURFACE_FORECAST_REUSE_SECONDS, Safety, StrikePlans, SurfaceAvoidance, SystemCore, belowResponse,
+  SURFACE_FORECAST_REUSE_SECONDS, Safety, StrikePlans, SystemCore, belowResponse,
   clone, coverageLatency, coveragePressureSeconds, escalationEvents, escapeCoastSeconds, evasionLayer,
   events, executableProgram, fail, flightModeNames, flightRecoveryStatus, flightResponse,
   flightResponseActive, formatScalar, hash, hashValue, immutable, isDeepStrictEqual, jsonByteLength,
@@ -2381,16 +2672,17 @@ const {
   commanderMissionTransition, doctrineAction, doctrineOrders, doctrineReceiver, effectiveTransition,
   ensure, fieldChanges, fleetOrders, installCaptainProgram, laserIntents, laserRetargets,
   noteCaptainTrace, noteSettings, observation, ownCargoSlots, ownModuleRecord, ownTerminalFlight,
-  pendingStatus, preResponseRecord, preResponseRestore, rejectFlight, responseDeadline, responseState,
+  pendingStatus, preResponseRecord, preResponseRestore, rejectFlight, resetDoctrineLogs, responseDeadline, responseState,
   restorationAlert, restorationFields, retireProgramLayers, routingStatus, scalarReviewObservation,
   settingState, settingTargets, stagedResult, standingOrders, surfaceObservation, topologyAuthority,
-  traceFields, traceValue, triggerInputs, updateBriefing, wakeAvailability, wakeBudget, wakeLane,
+  traceFields, traceValue, triggerInputs, updateBriefing, wakeAvailability, wakeBudget, wakeLane, md1Budget, retainedMd1Budget,
 } = observationApi;
 Object.assign(captainCtx, validationApi, observationApi, { bounded });
 
 module.exports = {
   policyView, validateDoctrines, capabilityProgram, returnWarnings, payloadEscapePreview,
   forecastSurfaceSafety, terrainWarnings, latency, thinkingRules, wakeBudget, wakeLane,
+  md1Budget, retainedMd1Budget,
   wakeAvailability, standingOrders, programGuide, flightModeNames, routingStatus, responseState,
   pendingStatus, responseDeadline, flightRecoveryStatus, retiredFlightRecovery, recordFlightRecovery,
   commanderMissionTransition, clockView, traceFields, programWarnings, settingWarnings,

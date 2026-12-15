@@ -36,7 +36,7 @@ function validateLog(log) {
 }
 // Versioned so soak results name the exact composition/timeline they measured.
 const SOAK_VERSION = "engaged-soak@1";
-function makeLog(S, { totalHulls = 28, shape = "default", rulesVersion = 19 } = {}) {
+function makeLog(S, { totalHulls = 28, shape = "default", rulesVersion = 21 } = {}) {
   const soak = shape === "engaged-soak";
   const options = { scenario: "skirmish-v2", defenderSide: "b", rulesVersion, budget: 125,
     controllers: { a: "external", b: "external" }, objectiveVisibility: "public-v1",

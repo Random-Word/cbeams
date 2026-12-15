@@ -3,6 +3,7 @@ const { isDeepStrictEqual } = require("node:util");
 const { issue } = require("./pattern-schema.js");
 const Formation = require("./system-formation.js");
 const PatternLinks = require("./pattern-links.js");
+const Commands = require("./play-commands-core.js");
 
 const byKey = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 const reject = (path, actual, bound, recovery, code = "PATTERN_BIND") => { throw issue(path, actual, bound, recovery, code); };
@@ -28,9 +29,6 @@ function frameAngle(S, w, lead, frame, inputs) {
 
 function planDetach(S, w, side, lowered, { shipId, formation, inputs = {}, variants = [], acceptedOmissions = [],
   draft = {}, boundaryRevision, draftRevision, source }, projected = w) {
-  if ((lowered.rulesVersion ?? 20) > S.rulesFor(w).version)
-    reject("$.pattern", lowered.rulesVersion, `rules v${S.rulesFor(w).version} compatible pattern`,
-      "Use an older compatible revision or create a v21 match for expanded spectral writes.", "PATTERN_RULES");
   const lead = projected.ships.find(s => s.id === shipId && s.side === side && s.alive);
   if (!lead || !w.ships.some(s => s.id === shipId && s.side === side && s.alive))
     reject("$.shipId", shipId, "surviving own carrier", "Select a current own hull.");
@@ -141,8 +139,6 @@ function planDetach(S, w, side, lowered, { shipId, formation, inputs = {}, varia
   for (const group of leadOrders) for (const id of Object.keys(group.moduleMissions || {}))
     if (moved.has(id)) reject("$.draft.groups.moduleMissions", id, "module remaining with the carrier",
       "Remove the conflicting carrier mission or choose another formation.", "PATTERN_CONFLICT");
-  const hasLeadOrder = leadOrders.length || draft.continue?.includes(shipId) ||
-    draft.hold?.some(row => row === shipId || row.shipIds?.includes(shipId));
   const directRoles = new Set(allocated.map(row => row.role.key));
   const definition = { format: lowered.format, title: lowered.title, source,
     roles: lowered.roles.filter(role => directRoles.has(role.key)) };
@@ -155,14 +151,14 @@ function planDetach(S, w, side, lowered, { shipId, formation, inputs = {}, varia
   return { shipId, formation: selected.key, source, definition, slots, omissions, vacancies, inputs, frameAngle: angle, frame,
     recall: root.recall,
     confirmed: isDeepStrictEqual([...acceptedOmissions].sort(byKey), omissions.slice().sort(byKey)),
-    boundaryRevision, draftRevision, turn: w.turn,
+    boundaryRevision, draftRevision, turn: w.planningSchedule?.[side]?.sideTurn ?? w.turn,
     topologyRevision: original.groupTopologyRevision || 0, orderRevision: original.flightRevision || 0,
     authorityRevision: original.authorityRevision || 0,
     remainder: remainder.map(m => m.id), excludedCapture: [...excludedIds],
     leadBefore: price(lead.inventory), leadAfter: price(remainder),
     slowestSeconds: Math.max(...slots.map(slot => slot.idealSeconds)), forecastSeconds: selected.approach.timeoutSeconds,
     envelopeSeconds: slots.every(slot => slot.envelopeSeconds !== null) ? Math.max(...slots.map(slot => slot.envelopeSeconds)) : null,
-    hasLeadOrder, grants, coordinators };
+    grants, coordinators };
 }
 
 function boundFrame(frame, inputs, angle, timeout) {
@@ -174,8 +170,10 @@ function expand(draft, plan, w) {
     row.side === plan.shipId[0] && isDeepStrictEqual(row.definition.source, plan.source) &&
     isDeepStrictEqual(row.definition, plan.definition));
   const roles = new Map(plan.definition.roles.map(role => [role.key, role]));
+  const hasLeadOrder = (draft.groups || []).some(group => group.shipIds.includes(plan.shipId)) ||
+    draft.continue?.includes(plan.shipId) || Commands.holdIds(draft).includes(plan.shipId);
   return { ...draft,
-    continue: [...(draft.continue || []), ...(plan.hasLeadOrder ? [] : [plan.shipId])],
+    continue: [...(draft.continue || []), ...(hasLeadOrder ? [] : [plan.shipId])],
     reconfigure: [...(draft.reconfigure || []), ...plan.slots.map(slot => ({
       kind: "separate", shipId: plan.shipId, childId: slot.childId, name: slot.name, moduleIds: slot.moduleIds,
     }))],

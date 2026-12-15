@@ -3,15 +3,35 @@ const test = require("node:test"), assert = require("node:assert/strict");
 const fs = require("node:fs/promises"), path = require("node:path");
 const S = require("../system-model.js"), C = require("../captain-model.js"), O = require("../officer-policy.cjs");
 const Play = require("../play-state.js"), { officerPreflight } = require("../system-experiment-run.cjs");
-function world() {
+const Orders = require("../captain-orders.js");
+const { replaceDeliveredContacts } = require("./helpers/delivered-contact.cjs");
+function world(extraModules = {}) {
   const w = S.create(1573, 12, { decisionCadence: "fixed-planning" });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.speed = 0; plan.ships = plan.ships.slice(0, 1);
-    plan.ships[0].modules = { drive: 2, sensor: 1, capture: 1 };
+    plan.ships[0].modules = { drive: 2, sensor: 1, capture: 1, ...extraModules };
     S.deploy(w, side, plan);
   }
   return w;
+}
+function md1(select, inspect, options = {}) {
+  const calls = { choice: 0, luna: 0 };
+  const strategy = O.officers({
+    decision: { id: "decision1:fixture", version: "1", prepare: ({ states }) => states.next().value,
+      async choose({ questions }) {
+        calls.choice++;
+        const selected = select(questions);
+        return Object.fromEntries(Object.keys(questions).map(axis => [axis, { choice: selected[axis] || "continue" }]));
+      } },
+    conversation: { id: "luna:fixture", version: "1", async run({ tools, prompt }) {
+      calls.luna++;
+      inspect?.(prompt);
+      await tools.submit_decision.call({ reason: "Preserve the assigned mission." });
+      return {};
+    } },
+  });
+  return { calls, runtime: Object.assign(C.createRuntime({ strategy, ...options }), { turn: 0 }) };
 }
 function program(escalations = []) {
   return { ...C.standingOrders(), reviewSeconds: 300,
@@ -37,7 +57,380 @@ function providers({ duty = "continue", inspect } = {}) {
   return { strategy, calls, seen, runtime: Object.assign(C.createRuntime({ strategy }), { turn: 0 }) };
 }
 function install(w, orders) { S.applyCommands(w, "a", { groups: [{ shipIds: [w.ships[0].id], captain: orders }] }); }
-test("configured providers and deterministic captain programs do not imply any model was enabled or invoked", async () => {
+test("one MD-1 review switches doctrine and retargets atomically", async () => {
+  const w = world({ laser: 1 }), ship = w.ships[0];
+  const programme = Orders.compile({ doctrine: "keep", doctrineDwellSeconds: 30,
+    doctrines: ["keep", "screen"].map(id => ({ id, source: "s=>s.hold()" })),
+    watch: { options: [
+      { id: "switch", label: "Screen", chooseWhen: "The new screening profile is needed.", doctrine: "screen" },
+      { id: "prioritize", axis: "target", label: "Prioritize", chooseWhen: "This delivered contact merits priority.",
+        action: { verb: "point", system: "laser", target: "nearestContact" } },
+    ] } }, ship);
+  C.assign(ship, programme, 0);
+  w.time = 31;
+  replaceDeliveredContacts(w, "a", [{ id: "priority", ownerId: ship.id, kind: "track", layer: ship.layer,
+    x: ship.x + 20, y: ship.y, vx: ship.vx, vy: ship.vy, epoch: 31, measurementEpoch: 31, deliveredAt: 31,
+    observations: 12, positionSigma: .01, velocitySigma: .001 }]);
+  const f = md1(questions => {
+    assert.deepEqual(Object.keys(questions).sort(), ["doctrine", "escalate", "target"]);
+    assert.ok(questions.doctrine.options.continue && questions.target.options.continue);
+    assert.equal(ship.captain.doctrineState.active, "keep");
+    assert.notEqual(ship.systems.laser.targetId, "priority");
+    return { doctrine: "switch", target: "prioritize" };
+  });
+  await C.review(w, S, f.runtime);
+  assert.deepEqual(f.calls, { choice: 1, luna: 0 });
+  assert.equal(ship.captain.doctrineState.active, "screen");
+  assert.equal(ship.systems.laser.targetId, "priority");
+  assert.deepEqual(ship.captain.lastDecision.routing.selectedByAxis, { doctrine: "switch", target: "prioritize", escalate: "continue" });
+});
+test("conflicting MD-1 choices retain all orders and report the shared field", async () => {
+  const w = world(), ship = w.ships[0];
+  ship.systems.sensor.mode = "fixed";
+  const options = ["sensing", "posture"].map((axis, i) => ({
+    id: `option-${i}`, axis, label: axis, chooseWhen: "Test the alternative.",
+    action: { verb: "sensor", mode: i ? "auto" : "off" },
+  }));
+  C.assign(ship, Orders.compile({ watch: { options } }, ship));
+  const f = md1(() => ({ sensing: "option-0", posture: "option-1" }));
+  const before = S.clone(ship.systems);
+  await C.review(w, S, f.runtime);
+  assert.deepEqual(f.calls, { choice: 1, luna: 0 });
+  assert.deepEqual(ship.systems, before);
+  assert.equal(ship.captain.lastDecision.routing.reason, "watch-composition-rejected");
+  assert.equal(ship.captain.lastDecision.routing.conflictField, "systems.sensor.mode");
+});
+test("default and watch-absent exception wakes consult MD-1 before Luna", async () => {
+  for (const installedDoctrine of [false, true]) {
+    const w = world({ shield: 1 }), ship = w.ships[0];
+    ship.systems.shield.strategy = "cycle";
+    if (installedDoctrine) C.assign(ship, Orders.compile({
+      doctrine: "keep", doctrines: [{ id: "keep", source: "s=>s.hold()" }],
+    }, ship));
+    const f = md1(questions => {
+      assert.ok(questions.sensor.options["default-passive"]);
+      assert.ok(questions.shield.options["default-steady"]);
+      return { escalate: installedDoctrine ? "wake-captain" : "continue" };
+    }, prompt => assert.match(prompt, /"watchSelection".*"escalate":"wake-captain"/));
+    await C.review(w, S, f.runtime);
+    assert.deepEqual(f.calls, { choice: 0, luna: 0 });
+    ship.inventory.find(m => m.type === "drive").hp -= 1;
+    w.time = 1;
+    await C.review(w, S, f.runtime);
+    assert.deepEqual(f.calls, { choice: 1, luna: Number(installedDoctrine) });
+    assert.equal(ship.captain.lastDecision.routing.choiceInvoked, true);
+  }
+});
+test("quiet 600-second rollouts keep deterministic presets and authored hybrid watches off MD-1", async () => {
+  const options = [{ id: "quiet", label: "Quiet sensors", chooseWhen: "Maintaining concealment matters.",
+    action: { verb: "sensor", mode: "off" } }];
+  for (const preset of ["extractor-evac", "armed-escort", "protected-terminal", "range-the-shooter", "payload-defense"]) {
+    const w = world({ shield: 1, laser: 1, deceiver: 1, warhead: 1 }), ship = w.ships[0];
+    const authored = ["range-the-shooter", "payload-defense"].includes(preset);
+    const programme = Orders.compile({ preset, ...(authored ? { watch: { options } } : {}),
+      ...(preset === "protected-terminal" ? { params: { allowFlightChange: true } } : {}),
+      ...(preset === "range-the-shooter" ? { doctrine: "keep", doctrines: [{ id: "keep", source: "s=>s.hold()" }] } : {}),
+    }, ship);
+    assert.equal(!!programme.watch, authored, preset);
+    C.assign(ship, programme, 0);
+    const f = md1(() => ({}));
+    w.nextSense = 1e9;
+    await S.advance(w, 600, { strategy: f.runtime.strategy });
+    assert.equal(w.time, 600, preset);
+    assert.deepEqual(f.calls, { choice: 0, luna: 0 }, preset);
+  }
+});
+test("deterministic escort and extractor presets still escalate new unhandled damage through MD-1", async () => {
+  for (const preset of ["extractor-evac", "armed-escort"]) {
+    const w = world({ shield: 1, laser: 1 }), ship = w.ships[0];
+    const programme = Orders.compile({ preset }, ship);
+    assert.equal(programme.watch, undefined);
+    assert.ok(programme.authority.systems.includes("shield"));
+    if (preset === "armed-escort") assert.ok(programme.authority.systems.includes("sensor"));
+    C.assign(ship, programme, 0);
+    const f = md1(() => ({ escalate: "wake-captain" }), prompt => assert.match(prompt, /"damage"/));
+    await C.review(w, S, f.runtime);
+    ship.inventory.find(m => m.type === "drive").hp -= 1;
+    w.time = 1;
+    await C.review(w, S, f.runtime);
+    assert.deepEqual(f.calls, { choice: 1, luna: 1 }, preset);
+    assert.equal(ship.captain.lastDecision.routing.selectedByAxis.escalate, "wake-captain");
+  }
+});
+test("acknowledged damage bands and lost capability do not keep a hybrid watch live", async () => {
+  const w = world(), ship = w.ships[0], callsAt = [];
+  C.assign(ship, Orders.compile({ doctrine: "keep", doctrines: [{ id: "keep", source: "s=>s.hold()" }],
+    watch: { options: [{ id: "quiet", label: "Quiet sensors", chooseWhen: "Reduce emissions.",
+      action: { verb: "sensor", mode: "off" } }], wakeWhen: [
+      { id: "hp", condition: { type: "hp-loss", amount: .5 } },
+      { id: "cap", condition: { type: "capability-lost", capability: "sensor" } },
+    ] } }, ship), 0);
+  const f = md1(() => { callsAt.push(w.time); return {}; });
+  const [drive, sensor] = ["drive", "sensor"].map(type => ship.inventory.find(m => m.type === type));
+  for (const at of [0, 1, 6, 31, 36, 45, 50, 75, 80, 110, 141, 146, 176, 211]) {
+    if (at === 1 || at === 45) drive.hp -= .5;
+    if (at === 110) sensor.hp = 0;
+    w.time = at;
+    await C.review(w, S, f.runtime);
+    assert.equal(ship.captainReview.triggers.live, false, `T+${at}`);
+    if (at === 1 || at === 45) assert.deepEqual(ship.captainReview.triggers.ack.met, [`wake:hp:${at === 1 ? 1 : 2}`]);
+    if (at === 110) assert.ok(ship.captainReview.triggers.ack.met.includes("wake:cap"));
+  }
+  assert.deepEqual(callsAt, [1, 45, 110]);
+});
+test("an authored hybrid watch re-asks only on qualified evidence at its own cadence", async () => {
+  for (const decisionSeconds of [undefined, 15]) {
+    const w = world(), ship = w.ships[0], callsAt = [];
+    C.assign(ship, Orders.compile({ preset: "range-the-shooter", watch: { decisionSeconds, options: [
+      { id: "quiet", label: "Quiet sensors", chooseWhen: "Reduce emissions.", action: { verb: "sensor", mode: "off" } },
+    ] } }, ship), 0);
+    const f = md1(() => { callsAt.push(w.time); return {}; });
+    for (const at of [0, 5, 10, 15, 20, 25, 30, 35, 40, 45]) {
+      w.time = at;
+      replaceDeliveredContacts(w, "a", [{ id: "track", ownerId: ship.id, kind: "track", layer: ship.layer,
+        x: ship.x + (at < 15 ? 12000 : 200), y: ship.y, vx: ship.vx, vy: ship.vy, epoch: at, measurementEpoch: at,
+        positionSigma: at < 15 ? 12000 : .1, velocitySigma: .01 }]);
+      await C.review(w, S, f.runtime);
+    }
+    assert.deepEqual(callsAt, decisionSeconds ? [15, 30, 45] : [15, 45]);
+  }
+});
+test("MD-1 watch cadence and reserve settings validate in commander tools and installed programs", () => {
+  const Commands = require("../play-commands.js"), ship = world().ships[0];
+  const { setCaptainOrders } = Commands;
+  const args = { ships: [ship.id], snapshotId: "fixture" };
+  for (const [watch, field] of [
+    [{ decisionSeconds: 14.99 }, "decisionSeconds"], [{ decisionSeconds: 601 }, "decisionSeconds"],
+    [{ reserveDecisions: -1 }, "reserveDecisions"], [{ reserveDecisions: 11 }, "reserveDecisions"],
+    [{ reserveDecisions: 1.5 }, "reserveDecisions"], [{ reserveSignals: ["hidden-truth"] }, "reserveSignals"],
+    [{ reserveSignals: ["damage", "damage"] }, "reserveSignals"], [{ reserveSignals: [] }, "reserveSignals"],
+    [{ reserveDecisions: 1, reserveSignals: [] }, "reserveSignals"],
+  ]) {
+    assert.throws(() => Orders.compile({ ...args, watch }, ship), { field: `watch.${field}` });
+    assert.throws(() => Commands.validate({ ...args, watch }, setCaptainOrders),
+      error => error.issues.some(issue => issue.path.includes(`watch.${field}`)));
+    assert.throws(() => C.validateProgram({ ...program(), watch }), { field: `watch.${field}` });
+  }
+  for (const watch of [
+    { decisionSeconds: 15, reserveDecisions: 0, reserveSignals: [] },
+    { decisionSeconds: 600, reserveDecisions: 10, reserveSignals: ["damage", "contact-within"] },
+  ]) {
+    assert.doesNotThrow(() => Commands.validate({ ...args, watch }, setCaptainOrders));
+    const compiled = Orders.compile({ ...args, watch }, ship);
+    assert.deepEqual(compiled.watch, { options: [], wakeWhen: [], ...watch });
+    const wire = JSON.parse(JSON.stringify(compiled));
+    assert.doesNotThrow(() => C.validateProgram(wire));
+    assert.doesNotThrow(() => Commands.validate(wire, Commands.captain));
+  }
+  for (const md1TurnLimit of [0, 101, 1.5]) assert.throws(() => C.createRuntime({ md1TurnLimit }), { code: "CAPTAIN_CONFIGURATION" });
+});
+function budgetWatch(w, watch = {}) {
+  install(w, Orders.compile({ orders: C.standingOrders().orders, watch: { decisionSeconds: 15,
+    options: [{ id: "quiet", label: "Quiet sensors", chooseWhen: "Reduce emissions.",
+      action: { verb: "sensor", mode: "off" } }], ...watch },
+  }, w.ships[0]));
+}
+async function budgetReview(w, runtime, at, { range = 250, fire = false, damage = false } = {}) {
+  const ship = w.ships[0];
+  w.time = at;
+  replaceDeliveredContacts(w, "a", [{ id: "budget-track", ownerId: ship.id, kind: "track", layer: ship.layer,
+    x: ship.x + range, y: ship.y, vx: ship.vx, vy: ship.vy, epoch: at, measurementEpoch: at, positionSigma: .1, velocitySigma: .01 }]);
+  if (fire) S.record(w, "combat-light-received", { side: ship.side, shipId: ship.id, at, incidenceBearing: 0, energy: 1 });
+  if (damage) ship.inventory[0].hp -= 1;
+  await C.review(w, S, runtime);
+  return ship.captain.lastDecision.routing;
+}
+test("MD-1 caps each hull at seven routine and ten total calls per own turn; the completed turn warns once", async () => {
+  let w = world();
+  const { runtime, calls } = md1(() => ({}));
+  budgetWatch(w);
+  for (let at = 0; at <= 90; at += 15) {
+    const routing = await budgetReview(w, runtime, at);
+    assert.equal(routing.choiceLane, "routine", `T+${at}`);
+    assert.equal(routing.choiceCalls, 1);
+  }
+  assert.equal(calls.choice, 7);
+  const routineExhausted = "md1-routine-budget-exhausted", totalExhausted = "md1-turn-budget-exhausted";
+  assert.equal((await budgetReview(w, runtime, 105)).reason, routineExhausted);
+  assert.equal(calls.choice, 7);
+  w = S.clone(w);
+  w.planningSchedule.b.sideTurn++;
+  runtime.turn++;
+  budgetWatch(w, { decisionSeconds: 16 });
+  assert.equal((await budgetReview(w, runtime, 120)).reason, routineExhausted);
+  assert.equal(calls.choice, 7, "neither an opponent wake nor a new watch renews the budget");
+  for (const [at, event] of [[136, "incoming-beams"], [168, "damage"], [184, "damage"]]) {
+    const routing = await budgetReview(w, runtime, at, event === "damage" ? { damage: true } : { fire: true });
+    assert.equal(routing.choiceLane, "reserve", `T+${at}`);
+    assert.ok(routing.choiceSignals.includes(event), `T+${at}`);
+  }
+  assert.equal(calls.choice, 10);
+  const routing = await budgetReview(w, runtime, 200, { damage: true });
+  assert.equal(routing.suppressedChoice.reason, totalExhausted);
+  assert.equal(routing.suppressedChoice.budget.used, 10);
+  assert.equal(calls.choice, 10);
+  const [ship] = w.ships, report = w.planningSchedule.a;
+  const finished = (startTime, endTime) => {
+    report.sideTurn++;
+    report.turnReport = { startTime, endTime, counts: {}, ships: {}, notices: [], hardwareLoss: [] };
+    w.time = endTime;
+    return Play.commander(S.observe(w, "a"));
+  };
+  assert.deepEqual(w.events.filter(e => e.type === "captain-md1-suppressed").map(e => [e.side, e.reason]),
+    [["a", routineExhausted], ["a", totalExhausted]]);
+  assert.ok(!S.observe(w, "b").events.some(e => e.type === "captain-md1-suppressed"));
+  const view = finished(0, 200), situation = Play.decisionSituation(view);
+  const warn = state => [state.decisionBrief.mustSee, ...(state.decisionBrief.alsoMustSee || [])]
+    .find(warning => warning?.code === "MD1_BUDGET_EXHAUSTED");
+  const { rows: [row], total } = situation.notices.md1Budget;
+  assert.equal(total, 1);
+  assert.deepEqual(Play.situation(view).notices.md1Budget, situation.notices.md1Budget);
+  assert.deepEqual([row.shipId, row.used, row.routineUsed, row.reserveUsed, row.suppressed.routine, row.suppressed.reserve],
+    [ship.id, 10, 7, 3, 2, 1]);
+  assert.deepEqual(warn(situation).shipIds, [ship.id]);
+  assert.match(warn(situation).message, /10\/10.*2 routine \+ 1 reserve/);
+  const policy = Play.inspect(view, { kind: "officers", id: ship.id, facet: "policy" }).data.md1Budget;
+  assert.deepEqual(policy, { limit: 10, reserveDecisions: 3, reserveSignals: row.reserveSignals, decisionSeconds: 16 });
+  const trace = Play.inspect(view, { ...row.inspect, cursor: 1 }).data;
+  assert.ok(trace.some(r => r.record === "md1-budget" && r.used === 10));
+  const quiet = Play.decisionSituation(finished(200, 260));
+  assert.equal(quiet.notices.md1Budget, undefined, "the shared report endpoint must not re-alert next turn");
+  assert.equal(warn(quiet), undefined);
+  const next = await budgetReview(w, runtime, 275);
+  assert.equal(next.choiceLane, "routine");
+  assert.equal(calls.choice, 11);
+  assert.deepEqual(ship.captain.md1Ledger, { turn: report.sideTurn, used: 1, routineUsed: 1, reserveUsed: 0,
+    lastAt: 275, suppressed: { routine: 0, reserve: 0, total: 0 } });
+});
+test("custom reserve signals protect calls for matching evidence; exhausted MD-1 leaves structured Luna wakes eligible", async () => {
+  const w = world(), ship = w.ships[0];
+  const briefs = [];
+  const f = md1(() => ({}), prompt => briefs.push(JSON.parse(prompt.split("\n")[0])), { md1TurnLimit: 2 });
+  budgetWatch(w, { reserveDecisions: 1, reserveSignals: ["contact-within"],
+    wakeWhen: [{ id: "near-contact", condition: { type: "contact-within", rangeKm: 400 } }] });
+  assert.equal((await budgetReview(w, f.runtime, 0, { range: 12000 })).choiceLane, "routine");
+  assert.equal((await budgetReview(w, f.runtime, 15, { range: 12000, fire: true })).suppressedChoice.reason,
+    "md1-routine-budget-exhausted", "beams do not match this reserve policy");
+  const near = await budgetReview(w, f.runtime, 30);
+  assert.deepEqual(near.choiceSignals, ["contact-within"]);
+  assert.equal(near.choiceLane, "reserve");
+  assert.deepEqual(ship.captain.lastDecision.rules.md1Budget, { limit: 2, reserve: 1 });
+  assert.deepEqual(f.calls, { choice: 2, luna: 1 }, "the earlier beam exception still reached Luna");
+  await budgetReview(w, f.runtime, 75, { range: 12000 });
+  const exhausted = await budgetReview(w, f.runtime, 90);
+  assert.equal(exhausted.suppressedChoice.reason, "md1-turn-budget-exhausted");
+  assert.equal(exhausted.conversationInvoked, true);
+  assert.deepEqual(f.calls, { choice: 2, luna: 2 });
+  assert.ok(briefs.at(-1).wakeReason.some(wake => wake.id === "near-contact"));
+  assert.equal(ship.captain.md1Ledger.used, 2);
+});
+test("a grouped MD-1 choice spends each consult, with no unbudgeted second round", async () => {
+  for (const limit of [1, 2]) {
+    const w = world(), ship = w.ships[0], calls = [];
+    install(w, { ...program(), authority: { flightModes: [], systems: ["sensor"] },
+      watch: { verbs: ["point"], reserveDecisions: 0 } });
+    replaceDeliveredContacts(w, "a", Array.from({ length: 18 }, (_, i) => ({
+      id: `point-${i}`, ownerId: ship.id, kind: "track", layer: ship.layer,
+      x: ship.x + 250, y: ship.y + i * 20, vx: ship.vx, vy: ship.vy, epoch: 0, positionSigma: .1, velocitySigma: .01,
+    })));
+    const strategy = O.officers({ decision: { id: "decision1:grouped", version: "1",
+      prepare({ states, questions }) {
+        if (Object.keys(questions.action.options).length > 17)
+          throw C.fail("CAPTAIN_INPUT_LIMIT", "Full catalogue does not fit.");
+        return states.next().value;
+      },
+      async choose({ questions }) {
+        const selection = Object.keys(questions.action.options).find(id => id.startsWith("group:")) || "continue";
+        calls.push(selection);
+        return { action: { choice: selection } };
+      },
+    } });
+    const runtime = Object.assign(C.createRuntime({ strategy, md1TurnLimit: limit }), { turn: 0 });
+    await C.review(w, S, runtime);
+    assert.deepEqual(calls, limit === 1 ? ["group:0"] : ["group:0", "continue"]);
+    const { routing } = ship.captain.lastDecision;
+    assert.equal(routing.choiceCalls, limit);
+    assert.equal(ship.captain.md1Ledger.used, limit);
+    if (limit === 1) {
+      assert.equal(routing.suppressedChoice.reason, "md1-turn-budget-exhausted");
+      assert.equal(routing.suppressedChoice.budget.used, 1);
+    } else assert.equal(routing.suppressedChoice, undefined);
+  }
+});
+test("a text wake waits for a fresh same-layer non-friendly contact", async () => {
+  const w = world(), ship = w.ships[0], callsAt = [];
+  C.assign(ship, Orders.compile({ preset: "range-the-shooter", watch: { wakeWhen: [
+    { id: "bearing", condition: { type: "text", text: "Does the delivered bearing require investigation?" } },
+  ] } }, ship), 0);
+  const f = md1(() => { callsAt.push(w.time); return { "wake-0": "no" }; });
+  for (const at of [0, 5, 10, 15, 45]) {
+    w.time = at;
+    replaceDeliveredContacts(w, "a", [{ id: "bearing", ownerId: ship.id, kind: "bearing",
+      bearing: 0, layer: at === 5 ? (ship.layer + 1) % 3 : ship.layer, epoch: at === 45 ? 10 : at === 10 ? 15 : at,
+      ...(at === 0 ? { kind: "friendly" } : {}) }]);
+    await C.review(w, S, f.runtime);
+  }
+  assert.deepEqual(callsAt, [15]);
+});
+test("strictly unchanged hull and module options are omitted and don't call MD-1", async () => {
+  const w = world({ shield: 1, laser: 1 }), ship = w.ships[0];
+  S.applyCommands(w, "a", { groups: [{ shipIds: [ship.id], systems: {
+    sensor: { active: false }, laser: { enabled: false },
+  } }] }, { assess: false });
+  const shield = ship.inventory.find(m => m.type === "shield");
+  const choices = {
+    steady: { change: { systems: { shield: { strategy: "steady" } } } },
+    wide: { change: { systems: { sensor: { width: 2 * Math.PI, active: false, mode: "auto" } } } },
+    "hold-fire": { action: { verb: "hold-fire" } },
+    coast: { change: { flight: { mode: "coast" } } },
+    bank: { change: { moduleMissions: { [shield.id]: { schedule: { ...shield.mission.schedule } } } } },
+    reset: { change: { resetModuleMissions: ["shield"] } },
+  };
+  const programme = Orders.compile({ watch: { options: Object.entries(choices).map(([id, choice]) =>
+    ({ id, label: id, chooseWhen: "Use the requested posture.", ...choice })) } }, ship);
+  C.assign(ship, programme, 0);
+  const f = md1(() => ({}));
+  await C.review(w, S, f.runtime);
+  assert.deepEqual(f.calls, { choice: 0, luna: 0 });
+  const routing = ship.captain.lastDecision.routing;
+  assert.equal(routing.reason, "watch-no-executable-options");
+  assert.deepEqual(routing.catalogue.omitted.map(o => o.id).sort(), Object.keys(choices).sort());
+  assert.ok(routing.catalogue.omitted.every(o => o.reason === "option-already-active"));
+  shield.mission = { ...shield.mission, strategy: "cycle" };
+  const bound = Orders.bindActions(programme, C.observation(w, S, ship), () => {});
+  assert.deepEqual(bound.actions.map(a => a.target), ["reset", "steady"]);
+});
+test("an installed single-axis watch offers Luna on its existing action question", async () => {
+  const w = world(), ship = w.ships[0];
+  ship.systems.sensor.mode = "fixed";
+  C.assign(ship, Orders.compile({ watch: {
+    options: [{ id: "listen", label: "Listen", chooseWhen: "Quiet listening is preferable.",
+      action: { verb: "sensor", mode: "auto" } }],
+    wakeWhen: [{ id: "hull-damage", condition: { type: "hp-loss", amount: .5 } }],
+  } }, ship));
+  const f = md1(questions => {
+    assert.deepEqual(Object.keys(questions), ["action"]);
+    assert.ok(questions.action.options.listen && questions.action.options["wake-captain"]);
+    return { action: w.time > 0 ? "wake-captain" : "continue" };
+  });
+  await C.review(w, S, f.runtime);
+  ship.inventory.find(m => m.type === "drive").hp -= 1;
+  w.time = 1;
+  await C.review(w, S, f.runtime);
+  assert.deepEqual(f.calls, { choice: 2, luna: 1 });
+  assert.deepEqual(ship.captain.lastDecision.routing.selectedByAxis, { action: "wake-captain" });
+});
+test("a real MD-1 route leaves unhandled flight failures to Luna", async () => {
+  const w = world(), ship = w.ships[0];
+  const f = md1(() => assert.fail("A failed flight requires captain judgment."), prompt => assert.match(prompt, /"flight-failed"/));
+  await C.review(w, S, f.runtime);
+  ship.flightProgress = { status: "failed" };
+  w.time = 1;
+  await C.review(w, S, f.runtime);
+  assert.deepEqual(f.calls, { choice: 0, luna: 1 });
+  assert.equal(ship.captain.lastDecision.routing.wakeConditions[0].id, "flight-failed");
+});
+test("configured Luna standing watch makes no model calls without a material event", async () => {
   const w = world(), f = providers();
   let report = officerPreflight(w, { strategy: f.strategy, side: "a", requireConversation: true });
   assert.deepEqual(report.available, { choice: true, conversation: true });
@@ -65,7 +458,9 @@ test("configured providers and deterministic captain programs do not imply any m
   const detached = C.routingStatus(w.ships[0], f.strategy.capabilities);
   detached.available.choice = false;
   assert.equal(f.strategy.capabilities.choice, true);
-  assert.match(Play.rules(p, "officers").text, /MD1 skips a no-op-only watch/);
+  const rules = Play.rules(p, "officers").text;
+  assert.match(rules, /MD-1 skips a no-op-only watch/);
+  assert.match(rules, /Standing \(JS \+ MD-1 \+ Luna\).*Contact watch \(MD-1 \+ Luna\).*Hold \(commander only\)/);
 });
 test("installed watch without authored alternatives consults Decision1; reflexes run first", async () => {
   const w = world(), quiet = providers();
@@ -80,6 +475,21 @@ test("installed watch without authored alternatives consults Decision1; reflexes
   assert.deepEqual(invalid.calls, { choice: 0, conversation: 0 });
   assert.equal(w.ships[0].captain.lastDecision.status, "decided");
   assert.equal(w.ships[0].flight.mode, "coast");
+});
+test("a bound MD-1 option handles a material exception without waking Luna", async () => {
+  const w = world(), ship = w.ships[0];
+  const f = providers({ duty: ({ action }) => Object.hasOwn(action?.options || {}, "recover") && ship.flightProgress?.status === "failed" ?
+    "recover" : "continue" });
+  install(w, { ...program(), authority: { flightModes: ["coast"], systems: [] },
+    watch: { options: [{ id: "recover", label: "Coast", chooseWhen: "Flight failed.", change: { flight: { mode: "coast" } } }] } });
+  await C.review(w, S, f.runtime);
+  assert.deepEqual(f.calls, { choice: 0, conversation: 0 });
+  ship.flightProgress = { status: "failed" }; w.time = 1;
+  await C.review(w, S, f.runtime);
+  assert.deepEqual(f.calls, { choice: 1, conversation: 0 });
+  assert.equal(ship.captain.lastDecision.routing.reason, "watch-action-selected");
+  assert.equal(ship.flight.mode, "coast");
+  assert.notEqual(ship.flightProgress?.status, "failed");
 });
 test("actual deployment and installed orders route eligible selected escalation to the receiver-local conversation, then replay makes zero calls", async () => {
   const w = world(), ship = w.ships[0];
@@ -127,8 +537,8 @@ test("eligible escalation can retain orders; first damage bypasses cooldown but 
   assert.equal(f.calls.choice, 2);
   w.time = 2; ship.inventory[0].hp -= .1; await C.review(w, S, f.runtime);
   assert.equal(f.calls.choice, 2);
-  assert.equal(f.calls.conversation, 0);
-  assert.equal(officerPreflight(w, { strategy: f.strategy, side: "a", requireConversation: true }).ok, false);
+  assert.equal(f.calls.conversation, 1, "MD-1 retained orders; Luna reviews the first unhandled damage");
+  assert.equal(officerPreflight(w, { strategy: f.strategy, side: "a", requireConversation: true }).ok, true);
 });
 test("a failed conversation dispatch is an invocation attempt, not completed model-captain exercise", async () => {
   const w = world(), f = providers({ duty: "captain", async inspect() {
@@ -195,7 +605,7 @@ test("G14 regression: an installed watch whose choice input does not fit is not 
   assert.equal(C.routingStatus(a).mode, "watch-enabled");
   assert.equal(C.routingStatus(a).lastReason, "choice-input-unavailable");
   const detail = Play.inspect(Play.commander(S.observe(w, "a")), { kind: "officers", id: a.id, facet: "summary" }).data;
-  assert.match(detail.policy, /^watch .*!CAPTAIN_INPUT_LIMIT$/);
+  assert.match(detail.policy, /^Contact watch \(MD-1 \+ Luna\); watch .*!CAPTAIN_INPUT_LIMIT$/);
   assert.equal(detail.failure.code, "CAPTAIN_INPUT_LIMIT");
 });
 test("G15 regression: validate and orders reject a watch program that cannot fit Decision1 before sealing", async () => {
@@ -378,7 +788,7 @@ test("G16 regression: status says what each captain will do; deliberate determin
   assert.equal(C.routingStatus(a).lastReason, "watch-absent", "raw operator routing is unchanged");
   const summary = () => Play.inspect(Play.commander(S.observe(w, "a")), { kind: "officers", id: a.id, facet: "summary" }).data;
   let detail = summary();
-  assert.equal(detail.policy, "deterministic: shield<50% → protect; no model consult");
+  assert.match(detail.policy, /^Standing \(MD-1 \+ Luna\); .*shield<50% → protect$/);
   assert.equal(detail.installed, "deterministic");
   assert.deepEqual(detail.responses, ["protect armed (shield<50%)"]);
   assert.ok(!JSON.stringify(detail).includes("watch-absent"), "a deterministic program by design is not reported as watch-absent");
@@ -386,12 +796,12 @@ test("G16 regression: status says what each captain will do; deliberate determin
   install(w, { ...C.standingOrders(), reviewSeconds: 15, watch: { verbs: [], points: [], options: [], wakeWhen: [] } });
   w.time += 30; await C.review(w, S, f.runtime);
   detail = summary();
-  assert.match(detail.policy, /^watch 0 options, 0 wakes; Decision1 reviews/);
+  assert.match(detail.policy, /^Contact watch \(MD-1 \+ Luna\); watch 0 options, 0 wakes; Decision1 reviews/);
   assert.equal(detail.installed, "watch");
   assert.ok(!JSON.stringify(detail).includes("no-authorized-alternatives"));
   assert.equal(f.calls.choice + f.calls.conversation, 1);
   install(w, { ...C.standingOrders(), reviewSeconds: 15 });
-  assert.match(summary().policy, /captain-default: no reflexes or standing orders; material event first, no commander intent/);
+  assert.match(summary().policy, /^Standing \(MD-1 \+ Luna\): material events only/);
   install(w, { ...C.standingOrders(), orders: "Fire at confident enemy tracks.", reviewSeconds: 15 });
   detail = summary();
   assert.match(detail.policy, /prose compilation pending; installed flight, systems and reflexes act now; watch/);

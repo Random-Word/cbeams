@@ -151,7 +151,7 @@ test("heat and exposure follow the physical module ID through split and merge", 
   await S.advance(w, 60);
   const cooled = new Map([...drives(parent), ...child.inventory].map(m => [m.id, [m.heat, m.overdriveExposure]]));
   assert.ok(cooled.get(moved[0])[0] < before.get(moved[0])[0], "the split drive kept cooling with its own clock");
-  S.applyCommands(w, "a", { reconfigure: [{ kind: "transfer", shipId: child.id, targetId: parent.id, moduleIds: moved }] }, { assess: false });
+  S.applyCommands(w, "a", { reconfigure: [{ kind: "dock", shipId: child.id, targetId: parent.id, moduleIds: moved }] }, { assess: false });
   for (const m of drives(parent)) assert.deepEqual([m.heat, m.overdriveExposure], cooled.get(m.id));
 });
 
@@ -170,27 +170,16 @@ test("drive brightness is proportional to actual thrust, including partial and e
   assert.ok(Math.abs(emergency / full - 1.5) < 1e-9);
 });
 
-test("terminal and evasive presets compose to ordinary emergency-power legs", () => {
-  assert.deepEqual(Commands.presets.terminal({ contactId: "c-1" }),
-    { mode: "strike", contactId: "c-1", emergencyPower: true });
-  assert.deepEqual(Commands.presets.evasive({}), { mode: "evasive", duration: 120, emergencyPower: true });
+test("ordinary evasive flight can use emergency power", () => {
   const w = world();
-  S.validateCommands(w, "a", { duration: 120, groups: [{ shipIds: ["a-1"], flight: Commands.presets.evasive({}) }] });
+  const order = duration => ({ duration: 120, groups: [{ shipIds: ["a-1"],
+    flight: { mode: "evasive", duration, emergencyPower: true } }] });
+  S.validateCommands(w, "a", order(120));
   // Evasive jinks are lateral to own velocity and move the hull off its ballistic line.
   w.ships[0].vx = 50;
-  S.applyCommands(w, "a", { duration: 120, groups: [{ shipIds: ["a-1"], flight: Commands.presets.evasive({ duration: 60 }) }] }, { assess: false });
+  S.applyCommands(w, "a", order(60), { assess: false });
   simulate(w, 60);
   assert.ok(Math.abs(w.ships[0].y) > 1 && drives(w.ships[0]).some(m => m.heat > 0));
-});
-
-test("pinned rules reject emergency power explicitly", () => {
-  const code = (w, flight) => {
-    try { S.validateCommands(w, "a", { duration: 60, groups: [{ shipIds: ["a-1"], flight }] }); return null; }
-    catch (error) { return (error.issues || []).map(issue => issue.code); }
-  };
-  const pinned = world(); pinned.rules.version = 14;
-  assert.ok(code(pinned, { mode: "burn", heading: 0, power: 1, duration: 60, emergencyPower: true }).includes("EMERGENCY_POWER_UNAVAILABLE"));
-  assert.ok(code(pinned, { mode: "evasive", duration: 60 }).includes("FLIGHT_MODE"));
 });
 
 test("previews forecast heat and risk assuming no burnout", () => {

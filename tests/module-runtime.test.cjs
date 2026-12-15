@@ -44,16 +44,18 @@ test("three-objective deployment observations report the sealed editable speed, 
 test("receiver-local alias lookup scales with aliases plus contacts and preserves their order", () => {
   const Fleet = require("../fleet-intelligence.js"), original = Fleet.resolveContactId;
   const aliases = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`old-${i}`, `contact-${i % 100}`]));
-  const ship = { flight: { mode: "coast" }, receivedIntel: { contactAliases: aliases } };
+  const ship = { id: "receiver", contactBubbleVersion: 20, flight: { mode: "coast" } };
+  const picture = Fleet.ensure(ship);
   const contacts = Array.from({ length: 100 }, (_, i) => ({ id: `contact-${i}`, aliases: ["standing"] }));
+  for (const contact of contacts) Fleet.setContact(picture, contact.id, { ...contact });
+  for (const [from, to] of Object.entries(aliases)) Fleet.setAlias(picture, from, to);
   let calls = 0; Fleet.resolveContactId = (...args) => { calls++; return original(...args); };
   let actual;
-  // Hull-local v19 guidance aliases; v20 uses the bubble picture.
-  try { actual = S.guidanceContacts({ rules: { version: 19 } }, ship, contacts); } finally { Fleet.resolveContactId = original; }
+  try { actual = S.guidanceContacts({ time: 0 }, ship); } finally { Fleet.resolveContactId = original; }
   assert.ok(calls <= 300, `Resolved aliases ${calls} times for 200 aliases and 100 contacts.`);
   assert.deepEqual(actual[0].aliases, ["standing", "old-0", "old-100"]);
-  ship.receivedIntel.contactAliases["new-alias"] = "contact-0";
-  assert.deepEqual(S.guidanceContacts({ rules: { version: 19 } }, ship, contacts)[0].aliases, ["standing", "old-0", "old-100", "new-alias"]);
+  Fleet.setAlias(picture, "new-alias", "contact-0");
+  assert.deepEqual(S.guidanceContacts({ time: 0 }, ship)[0].aliases, ["standing", "old-0", "old-100", "new-alias"]);
   assert.deepEqual(contacts[0].aliases, ["standing"]);
 });
 test("memoized receiver joins never freshen evidence or cross receiver scopes", () => {
@@ -159,7 +161,8 @@ test("actual unladen remainder translates while two separated loaded capture mod
   slots.forEach((m, i) => Object.assign(w.relics[i], { kind: "carried", bodyId: null, moduleId: m.id }));
   S.applyCommands(w, "a", { reconfigure: slots.map((m, i) => ({ kind: "separate", shipId: ship.id, moduleIds: [m.id], childId: `a-loaded-${i}` })) });
   S.applyCommands(w, "a", { groups: [{ shipIds: [ship.id], flight: { mode: "crash-translate", toLayer: 1 } }] });
-  S.moveShips(w, 1);
+  S.moveShips(w, 10);
+  S.afterStep(w, 10);
   assert.equal(ship.layer, 1);
   for (let i = 0; i < 2; i++) {
     const child = w.ships.find(s => s.id === `a-loaded-${i}`);

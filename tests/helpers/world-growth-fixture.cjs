@@ -1,9 +1,8 @@
 "use strict";
-// rulesVersion is explicit (v17 by default) so a rules-default change cannot drift
-// the named workload; 18 selects the paired spectral-signature variant.
-module.exports = async function fixture(S, B, { rulesVersion = 17 } = {}) {
+const { DEFAULT_VERSION: rulesVersion } = require("../../ordinary-rules.js");
+module.exports = async function fixture(S, B) {
   const world = S.create(73129, 73, { scenario: "skirmish-v2", budget: 125, rulesVersion });
-  if ((world.rulesVersion ?? 17) !== rulesVersion) throw new Error("The world-growth source cannot create rules v" + rulesVersion + ".");
+  if (world.rulesVersion !== rulesVersion) throw new Error("The world-growth source cannot create rules v" + rulesVersion + ".");
   for (const [side, count] of [["a", 4], ["b", 10]]) {
     const plan = S.observe(world, side).plan, modules = {}, template = plan.ships[0];
     for (const ship of plan.ships) for (const [type, n] of Object.entries(ship.modules))

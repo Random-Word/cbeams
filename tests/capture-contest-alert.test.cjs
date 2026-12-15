@@ -3,7 +3,7 @@ const test = require("node:test"), assert = require("node:assert/strict");
 const S = require("../system-model.js"), F = require("../fleet-intelligence.js");
 const Captains = require("../captain-model.js"), Play = require("../play-state.js");
 
-function fixture({ version = 20, moduleTasks = false, excavation = 100 } = {}) {
+function fixture({ version = 21, moduleTasks = false, excavation = 100 } = {}) {
   const w = S.create(1573, 73, { rulesVersion: version, relicCount: 1, victoryTarget: 1 });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
@@ -138,8 +138,8 @@ test("coupling ties differ from frozen excavation; retained module state survive
   assert.ok(worker.inventory.filter(m => m.type === "capture").every(m => m.captureNotice));
 });
 
-test("v19 own local capture feedback remains receiver-scoped", () => {
-  const { w, worker, remote } = fixture({ version: 19 });
+test("own local capture feedback remains receiver-scoped", () => {
+  const { w, worker, remote } = fixture();
   assert.equal(Play.briefing(Play.captain(packet(w, worker))).mustSee.code, "CAPTURE_BLOCKED");
   assert.equal(Play.briefing(Play.captain(packet(w, remote))).mustSee, undefined);
 });
@@ -243,19 +243,6 @@ test("captain validation owns a detached status container and shares only immuta
   assert.ok(p.own.inventory.every(m => !m.captureNotice));
 });
 
-test("module actors retire an older hull-local blocked fallback", () => {
-  const { w, worker, bodyId } = fixture({ version: 17 });
-  const moduleId = worker.inventory.find(m => m.type === "capture").id;
-  S.applyCommands(w, "a", { groups: [{ shipIds: [worker.id], moduleMissions: { [moduleId]: null } }] }, { assess: false });
-  S.capture(w, 0);
-  assert.equal(worker.captureNotice?.blocked, true);
-  S.applyCommands(w, "a", { groups: [{ shipIds: [worker.id],
-    moduleMissions: { [moduleId]: { mode: "capture", bodyId } } }] }, { assess: false });
-  S.capture(w, 0);
-  assert.equal(F.ensure(worker).captureStatus[`hull:${worker.id}`].blocked, false);
-  assert.equal(F.ensure(worker).captureStatus[moduleId].blocked, true);
-});
-
 test("terminal securing publishes its final live state, while forecast secured completion publishes no reports", () => {
   const w = S.create(1573, 73, { scenario: "skirmish-v2", budget: 25 });
   for (const side of ["a", "b"]) S.deploy(w, side, S.observe(w, side).plan);
@@ -289,7 +276,7 @@ catch (error) { if (error.code !== "MODULE_NOT_FOUND") throw error; }
 test("1920x1080 capture warning persists without selection, distinguishes stages and clears in the actual planning view",
   { skip: !chromium, timeout: 60000 }, async () => {
     const fs = require("node:fs/promises"), path = require("node:path");
-    const { launch } = require("./helpers/browser.cjs");
+    const { launch, clearMapSelection } = require("./helpers/browser.cjs");
     const repo = path.join(__dirname, ".."), evidence = path.join(repo, ".test-work/capture-contest-alert");
     const { w, worker, remote, enemy, bodyId, step } = fixture();
     w.timeLimit = 100000;
@@ -353,8 +340,8 @@ test("1920x1080 capture warning persists without selection, distinguishes stages
         await page.screenshot({ path: path.join(evidence, `${name}.png`) });
       };
       await page.goto("http://capture.test/system.html"); await idle();
-      await page.evaluate(() => document.querySelector("#clearSelection").click());
-      assert.equal(await page.locator(".planner").isVisible(), false);
+      await clearMapSelection(page);
+      assert.equal(await page.locator("#shipCommandStrip").isVisible(), false);
       assert.match(await page.textContent("#extractionAlert"), /^EXCAVATION FROZEN · .* · .* · since T\+10 s/);
       assert.doesNotMatch(await page.textContent("#extractionAlert"), /Capture contested/);
       assert.ok(await page.locator("#extractionAlert button").count() > 1, "other capture estimates are also present");
@@ -363,26 +350,26 @@ test("1920x1080 capture warning persists without selection, distinguishes stages
       await shot("active-no-selection");
       await page.locator('#extractionAlert [data-capture-ship="a-1"]').first().press("Enter");
       await idle();
-      assert.equal(await page.locator(".planner").isVisible(), true);
+      assert.equal(await page.locator("#shipCommandStrip").isVisible(), true);
       assert.equal(await page.evaluate(() => window.__systemUI.state.groups.length), 0, "selection issues no orders");
       await shot("active-selected");
-      await page.click("#clearSelection");
+      await clearMapSelection(page);
       step(610, 600);
       await page.reload(); await idle();
-      await page.evaluate(() => document.querySelector("#clearSelection").click());
+      await clearMapSelection(page);
       assert.match(await page.textContent("#extractionAlert"), /since T\+10 s/);
       await shot("sustained-no-selection");
       const tied = fixture({ excavation: S.RULES.excavationDwell });
       tied.step(310, 300); activeWorld = tied.w;
       await page.reload(); await idle();
-      await page.evaluate(() => document.querySelector("#clearSelection").click());
+      await clearMapSelection(page);
       assert.match(await page.textContent("#extractionAlert"), /^COUPLING TIED · /);
       await shot("coupling-no-selection");
       activeWorld = w;
       S.applyCommands(w, enemy.side, { groups: [{ shipIds: [enemy.id], flight: { mode: "coast" } }] }, { assess: false });
       step(670);
       await page.reload(); await idle();
-      await page.evaluate(() => document.querySelector("#clearSelection").click());
+      await clearMapSelection(page);
       assert.doesNotMatch(await page.textContent("#extractionAlert"), /FROZEN|TIED|resumed/i);
       await shot("clear-no-selection");
       assert.equal(worker.extraction.status, "working");

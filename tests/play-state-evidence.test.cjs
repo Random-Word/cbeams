@@ -3,7 +3,7 @@ const test = require("node:test"), assert = require("node:assert/strict");
 const P = require("../play-state.js"), G = require("../game-model.js"), C = require("../combat-model.js");
 function observation() {
   const systems = G.defaultOrders();
-  return { time: 600, phase: "planning", turn: 20, side: "a", rules: { version: 17 },
+  return { time: 600, phase: "planning", turn: 20, side: "a", rules: { version: 21 },
     commandLimits: { defaultDuration: 60 }, bodies: [{ id: "site", layer: 0, x: 0, y: 0 }],
     publicRelicSites: [{ bodyId: "site" }],
     own: [{ id: "a-1", alive: true, x: 0, y: 0, layer: 0, flight: { mode: "coast" }, systems,
@@ -23,7 +23,7 @@ function reports(o) {
 function jammedObservation() {
   const o = observation(), ship = o.own[0];
   o.time = 147.5;
-  o.rules = { version: 18, sensing: { minSNR: .08, signalScale: 2000000, sensorPower: 10,
+  o.rules = { version: 21, sensing: { minSNR: .08, signalScale: 2000000, sensorPower: 10,
     reflection: .20833333333333334, moduleCrossSection: .18, activeReferenceKm: 150,
     maxGain: 8, gainFloorWidth: .05, targeterDuty: .85 } };
   ship.inventory.push({ id: "sensor", type: "sensor", hp: 35 }, { id: "drive", type: "drive", hp: 18 });
@@ -41,7 +41,7 @@ function jammedObservation() {
 }
 function g38Observation() {
   const o = observation(), ship = o.own[0];
-  Object.assign(o, { time: 144.25, timeRemaining: 1205.75, turn: 6, rules: { version: 18, shieldCapacity: 130 } });
+  Object.assign(o, { time: 144.25, timeRemaining: 1205.75, turn: 6, rules: { version: 21, shieldCapacity: 130 } });
   Object.assign(o.bodies[0], { vx: -29.86, vy: -6.31, radius: 99, mu: 1 });
   const body = o.bodies[0];
   Object.assign(ship, { x: 6000, y: 0, vx: body.vx - 75.52 * Math.cos(2.107),
@@ -66,24 +66,25 @@ test("G40 coalesced 41/42 lookup supplies exact receiver-valid cues without choo
   const lookup = P.inspect(view, { kind: "contact", id: fleetId, shipId: ship.id, facet: "lookup" });
   const row = lookup.data.rows[0];
   assert.equal(row.address, null, "A shared fleet alias still must not choose one of two local hypotheses.");
-  assert.deepEqual(row.acceptedForms.map(a => a.localId).sort(), ["contact-b-1-41", "contact-b-1-42"]);
+  assert.deepEqual(row.acceptedForms.sort(), ['receiver:["b-1","contact-b-1-41"]', 'receiver:["b-1","contact-b-1-42"]']);
   const Commands = require("../play-commands.js");
   for (const address of row.acceptedForms) {
-    const inspected = P.inspect(view, { kind: "contact", id: address.targetId, facet: "full" });
-    assert.equal(inspected.data.length, 1); assert.equal(inspected.data[0].id, address.localId);
-    for (const targetId of [address.targetId, address.localId]) {
+    const localId = require("../contact-targeting.js").parseReference(address).localId;
+    const inspected = P.inspect(view, { kind: "contact", id: address, facet: "full" });
+    assert.equal(inspected.data.length, 1); assert.equal(inspected.data[0].id, localId);
+    for (const targetId of [address, localId]) {
       const input = Commands.compose({ phase: "orders", command: {} }, { shipId: ship.id,
         patch: { sensorCue: { moduleId: "b-1:sensor-1", targetId } } }, o);
       const result = P.resolveReceiverDesignations(view, input.command);
       assert.deepEqual(result.unresolved, []);
-      assert.equal(result.command.groups[0].systems.sensor.targetId, address.localId);
+      assert.equal(result.command.groups[0].systems.sensor.targetId, localId);
     }
-    assert.equal(P.resolveReceiverContact(view, address.targetId, "another-hull").contact, null);
+    assert.equal(P.resolveReceiverContact(view, address, "another-hull").contact, null);
   }
   const unresolved = P.resolveReceiverDesignations(view, { groups: [{ shipIds: [ship.id],
     systems: { sensor: { mode: "track", targetId: fleetId } } }] });
   assert.equal(unresolved.unresolved[0].code, "FLEET_DESIGNATION_AMBIGUOUS");
-  assert.deepEqual(unresolved.unresolved[0].acceptedForms.sort(), row.acceptedForms.map(a => a.targetId).sort());
+  assert.deepEqual(unresolved.unresolved[0].acceptedForms, row.acceptedForms);
   assert.match(unresolved.unresolved[0].recovery, /acceptedForms/);
 });
 test("G38 Lance braking bounds use body-relative velocity and never certify station arrival or a later strike", () => {
@@ -99,7 +100,8 @@ test("G38 Lance braking bounds use body-relative velocity and never certify stat
   assert.equal(r.braking.minimumBrakingDistanceKm, 3564.388);
   assert.equal(r.assessment, "braking-bound-fits; position/guidance-unproven");
   assert.equal(r.recipe.tool, orders.name);
-  assert.equal(orders.decode(r.recipe.arguments).steps[0].patch.flightPreset.kind, "brake-then-station");
+  assert.equal(orders.decode(r.recipe.arguments).steps[0].patch.flight.mode, "station");
+  assert.equal(orders.decode(r.recipe.arguments).steps[0].patch.flight.brakeFirst, true);
   const repacked = structuredClone(ship);
   repacked.mass = 100;
   for (const m of repacked.inventory) m.mass = 1;
@@ -310,7 +312,7 @@ test("G37 acquisition reflex and authorized recovery choices use own measured ja
   Object.assign(own, { acceleration: .66, layer: 2, vx: 0, vy: 0 });
   o.contacts.forEach(c => c.layer = 2);
   Object.assign(own.systems.sensor, { mode: "auto", targetId: null });
-  const program = Orders.compile({ preset: "range-the-shooter", params: { allowScheduleOverride: true },
+  const program = Orders.compile({ preset: "range-the-shooter",
     authority: { systems: ["sensor"], flightModes: ["burn"] } }, own);
   program.watch = { verbs: ["point", "intercept"], options: [] };
   const packet = { time: o.time, own, contacts: o.contacts, bodies: o.bodies, actions: [],
@@ -336,8 +338,8 @@ test("G37 acquisition reflex and authorized recovery choices use own measured ja
   own.inventory.find(m => m.type === "drive").hp = 0;
   assert.ok(!Officers.catalogue(packet).some(o => o.target.startsWith("jam-close:")));
   Object.assign(own.systems.sensor, { mode: "track", targetId: "shooter" });
-  assert.ok(!Officers.catalogue(packet).some(o => o.target.startsWith("home-on-jam:")));
-  assert.equal(R.plan(program.responses[0], packet).reason, "commander-cue-protected");
+  assert.ok(Officers.catalogue(packet).some(o => o.target.startsWith("home-on-jam:")));
+  assert.equal(R.plan(program.responses[0], packet).orders.systems.sensor.targetId, null);
   packet.contacts = packet.contacts.filter(c => c.id !== "jam-bearing");
   assert.equal(R.plan(program.responses[0], packet).reason, "jam-blocked");
   packet.contacts[0].sensorSourceId = "other-own";
@@ -345,13 +347,16 @@ test("G37 acquisition reflex and authorized recovery choices use own measured ja
   assert.equal(R.acquisition(packet), null);
   assert.ok(!Officers.catalogue(packet).some(o => /^(home-on-jam|jam-close):/.test(o.target)));
 });
-test("G34 delivered jam ceiling halves conditional echo reach and reaches commander and captain summaries", () => {
-  const o = jammedObservation(), view = P.commander(o), ship = view.own[0];
+test("G34 capped jamming shortens conditional echo reach in commander and captain summaries", () => {
+  const o = jammedObservation();
+  const ceiling = require("../ordinary-rules.js").law.spectralLaw.jamCeiling;
+  o.contacts[0].measuredNoise = 1 + ceiling;
+  const view = P.commander(o), ship = view.own[0];
   const diagnostic = P.inspect(view, { kind: "ship", id: ship.id, facet: "noise" }).data;
   assert.equal(diagnostic.status, "jam-saturated-receiver");
-  assert.equal(diagnostic.noiseMultiple, 16);
+  assert.equal(diagnostic.noiseMultiple, 1 + ceiling);
   assert.equal(diagnostic.rangedLaserSolution, "blocked-no-fresh-qualified-range");
-  assert.ok(Math.abs(diagnostic.ranging.thermalOnlyKm / 2 - diagnostic.ranging.burnThroughKm) < .15);
+  assert.ok(Math.abs(diagnostic.ranging.thermalOnlyKm / (1 + ceiling) ** .25 - diagnostic.ranging.burnThroughKm) < .15);
   assert.equal(diagnostic.ranging.targetRangeKm, null, "Bearing/home-on-jam cannot invent a range.");
   assert.equal(diagnostic.ranging.targetWithinReference, null);
   assert.equal(diagnostic.sources[0].localId, "jam-bearing");
@@ -362,7 +367,7 @@ test("G34 delivered jam ceiling halves conditional echo reach and reaches comman
   assert.ok(diagnostic.actions.some(a => a.action === "close-to-reference-burn-through"));
   assert.ok(!diagnostic.actions.some(a => a.action === "qualified-payload-estimate"));
   const acquisition = P.inspect(view, { kind: "ship", id: ship.id, facet: "acquisition" });
-  assert.match(acquisition.data.bottleneck.line, /blocked: jam-saturated-receiver/);
+  assert.match(acquisition.data.bottleneck.line, /jam-saturated-receiver \(121× thermal\)/);
   assert.ok(Buffer.byteLength(JSON.stringify(acquisition)) <= 4096);
   const brief = P.decisionBriefing(view).decisionBrief;
   assert.ok([brief.mustSee, ...(brief.alsoMustSee || [])].some(w => w?.code === "RECEIVER_JAM_NOISE"));
@@ -371,7 +376,7 @@ test("G34 delivered jam ceiling halves conditional echo reach and reaches comman
   const captain = P.captain(packet), state = P.situation(captain);
   assert.equal(state.notices.receiverNoise.code, "RECEIVER_JAM_NOISE");
   assert.match(P.briefing(captain).state.notices.receiverNoise.message, /jam-saturated-receiver/);
-  assert.equal(P.inspect(captain, { kind: "ship", id: ship.id, facet: "noise" }).data.noiseMultiple, 16);
+  assert.equal(P.inspect(captain, { kind: "ship", id: ship.id, facet: "noise" }).data.noiseMultiple, 1 + ceiling);
   const Aid = require("../officer-decision-aid.cjs");
   const aided = Aid.briefing(P.briefing(captain), Aid.build(packet, []));
   assert.deepEqual(aided.state.notices.receiverNoise, state.notices.receiverNoise,
@@ -634,7 +639,7 @@ test("G33 compact shadow warnings retain the field, winner and next trigger befo
   ship.inventory.push({ id: "eye", type: "sensor", hp: 10 });
   ship.systems.sensor = { mode: "off", active: false, groups: [{ id: "sensor-all", mode: "track",
     moduleIds: ["eye"], targetId: "cue", active: true, width: .3 }] };
-  ship.captain = { program: O.compile({ preset: "range-the-shooter", params: { allowCueOverride: true } }, ship) };
+  ship.captain = { program: O.compile({ preset: "range-the-shooter" }, ship) };
   const warnings = C.settingWarnings(ship, { systems: { sensor: { mode: "auto", groups: structuredClone(ship.systems.sensor.groups) } } });
   const shadow = warnings.find(w => w.system === "sensor" && w.field === "mode");
   assert.ok(shadow);
@@ -678,7 +683,7 @@ test("G33 original cue and own-aperture age stay old while a fresh allied relay 
 });
 test("G32 both planning clocks expose the public 650+300 bound and only own conditional capture capability", () => {
   const o = observation(), ship = o.own[0];
-  o.rules = { version: 18, excavationDwell: 3600, captureDwell: 300, captureAltitude: 160, captureSpeed: 8 };
+  o.rules = { version: 21, excavationDwell: 3600, captureDwell: 300, captureAltitude: 160, captureSpeed: 8 };
   o.scenario = { id: "skirmish-v2", bodyId: "site", defenderSide: "b", attackerSide: "a",
     excavationDone: 2950, timeLimit: 1200 };
   Object.assign(o.bodies[0], { radius: 100, mu: 0, vx: 0, vy: 0 });
@@ -724,7 +729,7 @@ test("G32 integrated objective gaps cannot substitute a mobility reserve for cap
   assert.equal(P.routeSafety(view, paths[1]).timing.captureDenial, "no-operational-empty-capture-hardware");
 });
 test("G32 pre-arm exposure uses only the payload receiver's fresh evidenced laser envelopes", () => {
-  const o = observation(), ship = o.own[0]; o.time = 0; o.rules.version = 18;
+  const o = observation(), ship = o.own[0]; o.time = 0; o.rules.version = 21;
   Object.assign(ship, { vx: 10, vy: 0, flight: { mode: "strike", contactId: "target" } });
   ship.inventory.push({ id: "payload", type: "warhead", hp: 35 }, { id: "drive", type: "drive", hp: 35 });
   const laser = { state: "present", epoch: 0 };
@@ -759,10 +764,6 @@ test("G32 pre-arm exposure uses only the payload receiver's fresh evidenced lase
   assert.equal(row.reasons.includes("laser-envelope-before-arming"), false);
   ship.interceptPlan = { execution: { arming: { shipId: "old-parent", armedAt: 0 } } };
   assert.equal(P.terminalReadiness(view, ship).arming.forecastArmedAt, null, "Another hull's latch cannot transfer.");
-  o.rules.fusePolicy = "closest-approach-v1";
-  row = P.terminalReadiness(P.commander(o), ship);
-  assert.equal(row.preArmExposure.status, "not-applicable-legacy-fuse");
-  assert.equal(row.reasons.includes("laser-envelope-before-arming"), false);
 });
 test("G31 close approach identifies the actual measured representative instead of freshening an older fleet alias", () => {
   const o = observation();
@@ -822,9 +823,48 @@ test("v21 compact commander threat distinguishes an aging nominal pass from a fr
   assert.equal(summary.decisionBrief.threats.timeToThreat.basis, undefined, "Exercise the compact situation fallback.");
   check(summary.decisionBrief.threats);
 });
+test("linked bearings and suspect or incomplete tracks are not localized threat evidence", () => {
+  const o = observation(), ship = o.own[0];
+  const common = { ownerId: ship.id, layer: 0, epoch: 599, measurementEpoch: 599, deliveredAt: 599 };
+  const bearing = { ...common, id: "bearing", kind: "bearing", bearing: .01, x: null, y: null };
+  const track = { ...common, id: "track", kind: "track", x: 100, y: 1, vx: -20, vy: 0 };
+  const localized = { status: "localized" };
+  o.contacts = [bearing, track];
+  ship.incomingBeams = { groups: [{ bearing: .01, lastAt: 599 }] };
+  o.turnReport = { startTime: 540, endTime: 600, counts: {} };
+  const check = (c, rated, expected) => {
+    const view = P.commander(o), threats = P.decisionBriefing(view).decisionBrief.threats;
+    for (const facet of ["summary", "full", "history"]) {
+      const row = P.inspect(view, { kind: "contact", id: c.id, facet }).data[0];
+      assert.equal(row.crossFix.status, expected, facet);
+      if (facet === "full") assert.equal(row.rangeQualification.status, expected);
+    }
+    if (c.kind === "bearing") assert.equal(threats.unranged.rows[0].crossFix, expected);
+    assert.equal(threats.ranged.currentEnemy, Number(rated));
+    assert.equal(threats.ranged.currentNearOwn, Number(rated));
+    assert.equal(threats.timeToThreat.status, rated ? "conditional-ranged-cv" : "unknown");
+    assert.equal(P.underFireWithoutRange(view)?.code, rated ? undefined : "UNDER_FIRE_WITHOUT_RANGE");
+  };
+  track.crossFix = localized;
+  bearing.crossFix = localized;
+  check(bearing, true, "linked-track");
+  check(track, true, "localized");
+  bearing.crossFix = { status: "poor-geometry" };
+  check(bearing, true, "poor-geometry");
+  bearing.crossFix = { ...localized, suspect: true };
+  check(bearing, true, "suspect");
+  track.suspect = true;
+  check(track, false, "suspect");
+  delete track.suspect;
+  track.crossFix = { ...localized, suspect: true };
+  check(track, false, "suspect");
+  Object.assign(track, { x: null, crossFix: localized });
+  check(track, false, "linked-track");
+  assert.equal(localized.status, "localized", "player projection must not rewrite stored evidence");
+});
 test("G31 bearing brightness is separate from echo admission and gives a labelled public-model recovery", () => {
   const o = observation(), S = require("../system-model.js");
-  o.rules = S.rulesFor({ rulesVersion: 18 });
+  o.rules = S.rulesFor({ rulesVersion: 21 });
   Object.assign(o.own[0], { vx: 0, vy: 0 });
   o.own[0].inventory.push({ id: "sensor", type: "sensor", hp: 10 });
   o.own[0].systems.sensor = { mode: "fixed", active: true, heading: 0, width: 2 * Math.PI,
@@ -855,7 +895,7 @@ test("G31 bearing brightness is separate from echo admission and gives a labelle
   Object.assign(o.contacts[0], { channel: "targeter", measuredSNR: .5 });
   assert.equal(read().actualEchoSNR, .5, "A delivered targeter return does retain its actual original echo SNR.");
 });
-test("G31 one effective table shares group/module/captain owners and protected-cue recovery across inspection and validation", () => {
+test("G31 inspection and validation share effective owners and proposed captain cue replacement", () => {
   const o = observation(), ship = o.own[0], Commands = require("../play-commands.js"), Orders = require("../captain-orders.js");
   ship.inventory.push({ id: "sensor", type: "sensor", hp: 10 });
   ship.systems.sensor = { mode: "off", active: false, targetId: null,
@@ -866,7 +906,7 @@ test("G31 one effective table shares group/module/captain owners and protected-c
   ship.inventory[1].mission = { ...ship.systems.shield, strategy: "steady" };
   ship.inventory[1].missionOwners = { strategy: { kind: "reflex", id: "shield-on-fire", at: 580 } };
   ship.systems.shield.strategy = "cycle";
-  ship.captain = { program: Orders.compile({ preset: "range-the-shooter", params: { allowScheduleOverride: true } }, ship) };
+  ship.captain = { program: Orders.compile({ preset: "range-the-shooter" }, ship) };
   const patch = { shipIds: [ship.id], systems: { sensor: { mode: "off", groups: structuredClone(ship.systems.sensor.groups) } } };
   const command = { groups: [patch] }, before = JSON.stringify(o), view = P.commander(o);
   const expected = Commands.effectiveOrderTable(ship, { patch, program: ship.captain.program, time: o.time });
@@ -874,10 +914,11 @@ test("G31 one effective table shares group/module/captain owners and protected-c
   assert.equal(sensor.effective.mode, "track");
   assert.match(sensor.writer, /group:sensor-all\/commander/);
   assert.equal(sensor.shadows["hull.mode"], "off");
-  // 982759a46 routes a protected cue as a shadowed write whose gate names the protection.
-  assert.equal(sensor.blocked[0].reason, "write-shadowed");
-  assert.equal(sensor.blocked[0].gate, "commander-cue-protected");
-  assert.match(sensor.blocked[0].recovery, /allowCueOverride/);
+  assert.equal(sensor.blocked, undefined);
+  const [route] = sensor.conditional[0].writeRoutes;
+  assert.equal(route.status, "through-group");
+  assert.equal(route.effective.targetId, "local34");
+  assert.equal(route.proposed.targetId, null);
   assert.ok(sensor.conditional.some(r => r.id === "range-the-shooter" && r.when === "bearing-threat"));
   const laser = expected.rows.find(r => r.type === "laser"), shield = expected.rows.find(r => r.type === "shield");
   assert.equal(laser.effective.enabled, false); assert.match(laser.writer, /module\/commander/);
@@ -888,17 +929,13 @@ test("G31 one effective table shares group/module/captain owners and protected-c
   for (let next = { kind: "ship", id: ship.id, facet: "effective-orders" }; next;) {
     const page = P.inspect(view, next, { command });
     assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 4096);
-    if (!actual.length) assert.ok(page.data[0].mustSee.some(n => n.code === "CAPTAIN_CUE_PROTECTED"));
     actual.push(...page.data.filter(r => r.record === "module-table").map(({ record, ...r }) => r));
     next = page.next;
   }
   assert.deepEqual(actual, expected.rows);
   const review = P.decisionReview(view, command), full = { valid: true, issues: [], review }, compact = P.validationSummary(full);
   assert.deepEqual(review.ships[0].effectiveOrders.rows, expected.rows);
-  assert.ok(compact.byCode.some(r => r.code === "CAPTAIN_CUE_PROTECTED"));
   assert.ok(compact.byCode.some(r => r.code === "EFFECTIVE_SETTING_SHADOWED"));
-  assert.ok(compact.byCode.find(r => r.code === "CAPTAIN_CUE_PROTECTED").inspect.some(i =>
-    i.kind === "ship" && i.facet === "captain-timeline"));
   assert.ok(Buffer.byteLength(JSON.stringify(compact)) <= 4096);
   assert.equal(JSON.stringify(o), before);
   const retask = Commands.effectiveOrderTable(ship, { patch: { systems: { sensor: { mode: "off" } } },
@@ -907,16 +944,14 @@ test("G31 one effective table shares group/module/captain owners and protected-c
     "A whole-system field retasks existing groups through the same merge law as runtime.");
   assert.ok(!retask.notices.some(n => n.code === "EFFECTIVE_SETTING_SHADOWED"));
   ship.systemOwners.sensor.groups = { kind: "preset", source: "captain", id: "range-the-shooter", at: 580 };
-  assert.ok(!Commands.effectiveOrderTable(ship).notices.some(n => n.code === "CAPTAIN_CUE_PROTECTED"));
   const recued = Commands.effectiveOrderTable(ship, { patch: { systems: { sensor: { targetId: "new-own-cue" } } } });
   assert.equal(recued.rows.find(r => r.type === "sensor").effective.targetId, "new-own-cue");
-  assert.ok(recued.notices.some(n => n.code === "CAPTAIN_CUE_PROTECTED"),
-    "A newly authored hull cue retasks the existing group as commander-owned, even after a captain cue.");
+  assert.equal(recued.rows.find(r => r.type === "sensor").blocked, undefined,
+    "A newly authored commander cue does not prevent the next authorized response.");
   ship.captain.responseState = [{ id: "range-the-shooter", readiness: "suspended",
     runtime: { schemaSuspension: { recovery: "Correct the old installed sensor width." } } }];
   assert.ok(Commands.effectiveOrderTable(ship).notices.some(n => n.reason === "schema-suspended"));
-  const replacement = Orders.compile({ preset: "range-the-shooter",
-    params: { allowCueOverride: true, allowScheduleOverride: true } }, ship);
+  const replacement = Orders.compile({ preset: "range-the-shooter", params: { duration: 5 } }, ship);
   const replaced = Commands.effectiveOrderTable(ship, { patch: { captain: replacement } });
   assert.ok(!replaced.notices.some(n => n.reason === "schema-suspended"),
     "A new program cannot inherit a same-ID suspension from the installed program.");
@@ -952,7 +987,7 @@ test("G31 weapon adequacy is advisory, uses original receiver evidence, and acce
 });
 test("G29 bearing-only acquisition is must-see before damage even when pulse reporting is unavailable", () => {
   const o = observation();
-  o.time = 60; o.rules.version = 18;
+  o.time = 60; o.rules.version = 21;
   o.own = Array.from({ length: 4 }, (_, i) => {
     const ship = structuredClone(o.own[0]); ship.id = `a-${i + 1}`;
     ship.inventory = [{ id: `${ship.id}:laser`, type: "laser", hp: 10 },
@@ -974,10 +1009,10 @@ test("G29 bearing-only acquisition is must-see before damage even when pulse rep
   for (const brief of [full.decisionBrief, P.situationSummary(full).decisionBrief]) {
     const warning = notices(brief).find(w => w.code === "ACQUISITION_BLOCKED");
     assert.ok(warning); assert.equal(warning.count, 4);
+    assert.equal(warning.evidenceScope, "own-local");
     for (const ship of o.own) assert.ok(warning.message.includes(ship.id), "One line for each of the four weapon hulls.");
-    assert.match(warning.message, /no-range.*group shadows hull/);
-    assert.match(warning.message, /captain\/range-the-shooter/);
-    assert.match(warning.message, /active cue a-1\/range at a-1:bearing-/);
+    assert.match(warning.message, /no-range; measurement at t=45\.25 s \(14\.75 s ago\)/);
+    assert.doesNotMatch(warning.message, /active cue|cross-fix|group shadows hull|actual unknown/);
   }
   const diagnostic = P.inspect(view, { kind: "ship", id: "a-1", facet: "acquisition" }).data;
   assert.equal(diagnostic.pulsesLastWindow, null, "Unknown pulse telemetry must not become zero.");
@@ -986,6 +1021,20 @@ test("G29 bearing-only acquisition is must-see before damage even when pulse rep
   assert.equal(diagnostic.bottleneck.missingMeasurement, "no-range");
   assert.ok(Buffer.byteLength(JSON.stringify(P.situationSummary(full))) <= 4096);
   assert.equal(JSON.stringify(o), before);
+  const [held, dark, relay, bare] = o.own;
+  held.captain = { ...held.captain, commanderHold: { since: 55, at: 55, statedAt: 55, purpose: "Silent reserve", reviewAt: 660 } };
+  held.flight = { mode: "sequence", startedAt: 30, legs: [{ mode: "coast", duration: 27 }, { mode: "coast" }] };
+  held.flightProgress = { index: 1, startedAt: 57, status: "running" };
+  dark.systems.sensor.groups[0].mode = "off";
+  bare.captain = { ...bare.captain, commanderHoldAt: 55 };
+  o.contacts.filter(c => c.ownerId === relay.id).forEach(c => { c.estimateReceiverId = held.id; });
+  const postureView = P.commander(o);
+  const warning = notices(P.decisionSituation(postureView).decisionBrief).find(w => w.code === "ACQUISITION_BLOCKED");
+  assert.deepEqual(warning.shipIds, [relay.id, bare.id]);
+  assert.equal(warning.evidenceScope, "relayed");
+  assert.deepEqual(warning.evidenceScopes, { [relay.id]: "relayed", [bare.id]: "own-local" });
+  for (const id of [held.id, dark.id])
+    assert.equal(P.inspect(postureView, { kind: "ship", id, facet: "acquisition" }).data.bottleneck.sustained, true);
   o.contacts.forEach(c => { c.epoch = c.measurementEpoch = 59.5; c.deliveredAt = 60; });
   assert.ok(!notices(P.decisionSituation(P.commander(o)).decisionBrief).some(w => w.code === "ACQUISITION_BLOCKED"),
     "An initial half-second bearing and unknown pulse history do not establish a sustained block.");
@@ -1048,14 +1097,32 @@ test("G29 aperture matrix separates applied group writers, own provenance, alias
   assert.equal(unusedHeading.fields.heading, "captain/range-the-shooter");
   assert.deepEqual(unusedHeading.setBy, ["commander"], "A leftover preset-owned fixed heading does not write a track cue.");
   assert.deepEqual(unusedHeading.inactiveFields, ["heading"]);
-  ship.systems.sensor.mode = "auto";
+  Object.assign(ship.systems.sensor, { mode: "auto", targetId: null });
   const automatic = P.inspect(P.commander(o), { kind: "contact", facet: "apertures", shipId: ship.id }).data[0];
   assert.equal(automatic.cue.selection, "automatic-acquisition-projection");
   assert.notEqual(automatic.cue.targetId, "old-cue", "An ignored track target is not an authored automatic cue.");
 });
+test("an empty active search does not warn about acquisition unless the hull is receiving fire or has a designation", () => {
+  const o = observation(), ship = o.own[0];
+  o.contacts = [];
+  ship.inventory.push({ id: "search", type: "sensor", hp: 10 });
+  ship.systems.sensor = { mode: "auto", active: true, width: 2 * Math.PI };
+  ship.fireControl = { startTime: 540, endTime: 600, pulsesEmitted: 0 };
+  const blocker = () => {
+    const b = P.decisionTurnBrief(P.commander(o)).decisionBrief;
+    return [b.mustSee, ...b.exceptions].find(w => w?.code === "ACQUISITION_BLOCKED");
+  };
+  assert.equal(blocker(), undefined);
+  ship.incomingBeams = { groups: [{ bearing: 0, lastAt: 599 }] };
+  assert.match(blocker().message, /no-bearing; received fire at t=599 s \(1 s ago\)/);
+  delete ship.incomingBeams;
+  ship.systems.laser = { mode: "track", targetId: "undelivered-address", enabled: true };
+  assert.match(blocker().message, /target-not-delivered; window ended at t=600 s \(0 s ago\)/);
+});
+
 test("G29 acquisition recovery respects surviving hardware, pulse windows and current fire gates", () => {
   const o = observation(), ship = o.own[0];
-  o.rules.version = 18;
+  o.rules.version = 21;
   ship.inventory.push({ id: "dead-sensor", type: "sensor", hp: 0 });
   ship.fireControl = { startTime: 540, endTime: 600, pulsesEmitted: 0 };
   const matrix = () => P.inspect(P.commander(o), { kind: "contact", facet: "apertures", shipId: ship.id }).data[0];
@@ -1162,7 +1229,7 @@ test("G28 picture preserves resolved scans, layer/parallax boundaries and non-tr
 });
 test("G28 readiness and legality retain known laser/payload exposure without claiming survival", () => {
   const o = observation(), ship = o.own[0];
-  Object.assign(o, { time: 162.75, rules: { version: 18, engagementRange: 2000, blastRadius: 12 } });
+  Object.assign(o, { time: 162.75, rules: { version: 21, engagementRange: 2000, blastRadius: 12 } });
   ship.flight = { mode: "capture", bodyId: "site" };
   o.contacts = [{ id: "delivered-threat", ownerId: ship.id, kind: "track", layer: 0, epoch: 162.75,
     measurementEpoch: 162, deliveredAt: 162.75, x: 1000, y: 0, vx: 0, vy: 0,
@@ -1221,7 +1288,7 @@ test("strike laser screen distinguishes planning-start inclusion from a crossing
   assert.equal(missingStart.unassessedSeconds, .5);
 });
 test("G23 payload exposure keeps off-axis, duty gaps, stale uncertainty and foreign evidence distinct", () => {
-  const o = observation(), ship = o.own[0]; o.rules.version = 18;
+  const o = observation(), ship = o.own[0]; o.rules.version = 21;
   ship.inventory = ["drive", "warhead", "deceiver"].map(type => ({ id: type, type, hp: 35 }));
   ship.systems.deceiver = { mode: "fixed", heading: 0, width: .15, effect: "conceal", signalTargetId: "self",
     concealBands: ["drive", "warhead", "deceiver"], schedule: { period: 10, duty: .5, phase: 0 } };
@@ -1262,7 +1329,7 @@ test("G20 own blast receipts explain losses without inventing laser fire or an o
   o.contacts[1].ownerId = ship.id;
   const ranged = P.underFireWithoutRange(P.commander(o));
   assert.equal(ranged.code, "OWN_BLAST_LOSS");
-  assert.match(ranged.message, /Delivered own blast losses: a-1/);
+  assert.match(ranged.message, /Own blast losses: a-1; latest receipt at t=580 s \(20 s ago\)/);
   assert.doesNotMatch(ranged.message, /No current receiver-local range/);
   o.events[0].cause = "laser";
   assert.match(P.ownDamageSummary(P.commander(o)).ships[0].source, /laser/);
@@ -1271,7 +1338,7 @@ test("G20 own blast receipts explain losses without inventing laser fire or an o
   assert.equal(P.underFireWithoutRange(P.commander(o)), null);
 });
 test("G20 clear public route retains seconds-away residual blast exposure and original delivered uncertainty", () => {
-  const o = observation(); o.rules.version = 18; o.rules.blastRadius = 12;
+  const o = observation(); o.rules.version = 21; o.rules.blastRadius = 12;
   Object.assign(o.own[0], { vx: 0, vy: 0, radius: 1 });
   o.contacts = [{ id: "approach154", ownerId: "a-1", kind: "track", layer: 0, x: 26, y: 3.6, vx: -10, vy: 0,
     epoch: 600, measurementEpoch: 599, deliveredAt: 599.5, positionSigma: 3.1, velocitySigma: 0 }];
@@ -1314,7 +1381,7 @@ test("G20 compact lookup resolves retired receiver addresses, labels dead receiv
   assert.ok(Buffer.byteLength(JSON.stringify(page)) < 4096);
 });
 test("G17 jam screen status uses own periodic clocks and receiver-delivered geometry, not enemy truth", () => {
-  const o = observation(), ship = o.own[0]; o.rules.version = 18;
+  const o = observation(), ship = o.own[0]; o.rules.version = 21;
   Object.assign(ship, { vx: 0, vy: 0 });
   ship.inventory.push({ id: "jam", type: "deceiver", hp: 35 });
   ship.systems.deceiver = { mode: "fixed", heading: 0, width: .35, effect: "conceal" };
@@ -1370,7 +1437,7 @@ test("G17 contact audit preserves current gates, original age, priority and cue 
   assert.equal(excluded.firstGate, "not-in-priority-list");
   assert.equal(excluded.current, "blocked");
   ship.systems.laser.targetIds = ["old"];
-  ship.systems.sensor.mode = "auto";
+  Object.assign(ship.systems.sensor, { mode: "auto", targetId: null });
   assert.equal(P.inspect(P.commander(o), { kind: "contact", facet: "audit" }).data.rows[0].cues[0].selection,
     "automatic-acquisition-projection");
   o.contacts[0].fireControl.standing.evaluatedAt = 599;
@@ -1683,7 +1750,7 @@ test("G35 coupled named transfer combines receiver propulsion, integrated eligib
     inventory: Array.from({ length: 3 }, (_, i) => ({ id: `drive-${i}`, type: "drive", hp: 18, mass: 1 })) };
   source.localFleet = { members: [{ shipId: target.id, sameFleet: true, dwell: 30.5 }] };
   o.own.push(target);
-  const command = { reconfigure: [{ kind: "transfer", shipId: source.id, targetId: target.id, moduleIds: ["capture", "shield"] }] };
+  const command = { reconfigure: [{ kind: "dock", shipId: source.id, targetId: target.id, moduleIds: ["capture", "shield"] }] };
   const forecast = { end: 650, paths: [{ id: source.id, points: [{ time: 444 }, { time: 650 }] },
     { id: target.id, points: [{ time: 444 }, { time: 650 }],
       captureApproach: { bodyId: "site", captureReady: { epoch: 576.208 }, continuity: { firstLoss: null } } }] };
@@ -1757,7 +1824,7 @@ test("validation separates legality from observed tactical risks and leaves miss
 });
 test("cue preview/status separates capped gain and measured uncertainty from detection, noise and fresh own-aperture evidence", () => {
   const o = observation(), ship = o.own[0];
-  o.time = 720; o.rules = { version: 18, sensing: require("../system-model.js").rulesFor({ rulesVersion: 18 }).sensing };
+  o.time = 720; o.rules = { version: 21, sensing: require("../system-model.js").rulesFor({ rulesVersion: 21 }).sensing };
   ship.inventory.push({ id: "sensor", type: "sensor", hp: 35 });
   ship.systems.sensor = { groups: [{ id: "precision", moduleIds: ["sensor"], mode: "track", targetId: "bearing3",
     active: true, heading: 0, width: .15, schedule: { period: 2, duty: 1, phase: 0 } }] };
@@ -1818,7 +1885,7 @@ test("G18 a public-body cue is navigation, not an unconfirmed contact detection"
 });
 test("cue covariance coverage and lossless sensing pages stay receiver-local and bounded", () => {
   const o = observation(), ship = o.own[0];
-  o.rules.sensing = require("../system-model.js").rulesFor({ rulesVersion: 18 }).sensing;
+  o.rules.sensing = require("../system-model.js").rulesFor({ rulesVersion: 21 }).sensing;
   ship.inventory.push(...Array.from({ length: 33 }, (_, i) => ({ id: `sensor-${i}`, type: "sensor", hp: 35 })));
   ship.systems.sensor = { groups: Array.from({ length: 33 }, (_, i) => ({ id: `cue-${i}`, moduleIds: [`sensor-${i}`],
     mode: "track", targetId: "ranged", active: true, width: .15, schedule: { period: 2, duty: 1, phase: 0 } })) };
@@ -1898,6 +1965,32 @@ test("rescue readiness distinguishes a pre-impact coupling ETA from a later tran
   assert.equal(row.current.status, "unassociated");
   assert.equal(P.rescueReadiness(P.commander(o), command)[0].earliestTransferAt, null, "same pose does not prove coupling history");
 });
+test("rendezvous conditions read own coupling dwell or identify geometry that prevents it", () => {
+  const o = observation(), ship = o.own[0];
+  const target = { ...structuredClone(ship), id: "a-2", x: .5, vx: 0, vy: 0 };
+  o.own.push(target);
+  Object.assign(o.rules, { dockRange: 1, dockSpeed: .1, dockDwell: 12 });
+  Object.assign(ship, { vx: 0, vy: 0, flight: { mode: "rendezvous", shipId: target.id } });
+  const inspect = (kind, facet) => P.inspect(P.commander(o), { kind, id: ship.id, ...(facet ? { facet } : {}) }).data;
+  const dwell = () => inspect("ship", "conditions").remaining.filter(r => r.field === "dwell")
+    .map(({ status, actual, required }) => [status, actual, required]);
+  assert.deepEqual(dwell(), [["unknown", null, 12]]);
+
+  ship.localFleet = { members: [{ shipId: target.id, sameFleet: true, dwell: 353.15, ready: true }] };
+  assert.equal(inspect("flight").goal.dwell, 353.15);
+  assert.deepEqual(dwell(), [], "completed dwell is not a remaining condition");
+
+  ship.localFleet.members[0].dwell = null;
+  target.localFleet = { members: [{ shipId: ship.id, sameFleet: true, dwell: 5.25 }] };
+  assert.deepEqual(dwell(), [["unmet", 5.25, 12]]);
+  delete target.localFleet;
+  target.x = 2;
+  assert.deepEqual(dwell(), [["unmet", 0, 12]]);
+  Object.assign(target, { x: .5, vx: .2 });
+  assert.deepEqual(dwell(), [["unmet", 0, 12]]);
+  target.layer = 1;
+  assert.deepEqual(dwell(), [["unknown", null, 12]]);
+});
 test("G29 one rendezvous proof separates matching, completed dwell, association and objective loss", () => {
   const o = observation(), source = o.own[0];
   o.time = 200;
@@ -1928,7 +2021,7 @@ test("G29 one rendezvous proof separates matching, completed dwell, association 
   assert.equal(P.coordinationSummary(view, forecast).rows[0].arrivalAt, null);
 });
 test("terminal readiness exposes aged range, sigma withholding, physical triggers and lossless live sensor support", () => {
-  const o = observation(), ship = o.own[0]; o.time = 840; o.rules.version = 18;
+  const o = observation(), ship = o.own[0]; o.time = 840; o.rules.version = 21;
   Object.assign(ship, { vx: 0, vy: 0, flight: { mode: "strike", contactId: "target-31", fuseMaxSigma: 3 } });
   ship.inventory.push({ id: "warhead", type: "warhead", hp: 35 },
     ...Array.from({ length: 9 }, (_, i) => ({ id: `sensor-${i}`, type: "sensor", hp: 35 })),
@@ -2079,8 +2172,9 @@ test("post-transfer coverage and review use surviving hardware/tasks rather than
     { id: "sensor-5", type: "sensor", hp: 35 },
     { id: "drive-dead", type: "drive", hp: 0 }],
     systems: { sensor: { mode: "track", targetId: "local", width: .15, active: true } } };
+  source.localFleet = { members: [{ shipId: receiver.id, sameFleet: true, ready: true, dwell: 10 }] };
   o.own.push(source);
-  const command = { reconfigure: [{ kind: "transfer", shipId: source.id, targetId: receiver.id,
+  const command = { reconfigure: [{ kind: "dock", shipId: source.id, targetId: receiver.id,
     moduleIds: ["capture-5", "sensor-5"] }], groups: [{ shipIds: [receiver.id], systems: { laser: { enabled: false } } }],
     hold: [source.id] };
   const before = JSON.stringify(o), coverage = Commands.orderCoverage(o.own, command, o.time);
@@ -2165,9 +2259,9 @@ test("brief blockers ignore prior/unversioned forecasts and keep old rejection t
   assert.equal(history.data.targets[0].contactId, "retired-track");
   assert.equal(history.data.targets[0].blocker.id, "old-obstacle");
 });
-test("v18 bearing recovery distinguishes inactive hardware, cross-fix options and standing strike intent", () => {
+test("bearing recovery distinguishes inactive hardware, passive fixes and standing strike intent", () => {
   const o = observation(), ship = o.own[0];
-  o.rules.version = 18;
+  o.rules.version = 21;
   ship.inventory.push({ id: "ranger", type: "sensor", hp: 10 });
   ship.systems.sensor = { mode: "off", active: false };
   const bearing = { id: "own-bearing", ownerId: ship.id, kind: "bearing", layer: 0, bearing: .4,
@@ -2179,7 +2273,7 @@ test("v18 bearing recovery distinguishes inactive hardware, cross-fix options an
   assert.match(recovery, /Installed sensors on a-1: ranger; active ranging off\/passive/);
   assert.match(recovery, /hulls:\["a-1"\].*action:'sensor'.*mode:'track',targetId:"own-bearing",active:true/);
   assert.match(recovery, /Allied operational sensors.*ally/);
-  assert.match(recovery, /v18 can cross-fix range.*separated probes/);
+  assert.match(recovery, /rays from separated probes can fix range/);
   assert.match(recovery, /ambiguity revokes the fix/);
   assert.match(recovery, /standing strike intent.*not bearing-only homing/);
   assert.doesNotMatch(recovery, /more passive bearings never|Only active|No installed operational sensor on a-1/);
@@ -2188,23 +2282,19 @@ test("v18 bearing recovery distinguishes inactive hardware, cross-fix options an
   const local = P.bearingRangeDiagnosis(captain, bearing).recoveries.join(" ");
   assert.match(local, /stage_actions.*within delegated authority/);
   assert.doesNotMatch(local, /Use orders changes|ally-sensor|Allied operational sensors.*ally/);
-  o.rules.version = 17;
-  const legacy = P.bearingRangeDiagnosis(P.commander(o), bearing).recoveries.join(" ");
-  assert.match(legacy, /do not create a fire-control range under these rules/);
-  assert.doesNotMatch(legacy, /v18 can cross-fix/);
   ship.systems.sensor.groups = [{ id: "group", moduleIds: ["ranger"] }];
   assert.match(P.bearingRangeDiagnosis(P.commander(o), bearing).recoveries.join(" "),
     /inspect.*schedules.*sensor action in orders.*settings.groups.*retain complete groups/);
-  o.rules.version = 18; ship.systems.laser.enabled = false;
+  o.rules.version = 21; ship.systems.laser.enabled = false;
   ship.flight = { mode: "strike", contactId: bearing.id };
   ship.inventory.push({ id: "warhead", type: "warhead", hp: 10 });
   const pending = P.decisionBriefing(P.commander(o)).decisionBrief.weapons;
   assert.ok(pending.currentBlockers.rows.some(b => b.weapon === "strike" && b.reason === "bearing-only-no-range"));
-  assert.match(pending.rangeRecovery.options.join(" "), /v18 can cross-fix range/);
+  assert.match(pending.rangeRecovery.options.join(" "), /rays from separated probes can fix range/);
 });
 test("commander decision brief promotes loss, frozen excavation, margin trend and completed missions before detail", () => {
   const o = observation(), ship = o.own[0];
-  o.rules.version = 18;
+  o.rules.version = 21;
   o.scenario = { id: "skirmish-v2", bodyId: "site", defenderSide: "a", timeLimit: 650,
     excavationDone: 2950, remainingSecureTime: 950 };
   o.ownSiteReadings = { site: { at: 600, excavation: 3290, shipId: ship.id, contestSince: 540,
@@ -2240,7 +2330,7 @@ test("commander decision brief promotes loss, frozen excavation, margin trend an
 });
 test("G42 brief reports delivered bearing-only enemy evidence, idle hulls and concrete options without hidden truth", () => {
   const o = observation();
-  o.rules.version = 18;
+  o.rules.version = 21;
   const probe = id => ({ id, alive: true, x: id === "a-2" ? 5000 : -5000, y: 0, vx: 0, vy: 0, layer: 0,
     flight: { mode: "coast" }, systems: G.defaultOrders(),
     inventory: [{ id: `${id}-eye`, type: "sensor", hp: 10 }, { id: `${id}-drive`, type: "drive", hp: 10 }] });
@@ -2260,10 +2350,13 @@ test("G42 brief reports delivered bearing-only enemy evidence, idle hulls and co
     unranged.rows[0].ageSeconds, unranged.rows[0].status], ["a-2", "track-b-1", 1.2, 74.8, "aging"]);
   assert.match(brief.threats.meaning, /not absence/);
   assert.equal(brief.threats.timeToThreat.status, "unknown");
-  const options = brief.threats.options.join(" ");
-  assert.match(options, /Cue: draft_edit\(\{snapshotId,shipId:"a-2".*targetId:"track-b-1",active:true/);
-  assert.match(options, /Cross-fix: separate passive probes \["a-3"\]/);
-  assert.match(options, /range-the-shooter/);
+  const options = brief.threats.options;
+  const orders = require("../order-tool-registry.cjs").planning({ commitFields: {} }).orders;
+  const decode = prefix => orders.decode(JSON.parse(options.find(s => s.startsWith(prefix)).match(/orders\((\{.*\})\)/)[1]));
+  assert.deepEqual(decode("Cue:").steps, [{ shipId: "a-2",
+    patch: { systems: { sensor: { mode: "track", targetId: "track-b-1", active: true } } } }]);
+  assert.match(options.find(s => s.startsWith("Cross-fix:")), /separate passive probes \["a-3"\].*orders\(/);
+  assert.ok(decode("Captain:").programs.every(p => p.preset === "range-the-shooter"));
   assert.equal(brief.idleHulls.count, 3);
   assert.deepEqual(brief.idleHulls.groups.find(g => g.kit === "drive1 sensor1").shipIds, ["a-2", "a-3"]);
   assert.match(brief.idleHulls.meaning, /keeps them idle; that is a choice/);
@@ -2278,13 +2371,32 @@ test("G42 brief reports delivered bearing-only enemy evidence, idle hulls and co
   assert.deepEqual(local.resolution, { code: "CONTACT_ALIAS_RESOLVED", from: unranged.rows[0].id, to: "track-b-1", receiverId: "a-2" });
   assert.equal(local.status, "aging");
   assert.throws(() => P.inspect(view, { kind: "contact", id: "track-b-1", shipId: "a-3" }), e =>
-    e.issues[0].code === "CONTACT_ADDRESS_UNAVAILABLE" && e.issues[0].alternatives[0] === "a-2:track-b-1");
+    e.issues[0].code === "CONTACT_ADDRESS_UNAVAILABLE" && e.issues[0].acceptedForms.length === 0);
   assert.throws(() => P.inspect(view, { kind: "contact", id: "track-b-1", shipId: "b-1" }), e =>
     e.issues[0].path === "shipId" && e.issues[0].alternatives.includes("a-2"));
 });
-test("under-fire without range leads the brief only for delivered own fire/loss in the last window and offers a narrow cue", () => {
+test("unranged hints do not aim another hull at a raw bearing", () => {
+  const o = observation(), [observer] = o.own;
+  const probe = { ...observer, id: "a-probe", x: 1000000, inventory: [
+    { id: "probe-eye", type: "sensor", hp: 10 }, { id: "probe-drive", type: "drive", hp: 10 },
+  ] };
+  o.own.push(probe, { ...probe, id: "a-fold-probe", layer: 2,
+    inventory: probe.inventory.map(m => ({ ...m, id: `fold-${m.id}` })) });
+  const hint = () => P.decisionBriefing(P.commander(o)).decisionBrief.threats.options;
+  const bearing = { id: "bearing", ownerId: observer.id, kind: "bearing", layer: 0, bearing: .8,
+    epoch: 599, measurementEpoch: 599, deliveredAt: 599 };
+  o.contacts = [bearing];
+  assert.match(hint().join(" "), /Bearing measured at a-1;.*Cross-fix:/);
+  assert.ok(!hint().some(s => s.startsWith("Cue:")));
+  assert.doesNotMatch(hint().find(s => s.startsWith("Cross-fix:")), /a-fold-probe/);
+
+  o.contacts = [{ ...bearing, ownerId: "a-probe", measurement: { originReceiverId: observer.id } }];
+  assert.match(hint().join(" "), /Bearing measured at a-1;.*Cross-fix:/);
+  assert.ok(!hint().some(s => s.startsWith("Cue:")), "Relaying the bearing does not move its origin.");
+});
+test("under-fire without range timestamps delivered incidents without proposing sensor orders", () => {
   const o = observation(), ship = o.own[0];
-  o.rules.version = 18;
+  o.rules.version = 21;
   ship.inventory.push({ id: "sensor", type: "sensor", hp: 10 });
   o.contacts = [{ id: "incident", kind: "bearing", ownerId: ship.id, layer: 0, bearing: -2.17,
     epoch: 599, measurementEpoch: 599, deliveredAt: 599, sourceId: "incident-beam" }];
@@ -2294,14 +2406,13 @@ test("under-fire without range leads the brief only for delivered own fire/loss 
   const prompt = P.decisionBriefing(P.commander(o)), warning = prompt.decisionBrief.mustSee;
   assert.equal(Object.keys(prompt.decisionBrief)[0], "mustSee");
   assert.equal(warning.code, "UNDER_FIRE_WITHOUT_RANGE"); assert.equal(warning.blocking, false);
-  assert.match(warning.message, /0 hulls lost, 1 damaged.*bearing-only/);
+  assert.match(warning.message, /received fire at t=599 s \(1 s ago\); no same-layer ranged track/);
+  assert.match(warning.message, /0 own hulls lost, 1 damaged/);
   assert.match(warning.message, /No friendly hull within .*opposing strength unknown/);
-  assert.equal(warning.correctiveCall.tool, "orders");
-  assert.equal(warning.correctiveCall.arguments.stage, true);
-  assert.deepEqual(warning.correctiveCall.arguments.changes[0], { hulls: [ship.id], actions: [
-    { action: "sensor", settings: { mode: "fixed", heading: -2.17, width: .2, active: true } },
-  ] });
-  assert.match(warning.options, /range-the-shooter.*baseline.*withdraw/);
+  assert.deepEqual([warning.receivedAt, warning.ageSeconds, warning.receivedBearing], [599, 1, -2.17]);
+  assert.deepEqual(warning.inspect, { kind: "contact", facet: "picture", shipId: ship.id });
+  assert.equal(warning.correctiveCall, undefined);
+  assert.equal(warning.options, undefined);
   assert.deepEqual(P.decisionBriefing(P.commander({ ...o, opponentOrders: "hidden", world: { enemy: "hidden" } })), prompt);
   assert.equal(P.situationSummary(P.decisionSituation(P.commander(o))).decisionBrief.mustSee.code, warning.code);
   o.own.push({ ...ship, id: "a-2", x: 100, layer: 1, incomingBeams: undefined });
@@ -2322,8 +2433,8 @@ test("under-fire without range leads the brief only for delivered own fire/loss 
   range.epoch = range.measurementEpoch = 585;
   o.turnReport.counts["combat-fire"] = 14;
   const aged = P.underFireWithoutRange(P.commander(o));
-  assert.match(aged.message, /a-2: received fire in the last window.*at this boundary/);
-  assert.match(aged.message, /emitted 14 pulses during the window/);
+  assert.match(aged.message, /a-2: received fire at t=599 s \(1 s ago\).*at this boundary/);
+  assert.match(aged.message, /14 own laser pulses/);
   ship.incomingBeams = receiver.incomingBeams;
   o.own.pop();
   delete o.turnReport.counts["combat-fire"];
@@ -2340,8 +2451,14 @@ test("under-fire without range leads the brief only for delivered own fire/loss 
   o.events = [...(o.events || []), { type: "surface-impact", shipId: ship.id, at: 580, bodyId: "moon" }];
   assert.equal(P.underFireWithoutRange(P.commander(o)), null, "C2G3 a delivered own surface impact explains the loss; no fire warning");
   ship.incomingBeams = { groups: [{ bearing: -2.17, lastAt: 599, receipts: 1 }] };
-  assert.match(P.underFireWithoutRange(P.commander(o)).message, /1 with delivered own surface-impact\/burnout receipts: a-1/,
+  assert.match(P.underFireWithoutRange(P.commander(o)).message, /Own losses also have non-fire receipts: a-1/,
     "a real delivered beam still warns but cites the surface-impact loss");
+  delete ship.incomingBeams;
+  o.events.push({ type: "combat-light-received", shipId: ship.id, at: 596.5 });
+  const withoutBearing = P.underFireWithoutRange(P.commander(o));
+  assert.equal(withoutBearing.receivedAt, 596.5);
+  assert.equal(withoutBearing.ageSeconds, 3.5);
+  assert.equal(withoutBearing.receivedBearing, undefined);
 });
 test("G42 strike guidance resolves a fleet ID naming another receiver's address before warning it is unavailable", () => {
   const o = observation(), support = o.own[0];
@@ -3036,9 +3153,13 @@ test("root compaction preserves prior encounter order as interleaved identities 
 test("fleet-designation warnings keep exact receiver addresses while reusing the immutable picture", () => {
   const o = crowdedObservation(), legacy = referenceProjection();
   o.contacts = o.contacts.slice(0, 100);
-  const ids = P.fleetContacts(P.commander(o)).map(c => c.id);
-  for (const ship of o.own) ship.systems = { ...ship.systems, laser: { ...ship.systems.laser,
-    enabled: true, mode: "track", targetIds: ids, firePolicy: "eliminate" } };
+  for (const ship of o.own) {
+    const track = o.contacts.find(c => c.ownerId === ship.id && c.kind === "track" && c.layer === ship.layer && c.measurementEpoch === 500);
+    assert.ok(track);
+    ship.systems = { ...ship.systems, laser: { ...ship.systems.laser,
+      enabled: true, mode: "track", targetIds: [`fleet:${JSON.stringify([track.origin.observerId, track.origin.trackId])}`],
+      firePolicy: "eliminate" } };
+  }
   const view = P.commander(o), oldView = legacy.commander(o);
   assert.equal(JSON.stringify(P.situation(view)), JSON.stringify(legacy.situation(oldView)));
   assert.equal(JSON.stringify(P.briefing(view)), JSON.stringify(legacy.briefing(oldView)));
@@ -3063,6 +3184,79 @@ test("semantic byte accounting preserves legacy suffix clipping across collectio
     assert.equal(JSON.stringify(result), JSON.stringify(legacy.semanticSnapshot(legacy.commander(o))));
   }
 });
+test("background save pending is not blocking, but a failed transition is", () => {
+  const o = { ...observation(), saved: false };
+  const warnings = () => {
+    const { mustSee, exceptions } = P.decisionTurnBrief(P.commander(o)).decisionBrief;
+    return [mustSee, ...exceptions].filter(Boolean);
+  };
+  assert.ok(!warnings().some(warning => warning.blocking || warning.code === "SAVE_PENDING"));
+  assert.equal(P.commander(o).source.saved, false);
+  o.transitionFailure = { code: "TRANSITION_FAILED", message: "Save failed.", recovery: "Wait for operator recovery." };
+  assert.deepEqual(warnings().find(warning => warning.blocking), {
+    ...o.transitionFailure, blocking: true, inspect: { tool: "inspect", kind: "events", facet: "report" },
+  });
+});
+test("captain attention clears when the result is superseded, but inspection retains it", () => {
+  const o = observation(), ship = o.own[0];
+  const result = { time: 580, turn: 19, commandRevision: 4, error: { code: "CAPTAIN_RESPONSE" } };
+  ship.captain = { commandRevision: 4, lastDecision: result, attention: "review", decisions: [result] };
+  o.turnReport = { startTime: 540, endTime: 600, captainAttention: {
+    [ship.id]: { lastAt: result.time, commandRevision: 4, error: result.error.code },
+  } };
+  const view = () => P.commander(o);
+  const check = (status, active) => {
+    assert.equal(!!P.decisionSituation(view()).notices.officerAttention?.total, active);
+    assert.equal(!!P.situation(view()).attention.totals.officer, active);
+    assert.equal(!!P.mission(view(), ship).officerAttention, active);
+    const { data } = P.inspect(view(), { kind: "officers", id: ship.id, facet: "summary" });
+    assert.equal(!!data.failure, active);
+    assert.equal(data.last.status, status);
+    assert.equal(data.recent[0].status, status);
+  };
+  for (const status of ["unresolved", "fallback", "partial"]) {
+    result.status = status;
+    if (status !== "unresolved") delete result.error;
+    check(status, true); // SYSTEM publishes turn 20 after executing turn 19.
+    ship.captain.commandRevision++;
+    check(status, false);
+    ship.captain.commandRevision--;
+  }
+  delete o.turnReport.captainAttention;
+  o.turn++;
+  o.time = 660;
+  o.turnReport = { from: 600, to: 660 };
+  check("partial", false);
+  delete result.turn;
+  check("partial", false);
+  result.time = 610;
+  check("partial", true);
+  result.turn = o.turn;
+  check("partial", true);
+  delete result.commandRevision;
+  ship.captain.fleetDirective = { issuedAt: 620 };
+  check("partial", false);
+});
+test("a loaded hull estimates powered radial escape, with ballistic fallback only without acceleration", () => {
+  const o = observation(), ship = o.own[0];
+  o.rules = { ...o.rules, outerRadius: 4000000, maxSpeed: 600 };
+  o.objectives = { target: 2, total: 3, score: { a: 0, b: 0 } };
+  o.timeLimit = 86400;
+  Object.assign(ship, { cargoCount: 1, x: 400000, vx: 27, vy: 0, acceleration: .66 });
+  const view = () => P.commander(o);
+  const escape = () => P.captureTimelines(view(), ship)[0].escape;
+  const accelerateFor = (600 - 27) / .66;
+  const powered = accelerateFor + (3600000 - (27 * accelerateFor + .33 * accelerateFor ** 2)) / 600;
+  assert.ok(Math.abs(escape() - powered) < 1e-8);
+  const clock = P.decisionTurnBrief(view()).decisionBrief.objectiveClock;
+  assert.ok(clock.line.includes(`own earliest extraction estimate t=${Math.round((o.time + powered) * 100) / 100}`));
+  Object.assign(ship, { x: 3999900, vx: undefined });
+  assert.ok(Math.abs(escape() - Math.sqrt(200 / .66)) < 1e-8, "Short escapes can end before reaching the cap.");
+  ship.vx = 601;
+  assert.equal(escape(), 100 / 600);
+  Object.assign(ship, { vx: 27, acceleration: 0 });
+  assert.equal(escape(), 100 / 27);
+});
 test("G14 regression: captain failures earlier in the turn stay must-see with code, size and recovery", () => {
   const o = observation(), ship = o.own[0];
   ship.captain = { revision: 2, program: { orders: "Hold.", reviewSeconds: 5, responses: [], fallback: "continue",
@@ -3083,11 +3277,12 @@ test("G14 regression: captain failures earlier in the turn stay must-see with co
   const summary = P.situationSummary(compact);
   assert.deepEqual(summary.notices.officerAttention, [{ shipId: "a-1", error: "CAPTAIN_INPUT_LIMIT", status: "fallback", count: 110 }]);
   const status = compact.ownHulls;
-  assert.equal(status.rows[0][status.columns.indexOf("captain")], "watch 2opt 1wake /5s");
+  assert.equal(status.rows[0][status.columns.indexOf("captain")], "Contact watch (MD-1 + Luna); watch 2opt 1wake /5s");
   assert.equal(compact.orderStatus, undefined);
   const officers = P.inspect(view, { kind: "officers", id: "a-1", facet: "summary" });
-  assert.equal(officers.data.policy, "watch 2 options, 1 wake; Decision1 reviews on trigger changes, then every 5s while a trigger is live; continue/wake-captain always offered");
-  assert.match(JSON.stringify(officers), /continue\/wake-captain always offered/);
+  assert.match(officers.data.policy, /Contact watch \(MD-1 \+ Luna\); watch 2 options, 1 wake; Decision1 reviews on material changes, then every 5s/);
+  assert.match(officers.data.policy, /while an ongoing trigger remains live and an option or wake is eligible/);
+  assert.doesNotMatch(JSON.stringify(officers), /continue\/wake-captain always offered/);
 });
 test("G14 regression: hulls near fresh contacts without a captain watch get a compact delegation hint", () => {
   const o = observation(), ship = o.own[0];
@@ -3107,7 +3302,7 @@ test("G14 regression: hulls near fresh contacts without a captain watch get a co
 });
 test("explicit laser lists that exclude a fresh closing payload raise a must-see warning, never a silent retarget", () => {
   const o = observation(), ship = o.own[0];
-  o.rules.version = 18;
+  o.rules.version = 21;
   ship.systems.laser = { ...ship.systems.laser, enabled: true, mode: "track", targetId: "listed", targetIds: ["listed"] };
   const payload = { id: "pay", ownerId: ship.id, kind: "track", layer: 0, x: 400, y: 0, vx: -10, vy: 0,
     epoch: 598, measurementEpoch: 598, deliveredAt: 599, observations: 6,
@@ -3131,8 +3326,8 @@ test("explicit laser lists that exclude a fresh closing payload raise a must-see
   for (const fallback of [false, true]) {
     ship.captain = { program: O.compile({ preset: "payload-defense", params: { urgentThreatFallback: fallback } }, ship) };
     const card = P.inspect(P.commander(o), { kind: "officers", id: "a-1", facet: "policy" }).data;
-    assert.equal(card.mustSee.code, fallback ? "URGENT_THREAT_FALLBACK_ARMED" : "LASER_TARGETS_EXCLUDE_URGENT_THREAT");
-    assert.equal(P.decisionBriefing(P.commander(o)).decisionBrief.mustSee?.code, fallback ? "POSSIBLE_INCOMING_PAYLOAD" : "LASER_TARGETS_EXCLUDE_URGENT_THREAT");
+    assert.equal(card.mustSee?.code, fallback ? "URGENT_THREAT_FALLBACK_ARMED" : undefined);
+    assert.equal(P.decisionBriefing(P.commander(o)).decisionBrief.mustSee?.code, "POSSIBLE_INCOMING_PAYLOAD");
   }
   delete ship.captain;
   ship.systems.laser.targetIds = ["listed", "pay"];
@@ -3140,7 +3335,7 @@ test("explicit laser lists that exclude a fresh closing payload raise a must-see
     "Listing a target or enabling a laser fallback does not certify blast survival");
 });
 test("G10 delivered drive/shield and weak warhead flag conditional own exposure before the late warhead identification", () => {
-  const o = observation(); o.time = 540; o.turn = 9; o.rules.version = 18;
+  const o = observation(); o.time = 540; o.turn = 9; o.rules.version = 21;
   const prototype = o.own[0];
   o.own = [
     ["a-2", -1491493.3885654476, 2226765.95911396, -25.571186753285588, -16.759288312143347],
@@ -3200,7 +3395,7 @@ test("G10 delivered drive/shield and weak warhead flag conditional own exposure 
   assert.match(unknown.exposure, /unknown/);
 });
 test("payload exposure pages retain every exceptional hull and the compact validation retains conditional objective risk", () => {
-  const o = observation(); o.rules.version = 18;
+  const o = observation(); o.rules.version = 21;
   const first = o.own[0];
   o.own = Array.from({ length: 80 }, (_, i) => ({ ...structuredClone(first), id: `a-${i}`, x: i % 10, y: i % 4, vx: 0, vy: 0,
     inventory: [{ id: `drive-${i}`, type: "drive", hp: 10 }] }));
@@ -3231,7 +3426,7 @@ test("seal review counts ordered post-reconfiguration hardware once after a part
     { id: "capture", type: "capture", hp: 10 }];
   const command = { continue: ["a-1", "child"], reconfigure: [
     { kind: "separate", shipId: "a-1", childId: "child", moduleIds: ["sensor", "capture"] },
-    { kind: "transfer", shipId: "child", targetId: "a-1", moduleIds: ["sensor"] },
+    { kind: "dock", shipId: "child", targetId: "a-1", moduleIds: ["sensor"] },
   ] };
   const review = P.decisionReview(P.commander(o), command, [], { valid: true });
   assert.equal(review.coverage.total, 2);

@@ -6,12 +6,12 @@ const { spectralReadoutContract, bandReadoutMeasurement, evaluateContract, compa
   require("../performance-contracts.cjs");
 const Law = require("../spectral-law.js");
 
-test("ordinary v18 spectral readouts are lazy: one 8-draw readout per admitted pooled return", async t => {
+test("ordinary spectral readouts are lazy: one 8-draw readout per admitted pooled return", async t => {
   const contract = spectralReadoutContract(), report = await spectralDuel();
   const result = evaluateContract(contract, report);
   t.diagnostic(JSON.stringify({ summary: compactSummary(result), counters: report.counters, timing: report.timing }));
   assert.equal(result.status, "PASS", JSON.stringify(result.missing.concat(result.violations)));
-  assert.equal(contract.rulesVersion, 18);
+  assert.equal(contract.rulesVersion, 21);
   assert.ok(report.counters.spectralRays > report.counters.bandReadouts, "pooling precedes readout; rays are never read out individually");
   assert.equal(compareReports(report, structuredClone(report)).status, "COMPARABLE");
 });
@@ -29,13 +29,4 @@ test("band readout counts are versioned: a missing or foreign meter is INCOMPLET
   // An eager per-ray implementation is a regression, not a recalibration.
   const eager = structuredClone(report); eager.metrics.readoutsPerSpectralPool = report.counters.spectralRays / report.counters.spectralPools;
   assert.equal(evaluateContract(contract, eager).status, "REGRESSION");
-});
-
-test("the same duel on explicit v17 performs no readouts and is not a v18 contract result", async () => {
-  const contract = spectralReadoutContract(), report = await spectralDuel({ rulesVersion: 17 });
-  assert.equal(report.counters.bandReadouts, 0);
-  assert.equal(report.coverage.rulesVersion, 17);
-  const result = evaluateContract(contract, report);
-  assert.equal(result.status, "INCOMPLETE");
-  assert.ok(result.missing.includes("coverage.rulesVersion"));
 });

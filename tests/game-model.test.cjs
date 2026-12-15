@@ -230,28 +230,34 @@ test("plotting an intercept produces an editable bounded burn that reaches the p
   assert.throws(() => G.interceptBurn({ ...view, contacts: [{ ...target, kind: "bearing" }] }, ship.id, target.id), /ranged report/);
 });
 
-test("paired paid quantum endpoints accelerate reports while other hulls retain EM", () => {
-  const c = M.createFairScenario({ id: "links", budgetPoints: 11, reportLink: "em", units: [
+test("paired paid quantum endpoints do not create duplicate traffic within a shared bubble", () => {
+  const c = M.createFairScenario({ id: "links", budgetPoints: 12, reportLink: "em", units: [
     { id: "a", objective: true, placement: "fleet", modules: { hull: 1, sensor: 1, "quantum-endpoint": 1 }, doctrine: "coast" },
-    { id: "b", placement: "wing", modules: { hull: 1, "quantum-endpoint": 1 }, doctrine: "coast" },
+    { id: "b", placement: "wing", modules: { hull: 1, drive: 1, "quantum-endpoint": 1 }, doctrine: "coast" },
     { id: "c", placement: "escort", modules: { hull: 1, sensor: 1 }, doctrine: "coast" },
   ] }, { id: "target", units: [{ id: "t", modules: { hull: 1, sensor: 1 }, doctrine: "coast" }] },
-  { attackBudgetPoints: 3, duration: 8 });
-  c.hybridQuantum = true;
-  const result = M.runScenario(c), sender = c.bodies[0].id;
-  assert.ok(result.events.some(e => e.type === "report-sent" && e.sourceId === sender && e.receiverId === c.bodies[1].id && e.transport === "quantum"));
-  assert.ok(result.events.some(e => e.type === "report-sent" && e.sourceId === sender && e.receiverId === c.bodies[2].id && e.transport === "em"));
-  assert.ok(result.events.filter(e => e.type === "report-delivered" && e.sourceId === sender && e.receiverId === c.bodies[1].id)
-    .every(e => e.deliveredAt >= e.sentAt + c.processingLatency - 1e-9));
+  { attackBudgetPoints: 3, duration: 12 });
+  Object.assign(c, { hybridQuantum: true, mu: 0, centralRadius: 0, minSNR: .001 });
+  c.bodies.forEach((body, i) => {
+    Object.assign(body, { x: i === 3 ? 270 : 200, y: i * 5, vx: 0, vy: 0 });
+    body.orders = G.defaultOrders({ modules: i === 1 ? {} : { sensor: 1 } });
+    Object.assign(body.orders.sensor, { mode: "fixed", active: true, heading: 0, width: 1 });
+  });
+  const result = M.runScenario(c), ids = c.bodies.slice(0, 3).map(b => b.id);
+  assert.equal(result.events.some(e => e.type === "report-sent" && ids.includes(e.sourceId) && ids.includes(e.receiverId)), false);
+  const frame = result.frames.find(f => ids.every(id => f.contacts.some(q => q.ownerId === id && q.kind === "track")));
+  assert.ok(frame, "every member receives the bubble ranging evidence");
+  const contactsFor = id => frame.contacts.filter(q => q.ownerId === id && q.kind === "track").map(q => q.id);
+  for (const id of ids.slice(1)) assert.deepEqual(contactsFor(id), contactsFor(ids[0]));
 });
 
-test("a sensorless missile guides on delayed ranged radio reports, without local measurements", () => {
+test("a sensorless missile guides on ranged bubble evidence without local measurements", () => {
   const c = M.createFairScenario({ id: "network", budgetPoints: 4, reportLink: "em", units: [
     { id: "eye", objective: true, placement: "fleet", modules: { sensor: 1 }, doctrine: "coast" },
     { id: "missile", placement: "escort", modules: { drive: 1, warhead: 1 } },
   ] }, { id: "target", units: [
     { id: "target", modules: { sensor: 1, drive: 1, warhead: 1 }, doctrine: "coast" },
-  ] }, { attackBudgetPoints: 4, duration: 12, proximityRange: 0 });
+  ] }, { attackBudgetPoints: 4, duration: 12 });
   Object.assign(c, { mu: 0, weaponsFreeAt: 12 });
   c.bodies.forEach((b, i) => {
     Object.assign(b, { x: i === 2 ? 270 : 200, y: i === 1 ? 20 : 0, vx: i === 2 ? -2 : 0, vy: 0 });
@@ -265,20 +271,20 @@ test("a sensorless missile guides on delayed ranged radio reports, without local
   const guide = r.events.find(e => e.type === "guidance" && e.actorId === id && e.trackId);
   assert.ok(guide, "delivered ranged evidence produces a selected intercept");
   assert.ok(Math.hypot(guide.fx, guide.fy) > 0, "guidance actually applies drive force");
-  const deliveries = r.observations.filter(o => o.receiverId === id && o.kind === "track");
+  const deliveries = r.observations.filter(o => o.receiverId === eye && o.kind === "track");
   assert.ok(deliveries.length);
-  assert.ok(deliveries.every(o => o.sourceId === eye && o.transport === "em" && o.deliveredAt > o.sentAt));
-  assert.ok(guide.time >= deliveries[0].controllerAt);
+  assert.ok(guide.time >= deliveries[0].deliveredAt);
   assert.equal(r.observations.some(o => o.observerId === id), false, "no free local exposure");
   assert.equal(r.frames.some(f => f.windows.some(w => w.ownerId === id && w.active)), false);
   const shared = r.frames.find(f => f.contacts.some(q => q.ownerId === id && q.kind === "track"));
   const source = shared.contacts.find(q => q.ownerId === eye && q.kind === "track");
   const local = G.deliveredContact(shared, id, source.id);
   assert.ok(local);
-  assert.notEqual(local.id, source.id, "controllers retain private track namespaces");
+  assert.equal(local.id, source.id, "bubble members share the delivered track address");
   assert.equal(G.deliveredContact({ contacts: [source] }, id, source.id), null, "undelivered evidence is not a target");
   c.shareSensorReportsByTeam.friendly = false;
-  assert.equal(M.runScenario(c).events.some(e => e.type === "guidance" && e.actorId === id && e.trackId), false);
+  assert.ok(M.runScenario(c).events.some(e => e.type === "guidance" && e.actorId === id && e.trackId),
+    "disabling radio does not split a shared picture");
 });
 
 test("changing a deceiver orientation affects distant sensors only after propagation", async () => {

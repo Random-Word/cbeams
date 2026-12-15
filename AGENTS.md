@@ -94,14 +94,20 @@ object handoffs dominated fast numerical kernels. Do not rebuild that machinery.
   with an omitted count; never project these as current contacts. Do not merge
   independent current returns merely because truth positions are close.
   Reuse immutable source/hull views across native revisions; automatic pointing
-  reads only its first eligible ranged hypothesis, not a full unused hull view.
+  reads only its freshest eligible ranged hypothesis, not a full unused hull view.
   Bubble fire geometry/distinct-scan indexes belong to one exact evaluation epoch.
   Owned passive ray sets share admitted measurements and invalidate fits by changed
   set/expiration, not repeated field certification. History owners interpolate
   shared hull columns directly; module spans own historical membership/emissions.
+  Strategic arrays index continuity spans by retained endpoints and length;
+  aligned module histories reuse the hull's selected emission row.
   Linear light cones use segment quadratics with bracketed fallback, never a
   cached root for a changed receiver pose/epoch; Kalman scratch
   never escapes into a returned posterior.
+  Strategic sensing shares one light-cone solve per receiver pose/epoch and
+  hull only when the module and hull share the complete retained kinematic grid.
+  Transferred modules and differing continuity limits or prefixes use their
+  original module trajectories, preserving the finite-light bisection result.
   Passive CV trials solve incoming light time with a stable quadratic; unsupported
   trial speeds retain iterative evaluation. Evidence ordering reads ingress-registered
   numeric identities; deduplication preserves distinct source/receipt pairs.
@@ -115,7 +121,10 @@ object handoffs dominated fast numerical kernels. Do not rebuild that machinery.
   emissions, beacon/operation clocks and history. Eligibility indexes live membership,
   not pointing spans. Body/cargo beacons and passive operations use R82's3σ
   single-link pooling, noisy spread and Gaussian1σ spectrum. Surveys cache delivered-ray
-  body geometry and update exact baseline from new/expired evidence. Public
+  body geometry and update exact baseline from new/expired evidence. Receiver
+  survey input retains the last 1800 seconds of measurement epochs, without
+  reopening delivery deduplication or discarding last-known fixes. Fit reuse
+  requires identical ordered live inputs; published rays retain local provenance. Public
   interposers rule out impossible body hypotheses; unresolved plausible partners
   block premature dwell qualification. Mobile scalar fixes retain a debiased isotropic
   formation footprint separately from centroid uncertainty. Active coded pooling
@@ -146,19 +155,18 @@ object handoffs dominated fast numerical kernels. Do not rebuild that machinery.
 
 ## Integrated Relic Run defaults
 
-New games default to `rulesVersion:20`: same-side, same-layer hulls form contact
+New and resumed live games use only `rulesVersion:21`: same-side, same-layer hulls form contact
 bubbles with 150,000 local km join / 180,000 km split hysteresis in every layer,
 unlimited chains and one shared contact picture per bubble; sensor physics stays at each sensor.
 Captains receive their bubble picture plus own hull, hull-relative fire/arming
-checks remain per hull, and inter-bubble delivery follows processing then light delay;
-Opt-in `rulesVersion:21` raises the residual jam cap to 120 and adds seven-band
-manual or self-only automatic concealment; `rulesVersion:19` remains the
-pre-bubble control (see `spec.html#rules-v20`).
-v20 SYSTEM bearing/delay noise is Gaussian at the reported σ (v≤19: signed-uniform ±σ).
-v20 track positionSigma scales with the estimate's range, not true range (v≤19: true range).
-v20 beacon spectrumSigma uses the SNR-implied range for its class, not true range (v≤19: true range).
-v20 measuredPower/measuredSNR/band readouts share one Gaussian 1 dB flux error per return; derived σ uses it (v≤19 clean).
-v20/v21 passive pictures resolve emitters beyond 3σ only; smears are formation
+checks remain per hull, and inter-bubble delivery follows processing then light delay.
+The residual jam cap is 120; concealment supports seven-band manual tasks or
+automatic allocation for self or a same-layer ally. Retained render frames remain viewable for older rules.
+SYSTEM bearing/delay noise is Gaussian at the reported σ.
+Track positionSigma scales with the estimate's range, not true range.
+Beacon spectrumSigma uses the SNR-implied range for its class, not true range.
+Measured power, SNR and band readouts share one Gaussian 1 dB flux error per return; derived σ uses it.
+Passive pictures resolve emitters beyond 3σ only; smears are formation
 contacts ("1+"), and flashes stay apart. After confirmed hypotheses claim their
 tracks, unclaimed tracks from two distinct receivers can fix range when each is
 the other's sole admissible partner and the inflated covariance passes the
@@ -180,12 +188,12 @@ propagated prior with ordinary CV/catalogue covariance, labelled `suspect:true`,
 without freshening measurement clocks. Keep pending rays for the full search.
 Retain ordered evidence, held-prior prefixes and private owner/estimator/recovery state through
 saves; never relay the local estimator or average away formation extent.
-v19 supplies exact instantaneous allied hull kinematics across layers, without
+Allied hull kinematics are exact and instantaneous across layers, without
 navigation delay or uncertainty growth; allied module health is not shared.
-v18 adds per-kind module spectral bands (`spectral-law.js`): cold emission is
+In per-kind module spectral bands (`spectral-law.js`), cold emission is
 ε=.05 per live module, and unresolved returns pool summed bands before association.
-Deceivers conceal/project at most3 bands; r_f(N)=r_f(1)·√N. Jamming raises passive
-and active noise floors, capped at15× thermal (`jamCeiling`); its own band stays
+Deceivers conceal/project at most7 bands; r_f(N)=r_f(1)·√N. Jamming raises passive
+and active noise floors, with residual jam capped at120× thermal (`jamCeiling`); its own band stays
 unmasked. Leakage is unattributed noise, never band evidence. Evidence reads
 present|weak|not-detected, never absent/concealed.
 `fusePolicy:"strike-armed-v1"` keeps warheads inert outside strike. Default
@@ -193,15 +201,14 @@ present|weak|not-detected, never absent/concealed.
 (100 km default, 12–2000), measured from that hull; a bubble estimate qualifies
 for every member. `immediate` arms 0.5 s after strike starts. Ends/replacements
 disarm; regrouping never inherits arming. Arming events are owner-only.
-Selected older rules/fuse policies retain their stated gameplay semantics.
-v18 active echo ∝ G_tx·σ/(R_tx²·R_rx²), R_a=150 km: wide sweeps reach ÷√8 of a
+Active echo ∝ G_tx·σ/(R_tx²·R_rx²), R_a=150 km: wide sweeps reach ÷√8 of a
 cued beam. Jam falls as 1/R_j², giving active burn-through; sensorPower/10·G_tx
 is passively visible beyond ranging reach. Jam uses n·jamPower·G(w_j) inside
 its transmit arc (0 outside), ×G_rx in the receive window, ×1 in its sidelobe.
 Home-on-jam pools every unresolved source's jam as signal; resolved jammers stay
 J_other (`otherJam`, SNR tightens σ to `homeOnJamCap`), yielding bearing/type,
 never range. Echo σ =0.18 per live module, separate from beam-capture cross-section.
-See `spec.html#rules-v19` and `#rules-v18` for the selected comparison rules.
+See `spec.html#rules-v21` for the current rules.
 
 New games use125 points (25–300, step5), public starting sites and exact-budget
 deployment. Every module has mass1 (hull0); drives supply1.1 force through
@@ -380,6 +387,11 @@ These are design requirements, not a claim that every affordance is implemented.
 
 ## Map and command interaction
 
+- Map hover and module, arc and plot previews coalesce pointer updates by frame
+  and use the release coordinates to commit. Tutorial pings reposition on layout invalidation, not
+  while idle. Captain briefing text stages without a trajectory forecast; browser
+  recovery batches these edits and flushes before undoing, sealing or leaving the page.
+
 - Vectors are geometry on the map, not an always-present "approach vector" or
   "vessel details" form. Drag handles; annotate velocity, course and units
   beside the vector and explain with tooltips. Optional precision inputs open
@@ -496,6 +508,9 @@ a new payload or blindly retry a mutation. Bind validation to draft + boundary
 revisions and require explicit unchanged submission. Keep validation/errors and
 receipt facts outside conversation summaries. A save/encoding failure preserves
 the last good state and reports bounded actual field/size/error diagnostics.
+Reuse clearance only for an in-process seal at the accepted boundary while its
+own forecast inputs remain stable. Restored commands and direct applications
+keep authoritative validation and reassessment by default.
 Bound real external work and storage; pause/fail before overflow, never overwrite
 live history, truncate valid evidence or kill a match to meet a benchmark.
 
@@ -518,8 +533,10 @@ Older save schemas are refused before loading state, with their found and
 supported versions. A refusal releases ownership. Historical replay is unaffected.
 Deterministic builtin outcomes regenerate.
 Native watches with no installed responses inspect scalar receiver views before wake admission;
-inert cores omit unused packet hashes. Keep half-second material reactions and
-detach actual officer packets. Reuse contact projections only within the same frame.
+inert cores omit unused packet hashes. Routine watch-absent passes do not append
+repeated no-op log rows. Keep half-second material reactions, routing transitions,
+and decisions, and detach actual officer packets. Reuse contact projections only
+within the same frame.
 
 `play-state.js` supplies the common human/AI decision projection; `play-commands.js`
 supplies finite typed schemas. Commanders receive their bubble union; captains
@@ -575,14 +592,18 @@ deadline on reconnect. Keep own pages available across reconnect.
 
 Optional `planningClock:{initialSeconds,incrementSeconds}` is a per-side Fischer
 wall-clock bank (`spec.html#planning-clock`): human games default untimed (`null`),
-`experimentMatchOptions` defaults Standard 2700+90. It runs only while an attended
-side's planning decision is unsealed; deployment, resolution, holds and downtime are
-free. At 0 the server seals continue-standing-orders for every hull, discards drafts,
-and is not a loss. Observations show only the own clock; both histories post-match.
+`experimentMatchOptions` defaults to 1200+90. In fixed planning, grant the increment
+at the first decision and 600 s sync boundaries, not at mid-window wakes. The bank
+runs only while an attended side's planning decision is unsealed; deployment,
+resolution, holds and downtime are free. At 0 the server seals continue-standing-orders for every hull, discards drafts,
+and is not a loss. Observations show only the own clock, including net change from
+the initial bank and the last closed decision's spend; both histories are post-match.
 Commander invocations end at own bank + 30 s grace (untimed: 30-minute watchdog),
-allow 80 tool calls with the last reserved, and state the bank neutrally; never urge
-early submission. `SEAL_DEADLINE` fires only on a low bank. Supervisor
-`planningDecisionMs` is a stall guard after a running bank + 10 minutes.
+with no default tool-call cap. Captains and workshops retain their configured caps.
+Keep experiment gameplay deadlines in host timers, out of player prompts and tool responses.
+State the bank neutrally; `SEAL_DEADLINE` fires only on a low own bank.
+Supervisor `planningDecisionMs` is a stall guard after a running
+bank + 10 minutes.
 
 Compare current/previous published own views only; duplicate/unseen polls do not
 rotate baselines. Expired/foreign history IDs report errors, not “unchanged”.
@@ -603,6 +624,26 @@ is noisy evidence, not an authenticated firing/casualty receipt.
 sides unfinished, not conceded/defeated. The opponent gets only `opponent_stopped`.
 Authenticate before `MATCH_STOPPED`; keep own receipts/history available. Accepted
 execution may drain. Never send the reporter's private text to the opponent.
+
+### Voice and TTS authoring
+
+Write for the ear. Keep compact UI copy in `line` and put natural spoken English
+in `spokenText`. Use one or two short sentences for a captain transmission. Spell
+out terms and units (`HP`, `EW`, `ROE`, `SA`, `km/s`, `km`), and use names instead
+of raw IDs such as `a-training-2-6` or `shield-on-fire`. Avoid slashes (`fire/contact`),
+middots (`·`), pipes (`|`), ampersands (`&`), arrows (`->`), `T+` timestamps,
+measurement symbols (`±`, `°`, `Δv`), parentheticals, and Markdown.
+Say “two of three” for a ratio and “at least five” for a threshold.
+
+Log each relevant captain transmission with a replay button. During turn playback,
+release reports at their recorded epochs, speak at most one lead per ship in a short
+window, and overlap at most two ships without queuing. Browser speech has one channel.
+Log untimed or skipped reports without speaking them during playback. When jumping
+straight to NOW with autoplay off, at seal, or in one Adjutant reply, speak at most
+one captain lead. Within a match, stopping turn playback leaves manual replays and
+briefings alone; switching matches or sides clears all active and queued speech. Run
+`node tools/generate-adjutant-audio.cjs --check` to audit authored clips without
+generating audio.
 
 ## Replay and shared implementation
 
@@ -633,6 +674,10 @@ never cargo/hardware/evidence or discontinuities. Invalidate incompatible caches
 Use `node --test tests/*.test.cjs` or the focused related suite. Mutation-isolation,
 clock/dedup, receipt fault-injection and fresh-process crash-resume tests catch
 gameplay regressions. Do not restore always-on certification to make them pass.
+`tests/computation-perf-coverage.test.cjs` runs current-rules gameplay workloads
+with deterministic call budgets and V8 function coverage. New named navigation,
+sensing and combat functions need an executed workload; exclusions are limited
+to non-computation helpers and must be removed once exercised.
 Use `PLAYWRIGHT` for an existing browser package, `GAME_UI_FULL=1` for full coverage;
 SDK tests need `npm ci`; video scenarios need `node "$PLAYWRIGHT/cli.js" install ffmpeg`.
 Use `node game-server.cjs` on localhost for actual play and retain local logs.

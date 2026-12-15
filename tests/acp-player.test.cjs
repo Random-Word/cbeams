@@ -5,6 +5,7 @@ const fs = require("node:fs/promises"), path = require("node:path"), os = requir
 const { EventEmitter } = require("node:events"), { PassThrough, Writable } = require("node:stream");
 const { createGameServer } = require("../game-server.cjs");
 const { initialize, playerRuntime: runtime, status, control, recovery, commandBrief, prepareCloseout } = require("../system-acp-player.cjs");
+const { playerBriefForPhase, startupStrategyGuide } = require("../system-player-run.cjs");
 const { copilotACP, serveTools } = require("../officer-acp.cjs");
 const { readJSON, atomicJSON, lock } = require("../durable-store.cjs");
 const { strategy, fleetFit } = require("./helpers/deployment-strategy.cjs");
@@ -82,6 +83,9 @@ test("command briefing retains current missions and received qualifications with
   const observation = { phase: "planning", turn: 9, time: 5400, own: [own], secret: "not a briefing field",
     relic: { anchored: { fixes: [{ bodyId: "received-site" }] } } };
   const result = commandBrief(observation);
+  assert.match(result.playProcess, /skilled opponent.*arrival trajectories.*sensing geometry.*tactical timing/);
+  assert.match(result.playProcess, /get_rules, inspect, map and preview_draft freely; they advance zero simulated time/);
+  assert.match(result.playProcess, /delivered threats, sensor acquisition blockers and idle reserves/);
   const task = result.decisionBrief.tasks.rows[0];
   assert.equal(task[result.decisionBrief.tasks.columns.indexOf("activeFlight")], "capture");
   assert.equal(task[result.decisionBrief.tasks.columns.indexOf("status")], "complete");
@@ -91,6 +95,12 @@ test("command briefing retains current missions and received qualifications with
   assert.equal(task[0], own.id);
   const receipt = commandBrief(observation, { action: "orders", turn: 8, boundaryTime: 4800, reconciled: true }).acceptedReceipt;
   assert.match(receipt.message, /^Your turn-8 orders were accepted at boundary t=4800 s \(own receipt confirmed after an uncertain/);
+});
+test("deployment brief presents the template as a neutral reference and names the checks before assembly", () => {
+  const { playProcess } = commandBrief({ phase: "deployment", own: [] });
+  assert.match(playProcess, /get_rules, map and inspect freely; they advance zero simulated time/);
+  assert.match(playProcess, /arrival limits.*gateway geometry.*gateways and catalogue.*neutral starting reference/);
+  assert.doesNotMatch(playProcess, /preview_draft/);
 });
 test("command briefing exposes each shield recharge epoch from its own last hit", () => {
   const observation = { phase: "planning", turn: 1, time: 29, rules: { shieldCapacity: 130, shieldRecharge: 12, shieldCooldown: 30 },
@@ -190,6 +200,28 @@ async function compactController(t, { side = "a", matchId = require("node:crypto
       try { return await runtime.step(); } finally { await runtime.close(); }
     } };
 }
+test("ordinary and experiment commanders receive optional strategy in both gameplay phases", async t => {
+  const S = require("../system-model.js");
+  for (const experiment of [false, true]) {
+    for (const phase of ["deployment", "planning"]) {
+      await t.test(`${experiment ? "experiment" : "ordinary"} ${phase}`, async t => {
+        const deployment = phase === "deployment" ? S.observe(S.create(1573, 25), "a") : {};
+        const matchId = require("node:crypto").randomUUID();
+        const f = await compactController(t, { matchId, settings: { experiment }, opening: true,
+          observationOverrides: { ...deployment, matchId, phase } });
+        let delivered;
+        const result = await f.step(async ({ publicBriefing, tools }) => {
+          assert.ok(tools.get_rules);
+          delivered = publicBriefing;
+          return {};
+        });
+        assert.ok(delivered, JSON.stringify(result.lastError));
+        assert.ok(delivered.startsWith(playerBriefForPhase(phase)));
+        assert.equal(delivered.split(startupStrategyGuide(phase)).length, 2);
+      });
+    }
+  }
+});
 const strikeReceipt = (type, at, properties = {}) => ({ shipId: "a-1", side: "a", type, at, ...properties });
 async function strikeCloseoutController(t, settings) {
   let observation;
@@ -231,10 +263,12 @@ test("offline experiment strike history keeps two durable own windows over rollb
   await control(f.controller, { playDeadline: new Date(f.now() - 1).toISOString() });
   const requests = f.requests.length, proofFile = path.join(f.controller, "debrief.json");
   let context;
-  const firstCloseout = await f.step(async ({ tools, prompt }) => {
+  const firstCloseout = await f.step(async ({ tools, prompt, publicBriefing }) => {
     context = (await tools.debrief_request.call({})).context;
     assert.ok(prompt.includes(JSON.stringify(context)));
     assert.equal(tools.situation, undefined);
+    assert.equal(publicBriefing, "");
+    assert.ok(!prompt.includes(startupStrategyGuide("planning")));
     throw Object.assign(new Error("fixture reconnect"), { code: "CAPTAIN_TRANSPORT" });
   });
   assert.equal(firstCloseout.lastError.code, "CAPTAIN_TRANSPORT");
@@ -563,7 +597,7 @@ test("a forecast timeout remains a structured retryable MCP result with remainin
 });
 test("commander forecast preserves terminal commitment caveats through inspection", async t => {
   const P = require("../play-state.js");
-  const obs = { time: 0, phase: "planning", side: "a", rules: { version: 18 }, bodies: [],
+  const obs = { time: 0, phase: "planning", side: "a", rules: { version: 21 }, bodies: [],
     own: [{ id: "a-1", alive: true, layer: 0, x: 0, y: 0, vx: 0, vy: 0,
       flight: { mode: "strike", contactId: "local", fuseMaxSigma: 3, fuseMaxAge: 10 }, systems: {},
       inventory: [{ id: "sensor", type: "sensor", hp: 35 }] }],
@@ -1314,7 +1348,9 @@ test("G15 regression: DRAFT_NOT_VALIDATED names the invalidating edit and seal_d
     assert.deepEqual(refused.byCode.filter(r => r.severity === "blocker"),
       [{ severity: "blocker", code: "PREDICTED_GOAL_TIMEOUT", count: 1, shipIds: ["a-1"] }]);
     assert.ok(refused.byCode.some(r => r.code === "NO_PREPARED_REFLEXES"));
-    assert.equal(refused.reflexGaps.groups[0].correctiveCall.preset, "evade-on-fire");
+    assert.deepEqual(refused.reflexGaps.groups[0].correctiveCall, { tool: "orders", arguments: {
+      ...ids, stage: true, changes: [{ hulls: ["a-1"], actions: [{ action: "captain", program: { presets: ["evade-on-fire"] } }] }],
+    } });
     assert.equal(orders, 0, "an invalid draft is never sealed");
     await assert.rejects(tools.seal_draft.call(ids), error => /failed its latest validation/.test(error.message) &&
       /read_draft/.test(error.recovery));
@@ -1442,7 +1478,7 @@ test("the open program editor explains preset params and accepts text-only order
     // G25: an explicit hold is classified as hold immediately, never as uncompiled prose.
     const held = await tools.set_captain_orders.call({ snapshotId: s.snapshotId, ships: ["a-1"], mode: "hold" });
     assert.deepEqual([held.captainEffect[0].tier, held.captainEffect[0].compile], ["hold", "not-required"]);
-    assert.match(held.captainEffect[0].effect, /^hold\/no-captain; no model wakes/);
+    assert.match(held.captainEffect[0].effect, /^Hold \(commander only\); no model wakes/);
     assert.doesNotMatch(JSON.stringify(held.captainEffect), /uncompiled prose|validate_draft to compile/);
     reached = true;
     return {};
@@ -1450,7 +1486,7 @@ test("the open program editor explains preset params and accepts text-only order
   if (failure) throw failure;
   assert.ok(reached, "every in-step assertion ran");
 });
-test("G25 flight recipes and captain presets are distinct registered actions", async t => {
+test("evasive flight is distinct from captain presets and briefing-only edits preserve the program", async t => {
   const f = await compactController(t);
   let failure, reached = false;
   await f.step(async ({ tools }) => { try {
@@ -1458,10 +1494,10 @@ test("G25 flight recipes and captain presets are distinct registered actions", a
     const stage = action => tools.orders.call({ snapshotId: s.snapshotId, stage: true,
       changes: [{ hulls: ["a-1"], actions: [action] }] });
     await assert.rejects(stage({ action: "preset", name: "capture-approach" }), error =>
-      error.code === "INVALID_COMMAND" && error.issues[0].path.endsWith(".name") &&
-        error.issues[0].allowedValues.includes("evade-and-shield"));
+      error.code === "INVALID_COMMAND" && error.issues[0].path.endsWith(".action") &&
+        error.issues[0].allowedValues.includes("captain"));
     const flown = await tools.draft_edit.call({ snapshotId: s.snapshotId,
-      shipIds: ["a-1"], patch: { flightPreset: { kind: "evasive", duration: 60 } } });
+      shipIds: ["a-1"], patch: { flight: { mode: "evasive", duration: 60 } } });
     assert.match(flown.flightOnly.note, /^Set flight only\. Captain orders are unchanged/);
     assert.deepEqual(flown.flightOnly.columns, ["shipId", "captainTier", "source"]);
     assert.equal(flown.flightOnly.rows[0][0], "a-1");
@@ -1469,8 +1505,15 @@ test("G25 flight recipes and captain presets are distinct registered actions", a
     assert.notEqual(flown.flightOnly.rows[0][1], "deterministic", "a flight template installs no captain orders");
     await tools.set_captain_orders.call({ snapshotId: s.snapshotId, ships: ["a-1"], preset: "evade-and-shield" });
     const both = await tools.draft_edit.call({ snapshotId: s.snapshotId,
-      shipIds: ["a-1"], patch: { flightPreset: { kind: "evasive" } } });
+      shipIds: ["a-1"], patch: { flight: { mode: "evasive" } } });
     assert.equal(both.flightOnly.rows[0][2], "drafted", "the report names the drafted captain program separately from flight");
+    const read = async draftId => (await tools.read_draft.call({ draftId, facet: "input" })).input.command.groups[0];
+    const before = await read(both.draftId);
+    assert.ok(before.captain?.responses?.length || before.captain?.doctrines?.length);
+    const briefed = await stage({ action: "captain", program: { briefing: "Screen the trailing carrier." } });
+    const after = await read(briefed.draftId);
+    assert.equal(after.briefing, "Screen the trailing carrier.");
+    assert.deepEqual(after.captain, before.captain);
     reached = true;
     return {};
   } catch (error) { failure = error; return {}; } });
@@ -1907,33 +1950,39 @@ test("commander drafts surface own shield obstruction before validation and keep
     assert.equal(isProviderRefusal("Done, but I cannot assist with that request."), false);
   });
   test("commander invocation follows its own planning clock; only a low bank says seal, truthfully, and an aborted validated draft resumes with one seal", async t => {
-    const planningClock = { initialSeconds: 2700, incrementSeconds: 90, remainingSeconds: 1200, turnElapsedSeconds: 30,
+    const planningClock = { initialSeconds: 1200, incrementSeconds: 90, remainingSeconds: 1447, turnElapsedSeconds: 30,
+      netDeltaSeconds: 247, lastTurnSpentSeconds: 24,
       state: "running", lowBankSeconds: 180, lowBank: false, flagged: false, flagFalls: 0, deployment: "untimed" };
-    const f = await compactController(t, { allowSubmissions: true, observationOverrides: { planningClock } });
+    const f = await compactController(t, { allowSubmissions: true,
+      observationOverrides: { planningClock, decisionCadence: "fixed-planning" } });
     let draftId, snapshotId;
-    const haste = /submit early|seal (it )?now|hurry|quickly|as soon as possible|batch reads|aborts? at/i;
+    const haste = /submit early|seal (it )?now|hurry|quickly|as soon as possible|aborts? at/i;
     const first = await f.step(async ({ tools, prompt, publicBriefing }, { deadlineAt, timing }) => {
-      assert.equal(deadlineAt, f.now() + 1200000 + 30000, "the invocation deadline is the own bank plus transport grace");
+      assert.equal(deadlineAt, f.now() + 1447000 + 30000, "the invocation deadline is the own bank plus transport grace");
       const brief = JSON.parse(prompt.split("\n")[0]);
-      assert.deepEqual(brief.planningClock, { remainingSeconds: 1200, incrementSeconds: 90, turnElapsedSeconds: 30, state: "running" });
-      assert.equal(timing.text(), "Planning clock: 20:00 in your bank, +1:30 at each new planning boundary.");
+      assert.deepEqual(brief.planningClock, { remainingSeconds: 1447, incrementSeconds: 90, turnElapsedSeconds: 30, state: "running" });
+      assert.equal(timing.text(),
+        "Planning clock: 24:07 in your bank (+4:07 vs start; last turn used 0:24; +1:30 at each 600 s sync boundary).");
       assert.doesNotMatch(prompt + timing.text(), haste, "a healthy bank adds no haste wording");
-      assert.match(publicBriefing, /thinking bank of 45:00 plus 1:30.*At 0.*not a loss/s);
+      assert.match(publicBriefing, /Batch independent reads or edits in parallel/);
+      assert.match(publicBriefing, /thinking bank of 20:00, \+1:30 at each 600 s sync boundary\. Mid-window wakes add no increment\..*At 0.*not a loss/s);
       assert.doesNotMatch(publicBriefing, /spend more|spend less/i);
-      assert.deepEqual(timing.fields(), { planningClock: { state: "running", bankSecondsRemaining: 1200, incrementSeconds: 90 } });
+      assert.deepEqual(timing.fields(), { planningClock: { state: "running", bankSecondsRemaining: 1447,
+        incrementSeconds: 90, netDeltaSeconds: 247, lastTurnSpentSeconds: 24 } });
       snapshotId = (await tools.situation.call({})).snapshotId;
       const draft = await tools.draft_edit.call({ snapshotId, shipId: "a-1", patch: { flight: { mode: "coast" } } });
       draftId = draft.draftId;
       const before = await tools.validate_draft.call({ draftId, snapshotId });
       assert.equal(before.mustSee, undefined);
-      f.advanceClock(1080000);
+      f.advanceClock(1327000);
       const after = await tools.validate_draft.call({ draftId, snapshotId });
       assert.equal(after.mustSee.code, "SEAL_DEADLINE");
       assert.equal(after.mustSee.limit, "planning-clock");
       assert.equal(after.mustSee.secondsRemaining, 120);
       assert.match(after.mustSee.message, /2:00 left.*continue-standing-orders for every hull and discards unsealed drafts; it is not a loss/);
       assert.doesNotMatch(after.mustSee.message, /invocation aborts/);
-      assert.match(timing.text(), /1:59|2:00/);
+      assert.match(timing.text(), /2:00 in your bank \(-18:00 vs start; last turn used 0:24;/);
+      assert.equal(timing.fields().planningClock.netDeltaSeconds, -1080);
       assert.equal(timing.fields().planningClock.atZero, after.mustSee.message.match(/At 0[^]*increment\./)[0]);
       assert.equal(after.commitOccurred, false);
       assert.deepEqual(after.mustSee.correctiveCall, { tool: "seal_draft", draftId, snapshotId });
@@ -1950,7 +1999,7 @@ test("commander drafts surface own shield obstruction before validation and keep
     assert.equal(next.phase, "waiting");
     assert.equal(next.metrics.decisions, 2);
   });
-  test("untimed invocations use a liveness watchdog and a nearer experiment end is reported honestly", async t => {
+  test("untimed invocations use a liveness watchdog without publishing a host deadline", async t => {
     const f = await compactController(t);
     await f.step(async ({ publicBriefing }, { deadlineAt, timing }) => {
       assert.equal(deadlineAt, f.now() + 1800000);
@@ -1959,13 +2008,43 @@ test("commander drafts surface own shield obstruction before validation and keep
       return {};
     });
     const { planningTiming } = require("../system-acp-player.cjs");
-    const clock = { initialSeconds: 2700, incrementSeconds: 90, remainingSeconds: 2400, state: "running", lowBankSeconds: 180 };
-    const near = planningTiming({ clock, observedAt: 0, now: () => 0, playDeadline: 600000 });
-    assert.equal(near.limit, "experiment-deadline");
-    assert.match(near.text(), /^Planning clock: 40:00 in your bank, \+1:30 at each new planning boundary\. This experiment's gameplay ends in 10:00, before your bank runs out/);
-    const far = planningTiming({ clock, observedAt: 0, now: () => 0, playDeadline: 9000000 });
-    assert.equal(far.limit, "planning-clock");
-    assert.doesNotMatch(far.text(), /experiment/, "a later experiment deadline is not presented as time pressure");
+    const near = planningTiming({ clock: null, observedAt: 0, now: () => 0, playDeadline: 30000 });
+    assert.equal(near.limitAt, 30000);
+    assert.equal(near.text(), "Untimed match: no planning clock.");
+    assert.deepEqual(near.fields(), { planningClock: null });
+    assert.equal(near.isLow(), false);
+  });
+  test("a nearer experiment deadline stays host-only and does not change validation warnings", { timeout: 5000 }, async t => {
+    const planningClock = { initialSeconds: 200, incrementSeconds: 90, remainingSeconds: 200, state: "running",
+      lowBankSeconds: 180, lastTurnSpentSeconds: null };
+    const f = await compactController(t, { allowSubmissions: true, observationOverrides: { planningClock },
+      settings: { experiment: true } });
+    const end = f.now() + 90000, deadline = new Date(end).toISOString();
+    let cancelled = false;
+    await control(f.controller, { playDeadline: deadline });
+    const result = await f.step(async ({ tools, prompt, publicBriefing }, { deadlineAt, signal, timing }) => {
+      assert.equal(deadlineAt, end, "the nearer host deadline still bounds the invocation");
+      assert.ok(!`${prompt}${publicBriefing}`.includes(deadline));
+      assert.doesNotMatch(prompt + publicBriefing, /experiment|deadline/i);
+      assert.equal(timing.text(), "Planning clock: 3:20 in your bank (0:00 vs start; +1:30 at each 600 s sync boundary).");
+      assert.deepEqual(timing.fields(), { planningClock: { state: "running", bankSecondsRemaining: 200,
+        incrementSeconds: 90, netDeltaSeconds: 0 } });
+      const { snapshotId } = await tools.situation.call({});
+      const { draftId } = await tools.draft_edit.call({ snapshotId, shipId: "a-1", patch: { flight: { mode: "coast" } } });
+      assert.equal((await tools.validate_draft.call({ draftId, snapshotId })).mustSee, undefined);
+      f.advanceClock(25000);
+      const { mustSee } = await tools.validate_draft.call({ draftId, snapshotId });
+      assert.deepEqual([mustSee.code, mustSee.limit, mustSee.secondsRemaining], ["SEAL_DEADLINE", "planning-clock", 175]);
+      assert.match(mustSee.message, /Your planning clock has 2:55 left/);
+      assert.doesNotMatch(mustSee.message + JSON.stringify(timing.fields()), /experiment|0:05/i);
+      f.advanceClock(6000);
+      await assert.rejects(tools.situation.call({}), { code: "CAPTAIN_ABORTED", message: "This tool invocation has ended." });
+      if (!signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+      cancelled = true;
+      throw Object.assign(new Error("Fixture invocation aborted"), { code: "CAPTAIN_ABORTED" });
+    });
+    assert.equal(result.lastError.code, "PLAYER_PLAY_ENDED");
+    assert.ok(cancelled, "the host closes ongoing requests and cancels the provider at its deadline");
   });
   test("flag fall discards and records the unsealed draft without blocking the controller", async t => {
     let flagged = false;
@@ -2023,7 +2102,7 @@ test("commander drafts surface own shield obstruction before validation and keep
     bridge.setDeadline(Date.now() + 300000);
     assert.equal(JSON.parse((await call({})).content[1].text).wallSecondsElapsed, 0,
       "each invocation starts a new elapsed clock");
-    bridge.setDeadline(Date.now() + 1230000, Date.now(), { text: () => "Planning clock: 20:00 in your bank, +1:30 at each new planning boundary.",
+    bridge.setDeadline(Date.now() + 1230000, Date.now(), { text: () => "Planning clock: 20:00 in your bank (0:00 vs start; +1:30 at each 600 s sync boundary).",
       fields: () => ({ planningClock: { state: "running", bankSecondsRemaining: 1200, incrementSeconds: 90 } }) });
     const clocked = JSON.parse((await call({})).content[1].text);
     assert.deepEqual(clocked.planningClock, { state: "running", bankSecondsRemaining: 1200, incrementSeconds: 90 });
@@ -2667,7 +2746,7 @@ test("persistent commander prompt front-loads the same actionable warnings as de
     inventory: [{ id: "drive", type: "drive", hp: 10 }, { id: "laser", type: "laser", hp: 10 },
       { id: "sensor", type: "sensor", hp: 10 }, { id: "warhead", type: "warhead", hp: 10 }] };
   const f = await compactController(t, { allowSubmissions: true, observationOverrides: { own: [own],
-    contacts: [], rules: { version: 18 }, world: { hiddenEnemy: "never-in-prompts" } } });
+    contacts: [], rules: { version: 21 }, world: { hiddenEnemy: "never-in-prompts" } } });
   f.setEpoch(1);
   await f.step(async ({ tools, prompt, publicBriefing }) => {
     const briefing = JSON.parse(prompt.split("\n")[0]), situation = await tools.situation.call({});
@@ -2757,6 +2836,67 @@ test("inline coverage rejection offers one explicit retry preserving the edited 
   assert.equal(submissions, 2, JSON.stringify(result.lastError));
 });
 
+test("commander inspects private wake rules and seals only a wake patch with continueRest", async t => {
+  const S = require("../system-model.js"), WakeRules = require("../wake-rules.js");
+  const w = S.create(1573, 12, { decisionCadence: "fixed-planning" });
+  for (const side of ["a", "b"]) {
+    const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
+    plan.ships = plan.ships.slice(0, 1);
+    S.deploy(w, side, plan);
+  }
+  const view = S.observe(w, "a"), shipId = view.own[0].id;
+  const wakeRules = { toggle: [{ id: "survey-evidence", enabled: true }] };
+  let submitted;
+  const f = await compactController(t, { allowSubmissions: true, observationOverrides: view, respond(url, options) {
+    if (url.endsWith("/orders")) {
+      submitted = JSON.parse(options.body).command;
+      S.validateSubmission(w, "a", submitted);
+    }
+  } });
+  const result = await f.step(async ({ tools, prompt }) => {
+    const { snapshotId } = JSON.parse(prompt.split("\n")[0]);
+    assert.deepEqual((await tools.situation.call({})).wakes, { enabled: 13, disabled: 3, total: 16 });
+    const { data } = await tools.inspect.call({ kind: "wakes", snapshotId });
+    assert.deepEqual(data.wakeRules, WakeRules.defaultRules());
+    assert.equal(data.midWindowWakesRemaining, 3);
+    assert.equal(data.maxMidWindowWakes, 3);
+    assert.equal(data.nextSyncAt, 600);
+    assert.ok(data.catalog.events.some(row => row[0] === "survey-evidence"));
+    assert.equal((await tools.orders.call({ snapshotId, continueRest: true, wakeRules })).sealed, true);
+    return {};
+  });
+  assert.deepEqual(submitted?.wakeRules, wakeRules, JSON.stringify(result.lastError));
+  assert.deepEqual(submitted.continue, [shipId]);
+  assert.deepEqual(submitted.groups, []);
+});
+test("commander can stage successive wake edits without unstaging a bound sortie", async t => {
+  const Play = require("../play-state.js"), WakeRules = require("../wake-rules.js");
+  const matchId = require("node:crypto").randomUUID(), shipId = "a-1", draftId = "sortie-draft";
+  const observation = { matchId, side: "a", buildId: "view-test", phase: "planning", turn: 1, time: 600,
+    decisionCadence: "fixed-planning", commandLimits: { minDuration: 60, defaultDuration: 600, maxDuration: 600 },
+    wakeRules: WakeRules.defaultRules() };
+  const snapshotId = Play.snapshot(Play.commander(observation)), patternDetach = "0".repeat(24);
+  const input = { phase: "orders", turn: 1, command: { duration: 600, groups: [], patternDetach } };
+  const f = await compactController(t, { matchId, observationOverrides: observation });
+  const stateFile = path.join(f.controller, "state.json");
+  const state = await readJSON(stateFile);
+  await atomicJSON(stateFile, { ...state, draft: { id: draftId, snapshotId, revision: 1, valid: false, input,
+    hash: require("node:crypto").createHash("sha256").update(JSON.stringify(input)).digest("hex"), sortieShipIds: [shipId] } });
+  const result = await f.step(async ({ tools }) => {
+    const stage = wakeRules => tools.orders.call({ snapshotId, draftId, stage: true, wakeRules });
+    const a = await stage({ add: [{ id: "my-wake", event: "flight-plan-complete", shipIds: [shipId] }] });
+    const b = await stage({ toggle: [{ id: "my-wake", enabled: false }] });
+    assert.equal(a.unstagedPattern ?? b.unstagedPattern, undefined);
+    const { input: updated } = await tools.read_draft.call({ draftId, facet: "input" });
+    assert.equal(updated.command.patternDetach, patternDetach);
+    assert.deepEqual(updated.command.wakeRules.replace.at(-1), {
+      id: "my-wake", event: "flight-plan-complete", shipIds: [shipId], enabled: false });
+    return {};
+  });
+  assert.equal(result.lastError?.code, "PLAYER_INCOMPLETE", JSON.stringify(result.lastError));
+  assert.deepEqual((await readJSON(stateFile)).draft.sortieShipIds, [shipId]);
+});
+
 for (const tool of ["continue_orders", "orders", "seal_draft"]) {
   test(`first-seal ${tool} repairs missing hypotheses and preserves unaffected orders`, async t => {
     const S = require("../system-model.js"), fixed = tool !== "continue_orders";
@@ -2773,6 +2913,8 @@ for (const tool of ["continue_orders", "orders", "seal_draft"]) {
     const rollout = fixed ? { duration: 600, continueWindows: 2 } : { duration: 120 };
     const systems = { laser: { enabled: false } };
     const flight = { mode: "sequence", legs: [{ mode: "coast" }] };
+    const reserveHold = { shipIds: [reserve.id], purpose: "Cover the arrival lane from reserve.", untilTurn: 2 };
+    const extraHold = { shipIds: [active.id], purpose: "Review after the next transit cue.", untilTurn: 3 };
     const briefingDeferral = "No captain provider configured.";
     let submitted, submissions = 0, validations = 0;
     const observed = S.observe(w, "a");
@@ -2814,16 +2956,18 @@ for (const tool of ["continue_orders", "orders", "seal_draft"]) {
         return true;
       });
       assert.equal(submissions, 0);
-      await tools[repair.tool].call({ ...repair.arguments, hypotheses: openingHypotheses });
+      await tools[repair.tool].call({ ...repair.arguments, hypotheses: openingHypotheses,
+        hold: tool === "orders" ? [reserveHold, extraHold] : [reserveHold] });
     });
     assert.equal(result.lastReceipt?.turn, 0, JSON.stringify(result.lastError));
     assert.equal(submissions, 1);
     assert.equal(submitted.duration, rollout.duration);
     assert.equal(submitted.continueWindows, rollout.continueWindows);
     assert.deepEqual(submitted.hypotheses, openingHypotheses);
-    assert.deepEqual(submitted.continue, [active.id]);
+    assert.deepEqual(submitted.continue, tool === "orders" ? [] : [active.id]);
     assert.deepEqual(submitted.holdPurposes.find(entry => entry.shipIds.includes(existing.id)), hold[0]);
-    assert.equal(submitted.holdPurposes.find(entry => entry.shipIds.includes(reserve.id)).untilTurn, 1);
+    assert.deepEqual(submitted.holdPurposes.find(entry => entry.shipIds.includes(reserve.id)), reserveHold);
+    if (tool === "orders") assert.deepEqual(submitted.holdPurposes.find(entry => entry.shipIds.includes(active.id)), extraHold);
     if (fixed) assert.deepEqual(submitted.groups, [{ shipIds: [reserve.id], systems, ...(tool === "orders" ? { flight } : {}) }]);
     if (tool === "seal_draft") {
       assert.equal(validations, 2, "the validated draft is rechecked after adding the hold");
@@ -2864,7 +3008,7 @@ test("a large six-hull orders repair stays inline and seals canonical orders on 
     };
     try {
       const rejection = await invoke("orders", { snapshotId, duration: 120, hypotheses: openingHypotheses,
-        changes: groups.map(({ shipIds: hulls, captain }) => ({ hulls, actions: [{ action: "brief", briefing: captain.briefing }] })) });
+        changes: groups.map(({ shipIds: hulls, captain }) => ({ hulls, actions: [{ action: "captain", program: { briefing: captain.briefing } }] })) });
       assert.equal(rejection.isError, true);
       const text = rejection.content[0].text, verdict = JSON.parse(text);
       assert.ok(Buffer.byteLength(text) < 4096);
@@ -2877,11 +3021,12 @@ test("a large six-hull orders repair stays inline and seals canonical orders on 
       assert.equal(submissions.length, 0);
       const blocked = await invoke("read_context_result", { resultId: "unused" });
       assert.equal(JSON.parse(blocked.content[0].text).code, "CAPTAIN_TOOL_BUDGET");
-      const sealed = await invoke(verdict.correctiveCall.tool, verdict.correctiveCall.arguments);
+      const newHold = { shipIds: [ships[0].id], purpose: "Hold until our first contact review.", untilTurn: 2 };
+      const sealed = await invoke(verdict.correctiveCall.tool, { ...verdict.correctiveCall.arguments, hold: [newHold] });
       assert.equal(JSON.parse(sealed.content[0].text).sealed, true);
       const canonical = groups.map(({ shipIds, captain: { briefing } }) => ({ shipIds, briefing }));
       assert.deepEqual(submissions, [{ ...command, groups: canonical, continue: [], hold: ships.map(s => s.id),
-        holdPurposes: [{ shipIds: ships.map(s => s.id), ...verdict.issues[0].change }] }]);
+        holdPurposes: [{ shipIds: ships.slice(1).map(s => s.id), ...verdict.issues[0].change }, newHold] }]);
       checked = true;
     } finally { await bridge.close(); }
   });
@@ -2930,6 +3075,101 @@ test("a real staged captain briefing can coexist with a purposeful reserve on th
   assert.match(command.groups[0].briefing, /Watch the approach/);
   assert.equal(command.holdPurposes[0].untilTurn, 2);
 });
+test("ordinary orders install inline captain presets, responses, metered doctrines and MD-1 without the editor", async t => {
+  const S = require("../system-model.js"), C = require("../captain-model.js"), Orders = require("../captain-orders.js");
+  const world = S.create(1573, 73);
+  for (const side of ["a", "b"]) {
+    const plan = S.observe(world, side).plan;
+    plan.speed = 0;
+    plan.ships = plan.ships.slice(0, 1);
+    plan.ships[0].modules = { drive: 2, shield: 1, sensor: 1 };
+    S.deploy(world, side, plan);
+  }
+  const ship = world.ships[0];
+  ship.systems.sensor.active = false;
+  const { own } = S.observe(world, "a");
+  let command;
+  const f = await compactController(t, { allowSubmissions: true, observationOverrides: { own },
+    respond(url, options) {
+      assert.ok(!url.endsWith("/compile"), "inline authoring never invokes the prose compiler");
+      if (url.endsWith("/orders")) command = JSON.parse(options.body).command;
+    } });
+  const result = await f.step(async ({ tools, readTools }) => {
+    assert.equal(readTools().edit_program, undefined);
+    const { snapshotId } = await tools.situation.call({});
+    await tools.orders.call({ snapshotId, continueRest: true,
+      changes: [{ hulls: [ship.id], actions: [{ action: "coast" }, { action: "captain", program: {
+        presets: [{ name: "hold-site" }],
+        responses: [{ id: "listen-on-damage", when: "damage", minHpLoss: 1, description: "Listen under fire.",
+          orders: { systems: { sensor: { active: true } } } }],
+        doctrines: [{ id: "listen", source: "s => ({systems:{sensor:{active:true}}})", fuel: 200 }],
+        doctrine: "listen", doctrineDwellSeconds: 10,
+        watch: { options: [{ id: "listen", label: "Listen", chooseWhen: "Always", doctrine: "listen" }],
+          wakeWhen: [{ id: "damage", condition: { type: "hp-loss", amount: 1 } }] },
+      } }] }] });
+  });
+  assert.ok(command, JSON.stringify(result.lastError));
+  const program = command.groups[0].captain;
+  assert.equal(Orders.needsCompile(program), false);
+  assert.equal(program.preset, "hold-site");
+  assert.ok(program.responses.some(row => row.id === "listen-on-damage"));
+  assert.equal(program.watch.options[0].doctrine, "listen");
+  assert.equal(program.doctrineDwellSeconds, 10);
+  S.applyCommands(world, "a", command, { assess: false });
+  await C.review(world, S, C.createRuntime({ strategy: C.algorithms }));
+  assert.deepEqual(ship.captain.program.watch, program.watch);
+  assert.equal(ship.systems.sensor.active, true, "the admitted doctrine runs against the hull at tactical review");
+});
+test("later seals can hold a reserve and continue untouched hulls without replacing staged orders", async t => {
+  const ship = (id, hp = 10) => ({ id, alive: true, x: 0, y: 0, flight: { mode: "coast" },
+    inventory: [{ id: `${id}:drive`, hp, type: "drive" }] });
+  const sent = [], validation = [];
+  const f = await compactController(t, { allowSubmissions: true, observationOverrides: {
+    own: [ship("a-1"), ship("a-2"), ship("a-3"), ship("a-4", 0), ship("a-5")], contacts: [],
+  }, respond(url, options) {
+    if (url.endsWith("/orders")) sent.push(JSON.parse(options.body).command);
+    if (url.endsWith("/validate")) {
+      const { command } = JSON.parse(options.body);
+      validation.push(command);
+      const unaddressed = ["a-2", "a-5"].filter(id => !command.continue?.includes(id) && !command.hold?.includes(id));
+      if (unaddressed.length) return Response.json({ valid: false,
+        issues: unaddressed.map(shipId => ({ code: "SHIP_UNADDRESSED", shipId, path: "continue" })) });
+    }
+  } });
+  const result = await f.step(async ({ tools }) => {
+    const { snapshotId } = await tools.situation.call({});
+    const changes = [{ hulls: ["a-1"], actions: [{ action: "burn", heading: 0, power: .1, duration: 30 }] },
+      { hulls: ["a-3"], actions: [{ action: "continue" }] }];
+    const { draftId, hash } = await tools.orders.call({ snapshotId, stage: true, changes });
+    const args = { draftId, snapshotId, hash };
+    const review = await tools.validate_draft.call({ draftId, snapshotId });
+    assert.equal(review.valid, false);
+    assert.match(review.recovery, /seal_draft.*continueRest:true/);
+    assert.deepEqual(review.next, { tool: "seal_draft", draftId, snapshotId, continueRest: true });
+    const missing = await tools.seal_draft.call({ ...args, validate: true });
+    assert.equal(missing.sealed, false);
+    assert.ok(missing.byCode.some(row => row.code === "SHIP_UNADDRESSED"));
+    assert.match(missing.recovery, /seal_draft.*continueRest:true/);
+    assert.equal(sent.length, 0);
+    await assert.rejects(tools.continue_orders.call({ snapshotId }), error =>
+      error.issues[0].code === "DRAFT_HAS_EDITS" && /seal_draft.*continueRest:true/.test(error.recovery));
+    await assert.rejects(tools.orders.call({ snapshotId, changes, continueRest: true }), error =>
+      error.issues[0].code === "DRAFT_HAS_EDITS" && /replaceDraft:true.*continueRest:true/.test(error.recovery));
+    await assert.rejects(tools.seal_draft.call({ ...args, hold: ["a-4"], continueRest: true }), error =>
+      error.issues[0].code === "INVALID_OWN_SHIP");
+    await assert.rejects(tools.seal_draft.call({ ...args, hold: ["a-1"], continueRest: true }), error =>
+      error.issues[0].code === "ACKNOWLEDGEMENT_REPLACES_PATCH");
+    await tools.seal_draft.call({ ...args, hold: [{ shipIds: ["a-5"], purpose: "Retain as reserve.", untilTurn: 3 }], continueRest: true });
+    return {};
+  });
+  assert.equal(sent.length, 1, JSON.stringify(result.lastError));
+  assert.deepEqual(sent[0].continue, ["a-3", "a-2"]);
+  assert.deepEqual(sent[0].hold, ["a-5"]);
+  assert.deepEqual(sent[0].holdPurposes, [{ shipIds: ["a-5"], purpose: "Retain as reserve.", untilTurn: 3 }]);
+  assert.deepEqual(sent[0].groups, validation[0].groups);
+  assert.deepEqual(sent[0], validation.at(-1));
+});
+
 test("closed commander orders stage and forecast scoped alternatives without changing the draft", async t => {
   const previewRequests = [];
   const f = await compactController(t, { respond(url, options) {
@@ -2975,14 +3215,15 @@ test("closed commander orders stage and forecast scoped alternatives without cha
     const program = Orders.compile({ briefing: "Old intent." }, first);
     first.captain = { program, fleetDirective: { program } };
     const ships = [first, ship("a-2", ["drive"]), ship("a-3", ["drive"]), ship("a-4", ["drive"])];
-    const hypotheses = [{ claim: "The opposing fleet is waiting near a gateway.", test: "Survey the approach." }];
+    const hypotheses = [{ claim: "The opposing fleet is waiting near a gateway.".padEnd(320, "x"),
+      test: "Survey the approach.".padEnd(320, "x") }];
     const sent = [];
     const f = await compactController(t, { opening: true, allowSubmissions: true, observationOverrides: { own: ships },
       respond(url, options) { if (url.endsWith("/orders")) sent.push(JSON.parse(options.body)); } });
     const result = await f.step(async ({ tools, prompt }) => {
       const snapshotId = JSON.parse(prompt.split("\n")[0]).snapshotId;
-      await assert.rejects(tools.orders.call({ snapshotId, continueRest: true,
-        hypotheses: [{ claim: "x".repeat(161) }] }), error => error.issues[0].path.endsWith(".claim"));
+      for (const field of ["claim", "test"]) await assert.rejects(tools.orders.call({ snapshotId, continueRest: true,
+        hypotheses: [{ ...hypotheses[0], [field]: "x".repeat(321) }] }), error => error.issues[0].path.endsWith(`.${field}`));
       await assert.rejects(tools.orders.call({ snapshotId, continueRest: true,
         edits: [{ shipIds: ["b-1"], briefing: "Foreign hull." }] }), error => error.issues[0].code === "INVALID_OWN_SHIP");
       const accepted = await tools.orders.call({ snapshotId, briefAll: "Shared intent; report gateway evidence.", edits: [
@@ -3084,7 +3325,7 @@ test("preset conflicts recover through the live editor without sealing", async t
   let verified = false;
   const result = await f.step(async ({ tools, prompt, readTools }) => {
     const { snapshotId } = JSON.parse(prompt.split("\n")[0]);
-    const presets = [{ name: "hold-site" }, { name: "shield-on-fire" }, { name: "range-the-shooter", params: { cooldown: 40 } }];
+    const presets = ["hold-site", "shield-on-fire", { name: "range-the-shooter", params: { cooldown: 40 } }];
     const authority = { flightModes: [], systems: ["shield", "sensor"], moduleMissions: true, moduleSystems: ["shield"], amendOrders: true };
     const responses = [{ id: "manual", when: "damage", description: "Preserve this authored response.",
       orders: { systems: { shield: { enabled: true } } } }];
@@ -3097,7 +3338,7 @@ test("preset conflicts recover through the live editor without sealing", async t
       return error.correctiveCall;
     });
     const open = await check("orders", { snapshotId, stage: true, changes: [{ hulls: [ship.id],
-      actions: presets.map(({ name }) => ({ action: "preset", name })) }] });
+      actions: [{ action: "captain", program: { presets } }] }] });
     assert.equal(open.tool, "open_program_editor");
     await tools[open.tool].call(open.arguments);
     const edit = await check("edit_program", conflict);
@@ -3109,7 +3350,7 @@ test("preset conflicts recover through the live editor without sealing", async t
     const program = input.command.groups[0].captain;
     assert.deepEqual(program.authority, authority);
     assert.ok(program.responses.some(response => response.id === "manual"));
-    assert.deepEqual(program.preset, [presets[0].name, presets[2].name]);
+    assert.deepEqual(program.preset, [presets[0], presets[2].name]);
     verified = true;
   });
   assert.ok(verified, JSON.stringify(result.lastError));
@@ -3277,6 +3518,7 @@ test("default provider validation retains a matching cue's aperture miss under f
       assert.match(guidance.sample.review, /detail:true.*not plotted flight or a detection forecast/);
       assert.ok(codes.every(code => compact.byCode.some(row => row.code === code)));
       const detail = await read("read_draft", compact.detail.arguments);
+      assert.deepEqual(detail.review.terminalReadiness, rawReview.terminalReadiness);
       assert.ok(detail.review.warnings.some(w => w.code === guidance.code));
       assert.equal(detail.review.warnings.find(w => w.code === "NO_PREPARED_REFLEXES").ships.length, 2);
       const exact = detailReport.warnings.find(w => w.code === guidance.code).ships.find(w => w.shipId === parent);
@@ -3483,21 +3725,24 @@ test("a compound direct strike rejected for surface impact offers exact guarded 
         if (isError) assert.ok(Buffer.byteLength(JSON.stringify(payload)) <= 4096);
         return payload;
       };
-      const request = { snapshotId, duration: 60, changes, continueRest: true };
+      // Include the impact in rollout clearance; the isolated terminal forecast can
+      // stop steering at its terrain gate just before the swept surface encounter.
+      const request = { snapshotId, duration: 600, changes, continueRest: true };
       const error = await call("orders", request, true);
       assert.equal(error.code, "INVALID_COMMAND");
       assert.equal(error.acceptance, "not-accepted");
-      assert.match(error.message, /a-1: .*Rime 1.*Forecast impact: t=301\.06 s \(\+61\.06 s from forecast start\).*standing orders unchanged/);
+      assert.match(error.message, /a-1: .*Rime 1.*Forecast impact:.*standing orders unchanged/);
       const [issue] = error.issues;
       assert.deepEqual([rawIssue.code, issue.code, issue.shipId, issue.bodyId, issue.legIndex],
         ["PREDICTED_SURFACE_IMPACT", "PREDICTED_SURFACE_IMPACT", lead.id, body.id, 0]);
-      assert.equal(rawIssue.forecastThrough, undefined, "impact after the rollout comes from the full terminal-horizon forecast");
+      assert.equal(rawIssue.forecastThrough, w.time + request.duration);
+      assert.ok(rawIssue.time > w.time + 60 && rawIssue.time < w.time + 180);
       assert.deepEqual([issue.startEpoch, issue.forecastEndEpochSeconds, issue.forecastElapsedSeconds],
         [240, rawIssue.time, rawIssue.time - 240]);
       assert.doesNotMatch(error.message + error.recovery + issue.recovery, /terrain check|boost|terminal gate|sequence/i);
       assert.match(error.recovery, /preview_draft.*horizon:180.*defer the strike/);
       assert.deepEqual(error.correctiveCall, { tool: "orders", arguments: { snapshotId, draftHash: null, stage: true, changes: [
-        ...changes, { actions: [{ action: "rollout", duration: 60 }] }, { hulls: [picket.id], actions: [{ action: "continue" }] },
+        ...changes, { actions: [{ action: "rollout", duration: request.duration }] }, { hulls: [picket.id], actions: [{ action: "continue" }] },
       ] } });
       const use = ({ tool, arguments: args }, isError) => call(tool, args, isError);
       const rejected = await readJSON(stateFile);
@@ -3522,8 +3767,8 @@ test("a compound direct strike rejected for surface impact offers exact guarded 
       const other = await call("inspect_preview", { previewId: preview.previewId, shipId: wing.id, facet: "route" });
       assert.equal(other.routes?.[0]?.shipId, wing.id, "review still includes the other member");
 
-      const existing = await call("orders", { ...request, duration: 600, replaceDraft: true }, true);
-      assert.equal(existing.issues[0].forecastThrough, 840, "the rollout clearance gate also reports a standalone impact");
+      const existing = await call("orders", { ...request, duration: 480, replaceDraft: true }, true);
+      assert.equal(existing.issues[0].forecastThrough, 720, "the replacement gets its own rollout clearance forecast");
       assert.deepEqual(await use(existing.correctiveCall), staged);
       assert.deepEqual((await readJSON(stateFile)).draft.input, staged.input, "failed replacement does not alter the draft");
       await call("orders", { snapshotId, draftId, stage: true, changes: [{ actions: [{ action: "rollout", duration: 900 }] }] });
@@ -4016,7 +4261,8 @@ test("brief requirements follow staged captain routing, not published pre-edit r
   const view = Play.commander({ own, contacts: [], phase: "planning", turn: 0, time: 0 });
   const command = { groups: [{ shipIds: ["a-1"], captain: held }, { shipIds: ["a-2"], captain: standing },
     { shipIds: ["a-3"], captain: { ...standing, watch: { verbs: ["rendezvous"], points: [] } } }] };
-  assert.deepEqual(Play.firstPlanningGaps(view, command).requiresBrief, ["a-2", "a-3"]);
+  // a-4 has deterministic reflexes with conversation:true, so Luna exception coverage still requires a brief.
+  assert.deepEqual(Play.firstPlanningGaps(view, command).requiresBrief, ["a-2", "a-3", "a-4"]);
 });
 
 test("first-seal deferral cannot skip briefing a newly detached default captain", async t => {
@@ -4142,6 +4388,7 @@ test("unknown conversation configuration cannot defer but a fleet brief still se
     await assert.rejects(tools.orders.call({ snapshotId, hypotheses: openingHypotheses, briefingDeferral: "Last recorded provider had no conversation.",
       hold: [{ shipIds: ["a-1"], purpose: "Reserve; review next turn.", untilTurn: 1 }] }), error => {
       assert.deepEqual(error.issues.map(i => i.code), ["BRIEFING_DEFERRAL_UNAVAILABLE", "FIRST_SEAL_BRIEFING"]);
+      assert.match(error.issues[0].recovery, /Omit briefingDeferral.*even if already briefed/);
       repair = error.correctiveCall;
       return true;
     });
@@ -4164,6 +4411,36 @@ test("unknown conversation configuration can defer a reflex-only captain briefin
       hold: [{ shipIds: ["a-1"], purpose: "Reserve; review next turn.", untilTurn: 1 }] })).sealed, true);
   });
   assert.equal(result.lastReceipt?.decisionNotes?.briefingDeferral, "Reflexes only.", JSON.stringify(result.lastError));
+});
+
+test("invalid JS doctrine syntax returns a correctable error without blocking the controller", async t => {
+  const own = [reviewShip("a-1")];
+  const f = await compactController(t, { opening: true, allowSubmissions: true, observationOverrides: { own } });
+  let rejected = false;
+  const result = await f.step(async ({ tools, prompt, readTools }) => {
+    const { snapshotId } = JSON.parse(prompt.split("\n")[0]);
+    await tools.open_program_editor.call({ snapshotId });
+    const edit = readTools().edit_program;
+    await assert.rejects(edit.call({
+      snapshotId, hulls: ["a-1"],
+      program: {
+        doctrine: "bad",
+        doctrines: [{ id: "bad", source: "42" }],
+      },
+    }), error => {
+      assert.equal(error.correctable, true);
+      assert.equal(error.issues?.[0]?.code, "CAPTAIN_DOCTRINE_COMPILE");
+      assert.match(error.issues?.[0]?.message || "", /Supply one synchronous function/);
+      rejected = true;
+      return true;
+    });
+    assert.equal((await tools.orders.call({ snapshotId, hypotheses: openingHypotheses, briefAll: "Watch the approach.",
+      hold: [{ shipIds: ["a-1"], purpose: "Reserve; review next turn.", untilTurn: 1 }] })).sealed, true);
+    return {};
+  });
+  assert.ok(rejected, JSON.stringify(result.lastError));
+  assert.equal(result.phase, "waiting", JSON.stringify(result.lastError));
+  assert.equal(result.lastReceipt?.action, "orders", JSON.stringify(result.lastError));
 });
 
 test("review regression: an inline brief preserves a compiled policy and its validation", async t => {

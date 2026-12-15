@@ -1,9 +1,10 @@
 "use strict";
+const { replaceDeliveredContacts } = require("./helpers/delivered-contact.cjs");
 const test = require("node:test"), assert = require("node:assert/strict");
 const S = require("../system-model.js"), C = require("../play-commands.js"), Play = require("../play-state.js");
 
 function deployed(options = {}) {
-  const w = S.create(1573, 12, { rulesVersion: 19, ...options });
+  const w = S.create(1573, 12, { rulesVersion: 21, ...options });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.speed = 0; plan.ships = plan.ships.slice(0, 1);
@@ -19,7 +20,7 @@ test(`${decisionCadence}: opponent-only delivered tracks cannot disclose integra
   const B = require("../system-battle.js"), { brief } = require("../system-ai.cjs");
   const { commandBrief } = require("../system-acp-player.cjs");
   const { snapshot } = require("../replay-frames.cjs");
-  const w = deployed({ decisionCadence, rulesVersion: 20 });
+  const w = deployed({ decisionCadence, rulesVersion: 21 });
   w.time = epoch;
   for (const ship of w.ships) Object.assign(ship, { x: ship.side === "a" ? 100 : 100000, y: 100, vx: 0, vy: 0 });
   w.history = {}; w.moduleHistory = {}; S.remember(w);
@@ -59,10 +60,10 @@ test(`${decisionCadence}: opponent-only delivered tracks cannot disclose integra
 
 for (const [decisionCadence, deliveryAt, expected] of [
   ["standard", 12, 60], ["extended-tactical", 12, 60], ["fixed-planning", 12, 60],
-  ["fixed-planning", 416, 426],
+  ["fixed-planning", 416, 420],
 ])
 test(`${decisionCadence}: a new receiver-local encounter at ${deliveryAt}s interrupts at ${expected}s`, async () => {
-  const B = require("../system-battle.js"), w = deployed({ decisionCadence, rulesVersion: 20 });
+  const B = require("../system-battle.js"), w = deployed({ decisionCadence, rulesVersion: 21 });
   for (const ship of w.ships) Object.assign(ship, { x: ship.side === "a" ? 0 : 100000, y: 100, vx: 0, vy: 0 });
   w.history = {}; w.moduleHistory = {}; S.remember(w);
   w.pendingReports.push({ type: "contact", side: "b", availableAt: deliveryAt,
@@ -72,22 +73,27 @@ test(`${decisionCadence}: a new receiver-local encounter at ${deliveryAt}s inter
     await S.advance(w, decisionCadence === "fixed-planning" ? 600 : 180);
     assert.equal(w.time, expected);
     assert.ok(w.time >= S.RULES.minimumCommanderWindow);
-    assert.equal(w.lastAdvance.interrupted, true);
     const own = S.observe(w, "b"), other = S.observe(w, "a");
+    const fixed = decisionCadence === "fixed-planning";
+    assert.equal(own.rollout.interrupted, true);
     assert.ok(own.rollout.causes.some(c => c.reason === "reachable-contact" && c.at === deliveryAt));
-    assert.deepEqual(other.rollout.causes.map(c => c.reason), ["other-side-decision"]);
-    assert.deepEqual(other.rollout.deferred, []);
+    if (fixed) assert.equal(other.rollout, null);
+    else {
+      assert.deepEqual(other.rollout.causes.map(c => c.reason), ["other-side-decision"]);
+      assert.deepEqual(other.rollout.deferred, []);
+    }
     assert.ok(!JSON.stringify(other).includes("new-own-track"));
-    assert.equal(own.rollout.deferred.some(c => c.reason === "reachable-contact"), deliveryAt < 60);
+    assert.equal(own.rollout.deferred.some(c => c.reason === "reachable-contact"), deliveryAt < expected);
     assert.equal(own.events.filter(e => e.type === "reachable-contact").length, 1);
     await S.advance(w, decisionCadence === "fixed-planning" ? 600 : 60);
-    assert.ok(![...w.lastAdvance.causes, ...(w.lastAdvance.notices || [])].some(c => c.reason === "reachable-contact"),
+    const next = S.observe(w, "b").rollout;
+    assert.ok(![...next.causes, ...(next.notices || [])].some(c => c.reason === "reachable-contact"),
       "Retained contact/evidence refresh is not a new decision.");
   } finally { B.discard(w); }
 });
 
 test("the other side's first track still interrupts after an encounter has already begun", async () => {
-  const B = require("../system-battle.js"), w = deployed({ rulesVersion: 20 });
+  const B = require("../system-battle.js"), w = deployed({ rulesVersion: 21 });
   for (const ship of w.ships) Object.assign(ship, { x: ship.side === "a" ? 0 : 100000, y: 100, vx: 0, vy: 0 });
   const report = (side, time) => ({ type: "contact", side, availableAt: time,
     data: { id: `local-${side}`, ownerId: `${side}-1`, sourceId: `${side}-1`, kind: "track",
@@ -127,12 +133,12 @@ test("prepared captain reactions execute inside the commander floor while eviden
     assert.ok(applied && applied.time >= 12 && applied.time < 60, JSON.stringify(ship.captain.amendments));
     assert.equal(ship.systems.laser.enabled, false);
     assert.ok(w.time >= 60);
-    assert.ok(!S.observe(w, "b").turnReport.notices.some(n => n.actionId === "hold-fire"));
+    assert.ok(!S.observe(w, "b").turnReport?.notices.some(n => n.actionId === "hold-fire"));
   } finally { S.Captains.review = review; B.discard(w); }
 });
 
 test("a real nonterminal blast loss waits for the 60s boundary with an owner-only cause", async () => {
-  const w = S.create(71933, 12, { rulesVersion: 19 });
+  const w = S.create(71933, 12, { rulesVersion: 21 });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.speed = 0; plan.ships = plan.ships.slice(0, 2);
@@ -150,7 +156,7 @@ test("a real nonterminal blast loss waits for the 60s boundary with an owner-onl
   const track = { id: "delivered-target", ownerId: a.id, kind: "track", layer: 0,
     x: b.x, y: b.y, vx: 0, vy: 0, epoch: 480, measurementEpoch: 480, deliveredAt: 480,
     positionSigma: 1, velocitySigma: 0 };
-  w.intel.a.contacts = [track];
+  replaceDeliveredContacts(w, "a", [track]);
   S.applyCommands(w, "a", { groups: [{ shipIds: [a.id], flight: {
     mode: "strike", contactId: track.id, arm: "immediate", horizon: 60 } }] }, { assess: false });
   w.history = {}; w.moduleHistory = {}; S.remember(w);
@@ -170,10 +176,9 @@ test("a real nonterminal blast loss waits for the 60s boundary with an owner-onl
 
 for (const cadence of ["standard", "extended-tactical", "fixed-planning"]) {
   for (const [side, at, expected, kind = "laser"] of [["b", 12, 60], ["a", 20, 60],
-    ["a", 75, cadence === "fixed-planning" ? 85 : 75], ["b", 12, 60, "drive"]]) {
+    ["a", 75, cadence === "fixed-planning" ? 120 : 75], ["b", 12, 60, "drive"]]) {
     test(`${cadence}: ${side}'s ${kind} loss at ${at}s respects severity, batching and the floor`, async () => {
-      const w = deployed(), review = S.Captains.review, ship = w.ships.find(s => s.side === side);
-      w.decisionCadence = cadence;
+      const w = deployed({ decisionCadence: cadence }), review = S.Captains.review, ship = w.ships.find(s => s.side === side);
       await require("../system-battle.js").enter(w, S, [[ship.id]]);
       let happened = false;
       S.Captains.review = async (...args) => {
@@ -188,13 +193,16 @@ for (const cadence of ["standard", "extended-tactical", "fixed-planning"]) {
       assert.equal(w.time, expected);
       const own = S.observe(w, side), other = S.observe(w, side === "a" ? "b" : "a");
       assert.equal(own.rollout.causes[0].at, at, "The original incident epoch survives deferral.");
-      assert.deepEqual(other.rollout.causes.map(c => c.reason), ["other-side-decision"]);
-      assert.deepEqual(other.rollout.deferred, []);
+      if (cadence === "fixed-planning") assert.equal(other.rollout, null);
+      else {
+        assert.deepEqual(other.rollout.causes.map(c => c.reason), ["other-side-decision"]);
+        assert.deepEqual(other.rollout.deferred, []);
+      }
       assert.ok(!JSON.stringify(other.rollout).includes(ship.id));
-      if (at < 60) {
+      if (at < expected) {
         assert.equal(own.rollout.deferred[0].at, at);
         assert.equal(own.rollout.deferred[0].deliveredAt, expected);
-        assert.equal(own.rollout.deferred[0].deferredBy, "minimum-commander-window");
+        assert.equal(own.rollout.deferred[0].deferredBy, at < 60 ? "minimum-commander-window" : "sixty-second-tick");
         assert.equal(Play.situation(Play.commander(own)).notices.rollout.deferred[0].at, at);
       } else assert.deepEqual(own.rollout.deferred, []);
     });
@@ -228,7 +236,7 @@ test("every cadence rejects a 30s commander request with the floor and recovery"
   }
 });
 
-for (const rulesVersion of [19, 20]) for (const tactical of [false, true])
+for (const rulesVersion of [21]) for (const tactical of [false, true])
 test(`rules${rulesVersion} ${tactical ? "tactical" : "strategic"}: severe-loss cascade coalesces at 60s while captains react in-turn`, async () => {
   const w = deployed({ rulesVersion, decisionCadence: "fixed-planning" }), ship = w.ships[0];
   S.Topology.split(w, ship, [ship.inventory.find(m => m.type === "drive").id,
@@ -273,12 +281,12 @@ test(`rules${rulesVersion} ${tactical ? "tactical" : "strategic"}: severe-loss c
   assert.deepEqual(own.turnReport.hardwareLoss.map(m => [m.moduleId, m.after]),
     [...initial.keys()].map(id => [id, 0]), "All lost hardware remains in the own loss ledger.");
   assert.ok(reactions.some(at => at >= 10 && at < 60), `Captain reactions: ${JSON.stringify(reactions)}`);
-  assert.deepEqual(opponent.rollout.notices, []);
+  assert.equal(opponent.rollout, null);
   assert.ok(!JSON.stringify(opponent.rollout).includes(ship.id));
 });
 
 test("simultaneous body fixes and pickups retain distinct identities and original epochs through the floor", () => {
-  const w = deployed({ decisionCadence: "fixed-planning" }), ship = w.ships[0], pending = [];
+  const w = deployed(), ship = w.ships[0], pending = [];
   const notices = [
     ...["planet-1", "planet-2"].map(bodyId => ({ side: "a", reason: "relic-fix", bodyId, at: 10 })),
     ...["cargo-slot-1", "cargo-slot-2"].map(moduleId => ({ side: "a", shipId: ship.id,
@@ -296,9 +304,9 @@ test("unchanged delivered evidence gives identical encounter eligibility despite
   const w = deployed(), [a, b] = w.ships;
   Object.assign(a, { x: 0, y: 0, vx: 0, vy: 0 });
   Object.assign(b, { x: 1000, y: 0, vx: 0, vy: 0 });
-  w.intel.a.contacts = [{ id: "far-delivered", ownerId: a.id, kind: "track", layer: 2,
+  replaceDeliveredContacts(w, "a", [{ id: "far-delivered", ownerId: a.id, kind: "track", layer: 2,
     x: 500000, y: 0, vx: 0, vy: 0, epoch: 0, deliveredAt: 0, receivedAt: 0,
-    positionSigma: 1, velocitySigma: 1 }];
+    positionSigma: 1, velocitySigma: 1 }]);
   const observation = S.observe(w, "a"), near = S.threatPairs(w);
   assert.ok(S.threatPairs(w, false).length, "The original hidden-world counterexample is physically close.");
   Object.assign(b, { x: 100000, vx: 600 });
@@ -307,6 +315,7 @@ test("unchanged delivered evidence gives identical encounter eligibility despite
   assert.deepEqual(S.threatPairs(w), near);
   assert.deepEqual(near, [], "An unrelated far track cannot authorize a close encounter.");
   w.intel.a.contacts[0].x = 1000;
+  replaceDeliveredContacts(w, "a", w.intel.a.contacts);
   assert.deepEqual(S.threatPairs(w), [[a.id]], "Delivered geometry, not an actual opponent identity, seeds entry.");
 });
 
@@ -314,16 +323,19 @@ test("encounter evidence includes delivered relays, propagates age and uncertain
   const w = deployed(), a = w.ships[0];
   Object.assign(a, { x: 0, y: 0, vx: 0, vy: 0 });
   w.time = 10;
-  const c = { id: "relay", kind: "track", layer: 2, x: 40000, y: 0, vx: -3000, vy: 0,
+  const c = { id: "relay", ownerId: a.id, kind: "track", layer: 2, x: 40000, y: 0, vx: -3000, vy: 0,
     epoch: 0, deliveredAt: 10, positionSigma: 1, velocitySigma: 1 };
-  a.receivedIntel = { contacts: { relay: c } };
-  assert.deepEqual(S.threatPairs(w), [[a.id]]);
+  const pairs = () => {
+    replaceDeliveredContacts(w, "a", [c]);
+    return S.threatPairs(w);
+  };
+  assert.deepEqual(pairs(), [[a.id]]);
   c.vx = 0;
-  assert.deepEqual(S.threatPairs(w), []);
+  assert.deepEqual(pairs(), []);
   c.positionSigma = 10000;
-  assert.deepEqual(S.threatPairs(w), [[a.id]]);
+  assert.deepEqual(pairs(), [[a.id]]);
   c.epoch = -181;
-  assert.deepEqual(S.threatPairs(w), [], "A fresh relay does not freshen an old observation.");
+  assert.deepEqual(pairs(), [], "A fresh relay does not freshen an old observation.");
   Object.assign(c, { epoch: 10, x: 100, kind: "bearing" });
   assert.deepEqual(S.threatPairs(w), [], "A bearing supplies no ranged encounter geometry.");
 });
@@ -332,9 +344,9 @@ test("already planned encounter geometry cannot manufacture a new decision when 
   const w = deployed(), [a, b] = w.ships;
   Object.assign(a, { x: 0, y: 0, vx: 0, vy: 0 });
   Object.assign(b, { x: 1000, y: 0, vx: 0, vy: 0 });
-  w.intel.a.contacts = [{ id: "received-track", ownerId: a.id, kind: "track", layer: 2,
+  replaceDeliveredContacts(w, "a", [{ id: "received-track", ownerId: a.id, kind: "track", layer: 2,
     x: 1000, y: 0, vx: 0, vy: 0, epoch: 0, deliveredAt: 0, receivedAt: 0,
-    positionSigma: 1, velocitySigma: 1 }];
+    positionSigma: 1, velocitySigma: 1 }]);
   const far = JSON.parse(JSON.stringify(w));
   far.ships[1].x = 100000;
   assert.deepEqual(S.observe(w, "a"), S.observe(far, "a"));
@@ -449,9 +461,8 @@ test("first own damage and first loss interrupt once per episode and re-arm only
     "At most one own-physical-change cause per side at this boundary; severe escalation remains independent.");
 });
 
-test("fixed planning coalesces own physical notices across internal interrupted windows", async () => {
-  const w = deployed(), ship = w.ships[0], review = S.Captains.review, incidents = [30, 90];
-  w.decisionCadence = "fixed-planning";
+test("fixed planning coalesces minor own physical notices without a mid-window wake", async () => {
+  const w = deployed({ decisionCadence: "fixed-planning" }), ship = w.ships[0], review = S.Captains.review, incidents = [30, 90];
   try {
     S.Captains.review = async (...args) => {
       const result = await review(...args);
@@ -464,15 +475,14 @@ test("fixed planning coalesces own physical notices across internal interrupted 
   } finally { S.Captains.review = review; }
   assert.equal(incidents.length, 0);
   assert.equal(w.time, 600, "Own damage does not create fixed-planning micro-turns.");
-  assert.equal(w.lastAdvance.notices.filter(c => c.reason === "own-physical-change" && c.side === "a").length, 1);
+  assert.equal(S.observe(w, "a").rollout.notices.filter(c => c.reason === "own-physical-change").length, 1);
 });
 
 test("fixed planning stops early once per worsening material own-damage tier, privately and coalesced", async () => {
-  const w = deployed(), ship = w.ships[0], review = S.Captains.review;
-  w.decisionCadence = "fixed-planning";
+  const w = deployed({ decisionCadence: "fixed-planning" }), ship = w.ships[0], review = S.Captains.review;
   const drive = ship.inventory.find(m => m.type === "drive"), capture = ship.inventory.find(m => m.type === "capture");
   const laser = ship.inventory.find(m => m.type === "laser");
-  let incidents = [];
+  let incidents = [], detectedAt;
   S.Captains.review = async (...args) => {
     const result = await review(...args);
     while (incidents.length && w.time >= incidents[0].at) incidents.shift().apply();
@@ -480,26 +490,26 @@ test("fixed planning stops early once per worsening material own-damage tier, pr
   };
   try {
     // A burst: one destroyed module, then more damage inside the coalescing span.
-    incidents = [{ at: 300, apply: () => { drive.hp = 0; } }, { at: 304, apply: () => { laser.hp /= 2; } }];
+    incidents = [{ at: 303, apply: () => { drive.hp = 0; detectedAt = w.time; } }, { at: 307, apply: () => { laser.hp /= 2; } }];
     await S.advance(w, 600);
-    assert.ok(w.time >= 310 - 1e-6 && w.time < 311, `stopped near 310, not ${w.time}`);
-    assert.equal(w.lastAdvance.interrupted, true);
+    assert.equal(w.time, 360);
     const own = S.observe(w, "a").rollout, other = S.observe(w, "b").rollout;
-    assert.deepEqual(own.causes.map(c => [c.reason, c.shipId, c.severity]),
-      [["own-material-damage", ship.id, "hardware-lost"]]);
-    assert.ok(own.notices.some(c => c.reason === "own-material-damage" && c.at >= 300 && c.at < 301));
-    assert.deepEqual(other.causes.map(c => c.reason), ["other-side-decision"], "The opponent learns only the shared boundary.");
+    assert.equal(own.interrupted, true);
+    assert.equal(own.causes.find(c => c.reason === "own-material-damage" && c.shipId === ship.id).severity, "hardware-lost");
+    assert.ok(detectedAt >= 303 && detectedAt < w.time);
+    assert.ok(own.notices.some(c => c.reason === "own-material-damage" && c.at === detectedAt));
+    assert.equal(other, null, "The opponent does not receive a rollout.");
     assert.ok(!JSON.stringify(other).includes("material"));
     // Further damage in the same episode below the next 20% tier does not create a micro-turn.
     const resumed = w.time;
     incidents = [{ at: resumed + 20, apply: () => { laser.hp -= 1; } }];
     await S.advance(w, 600);
-    assert.ok(Math.abs(w.time - resumed - 600) < 1e-6, "Equal severity in the same episode waits for the boundary.");
+    assert.equal(w.time, 600, "Equal severity in the same episode waits for the grid.");
     // A new damage episode after quiet re-arms.
     incidents = [{ at: w.time + 100, apply: () => { laser.hp = 0; } }];
     const third = w.time;
     await S.advance(w, 600);
-    assert.ok(w.time > third + 100 && w.time <= third + 140, "A new episode's first hardware loss stops the window.");
+    assert.equal(w.time, third + 120, "A new episode's first hardware loss wakes the commander on the next tick.");
     assert.equal(S.observe(w, "a").rollout.causes[0].reason, "own-material-damage");
     // Worsening into the next 20% hardware-HP tier of that episode stops again.
     const fourth = w.time;
@@ -544,17 +554,20 @@ test("G18 severe own losses upgrade a minor destruction before the floor, privat
     assert.equal(cause.at, severeAt);
     if (failure !== "hp-tier") assert.ok(cause.criticalCapabilitiesLost.includes(failure === "all-drives" ? "drive" : "capture"));
     assert.ok(own.deferred.some(c => c.severeLoss && c.at === severeAt && c.deliveredAt === 60));
-    assert.deepEqual(opponent.causes.map(c => c.reason), ["other-side-decision"]);
-    assert.deepEqual(opponent.deferred, []);
+    if (decisionCadence === "fixed-planning") assert.equal(opponent, null);
+    else {
+      assert.deepEqual(opponent.causes.map(c => c.reason), ["other-side-decision"]);
+      assert.deepEqual(opponent.deferred, []);
+    }
     assert.ok(!JSON.stringify(opponent).includes("criticalCapabilities"));
     const resume = w.time;
     await S.advance(w, duration);
-    assert.equal(w.time, resume + duration, "The same loss cannot repeatedly create short turns.");
+    assert.equal(w.time, decisionCadence === "fixed-planning" ? 600 : resume + duration,
+      "The same loss cannot repeatedly create short turns.");
   }
 });
 test("a capture hull's own drive burnout stops fixed planning without revealing its cause to the opponent", async () => {
-  const w = deployed(), ship = w.ships[0], review = S.Captains.review;
-  w.decisionCadence = "fixed-planning";
+  const w = deployed({ decisionCadence: "fixed-planning" }), ship = w.ships[0], review = S.Captains.review;
   const drive = ship.inventory.find(m => m.type === "drive");
   let burnt = false, burntAt;
   S.Captains.review = async (...args) => {
@@ -567,16 +580,14 @@ test("a capture hull's own drive burnout stops fixed planning without revealing 
   };
   try { await S.advance(w, 600); }
   finally { S.Captains.review = review; }
-  assert.equal(w.time, burntAt + 10);
+  assert.equal(w.time, Math.max(60, Math.ceil(burntAt / 60) * 60));
   assert.equal(S.observe(w, "a").turnReport.rollout.causes[0].reason, "drive-burnout");
-  assert.equal(S.observe(w, "b").turnReport.rollout.causes[0].reason, "other-side-decision");
-  const before = w.time;
+  assert.equal(S.observe(w, "b").turnReport, null);
   await S.advance(w, 600);
-  assert.equal(w.time, before + 600, "A previously reported burnout cannot repeatedly interrupt.");
+  assert.equal(w.time, 600, "A previously reported burnout cannot repeatedly interrupt.");
 });
 test("losing capture hardware still interrupts after an earlier same-tier material loss", async () => {
-  const w = deployed(), ship = w.ships[0], review = S.Captains.review;
-  w.decisionCadence = "fixed-planning";
+  const w = deployed({ decisionCadence: "fixed-planning" }), ship = w.ships[0], review = S.Captains.review;
   const laser = ship.inventory.find(m => m.type === "laser"), capture = ship.inventory.find(m => m.type === "capture");
   ship.inventory.push({ ...capture, id: "spare-capture" });
   laser.hp = capture.hp = 1;
@@ -597,15 +608,14 @@ test("losing capture hardware still interrupts after an earlier same-tier materi
     assert.ok(w.time < start + 65);
     const own = S.observe(w, "a").turnReport.rollout.causes;
     assert.ok(own.some(c => c.reason === "own-capture-hardware-lost" && c.moduleIds.includes(capture.id)));
-    assert.equal(S.observe(w, "b").turnReport.rollout.causes[0].reason, "other-side-decision");
+    assert.equal(S.observe(w, "b").turnReport, null);
   } finally { S.Captains.review = review; }
 });
 
 test("ordinary cadence diagnostics use only applicable fields and limits", () => {
-  const w = S.create(1573, 12, { rulesVersion: 19 });
-  w.phase = "planning";
   for (const cadence of ["standard", "extended-tactical"]) for (const mode of ["strategic", "tactical"]) {
-    w.decisionCadence = cadence; w.mode = mode;
+    const w = S.create(1573, 12, { rulesVersion: 21, decisionCadence: cadence });
+    w.phase = "planning"; w.mode = mode;
     const observation = S.observe(w, "a"), schemas = C.forObservation(observation);
     assert.equal(observation.flybyWindows, undefined);
     assert.equal(schemas.command.properties.continueWindows, undefined);
@@ -618,7 +628,8 @@ test("ordinary cadence diagnostics use only applicable fields and limits", () =>
     assert.throws(() => S.validateCommands(w, "a", { duration: max + 1 }), error =>
       error.issues[0].max === max && !error.issues[0].message.includes(mode));
   }
-  w.decisionCadence = "fixed-planning";
+  const w = S.create(1573, 12, { rulesVersion: 21, decisionCadence: "fixed-planning" });
+  w.phase = "planning";
   const observation = S.observe(w, "a"), schemas = C.forObservation(observation);
   assert.ok(schemas.command.properties.continueWindows);
   assert.deepEqual(schemas.command.properties.duration.enum, [600]);
@@ -631,9 +642,9 @@ test("ordinary cadence diagnostics use only applicable fields and limits", () =>
 test("ordinary fixed duration choices track current private flyby eligibility", () => {
     const w = deployed({ decisionCadence: "fixed-planning" }), ship = w.ships.find(s => s.side === "a");
     Object.assign(ship, { layer: 2, x: 0, y: 0, vx: 0, vy: 0 });
-    w.intel.a.contacts.push({ id: "own-delivered-pass", ownerId: ship.id, kind: "track", layer: 2,
+    replaceDeliveredContacts(w, "a", [...w.intel.a.contacts, { id: "own-delivered-pass", ownerId: ship.id, kind: "track", layer: 2,
       x: 4000, y: 0, vx: -50, vy: 0, epoch: 0, measurementEpoch: 0, deliveredAt: 0,
-      observations: 4, positionSigma: 1, velocitySigma: .1 });
+      observations: 4, positionSigma: 1, velocitySigma: .1 }]);
     const choices = side => {
       const observation = S.observe(w, side), view = Play.commander(observation), limits = observation.commandLimits;
       assert.deepEqual(Play.situation(view).limits.durations, limits.durations);
@@ -664,7 +675,7 @@ test("ordinary fixed duration choices track current private flyby eligibility", 
   });
 
 test("reachable contact interrupts identify only the recipient's delivered evidence and public planning limits", async () => {
-  const w = S.create(1573, 12, { rulesVersion: 19 });
+  const w = S.create(1573, 12, { rulesVersion: 21 });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.speed = 0; plan.ships = plan.ships.slice(0, 1);
@@ -711,7 +722,7 @@ test("reachable contact interrupts identify only the recipient's delivered evide
 });
 
 test("ordinary extractor interrupts name own ship, body and condition", () => {
-  const w = S.create(1573, 12, { rulesVersion: 19 });
+  const w = S.create(1573, 12, { rulesVersion: 21 });
   w.ships.push({ id: "a-own", side: "a", inventory: [], extraction: { bodyId: "public-body", status: "working" } });
   const before = S.decisionState(w);
   w.time = 18;
@@ -724,7 +735,7 @@ test("ordinary extractor interrupts name own ship, body and condition", () => {
 });
 
 test("fractional tactical epochs do not falsely report a shorter agreed window", () => {
-  const w = S.create(1573, 12, { rulesVersion: 19 });
+  const w = S.create(1573, 12, { rulesVersion: 21 });
   const start = 484.9663050808154;
   w.time = start + 60;
   S.finishAdvance(w, { time: start, mode: "tactical", requests: { a: 60, b: 60 } },
@@ -737,7 +748,7 @@ test("fractional tactical epochs do not falsely report a shorter agreed window",
 });
 test("fixed planning advises once when a mobile hull's shield reserve depletes under sustained fire", async () => {
   const run = async ({ drives = true } = {}) => {
-    const w = S.create(1573, 12, { rulesVersion: 19 });
+    const w = S.create(1573, 12, { rulesVersion: 21, decisionCadence: "fixed-planning" });
     for (const side of ["a", "b"]) {
       const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
       // A second mobile hull keeps an immobile shield hull from ending the match.
@@ -748,7 +759,6 @@ test("fixed planning advises once when a mobile hull's shield reserve depletes u
       }
       S.deploy(w, side, plan);
     }
-    w.decisionCadence = "fixed-planning";
     const ship = w.ships[0], shields = ship.inventory.filter(m => m.type === "shield");
     const full = shields[0].shieldCharge;
     assert.ok(full > 0);
@@ -761,19 +771,21 @@ test("fixed planning advises once when a mobile hull's shield reserve depletes u
     };
     const reasons = [];
     while (w.time < 600 && w.phase !== "complete") {
-      await S.advance(w, 600 - w.time); reasons.push(...w.lastAdvance.causes.map(c => c.reason)); if (drives) break;
+      await S.advance(w, 600);
+      reasons.push(...(S.observe(w, "a").rollout?.causes ?? []).map(c => c.reason));
+      if (drives) break;
     }
     return { w, ship, reasons };
   };
   const review = S.Captains.review;
   try {
     const { w, ship } = await run();
-    assert.ok(w.time >= 120 && w.time <= 150, `stopped near the depletion, not ${w.time}`);
-    const own = S.observe(w, "a").turnReport.rollout.causes, other = S.observe(w, "b").turnReport.rollout.causes;
+    assert.ok(w.time === 120 || w.time === 180, `stopped on the first tick with delivered depletion, not ${w.time}`);
+    const own = S.observe(w, "a").turnReport.rollout.causes, other = S.observe(w, "b").turnReport;
     const cause = own.find(c => c.reason === "own-shield-depleting");
     assert.ok(cause && cause.shipId === ship.id && cause.shieldFraction <= .25 && cause.operationalDrives === 2);
     assert.match(cause.message, /not an order/);
-    assert.deepEqual(other.map(c => c.reason), ["other-side-decision"]);
+    assert.equal(other, null);
     assert.ok(!JSON.stringify(other).includes("shield"));
     // The commander decision projection summarizes own shield state compactly.
     const decision = Play.decisionSituation(Play.commander({ matchId: "test", ...S.observe(w, "a") }));
@@ -786,9 +798,8 @@ test("fixed planning advises once when a mobile hull's shield reserve depletes u
     assert.equal(decision.window.causes[0].reason, "own-shield-depleting");
     assert.ok(!JSON.stringify(Play.decisionSituation(Play.commander({ matchId: "test", ...S.observe(w, "b") }))).includes("own-shield"));
     // Remaining depleted does not re-interrupt until the reserve recovers above 50%.
-    const resumed = w.time;
     await S.advance(w, 600);
-    assert.ok(Math.abs(w.time - resumed - 600) < 1e-6, "A disarmed depletion advisory waits for recovery.");
+    assert.equal(w.time, 600, "A disarmed depletion advisory waits for recovery.");
     // Without working propulsion the hull cannot withdraw; no advisory stops the window.
     const immobile = await run({ drives: false });
     assert.ok(immobile.w.time >= 600 - 1e-6 && !immobile.reasons.includes("own-shield-depleting"), immobile.reasons.join());

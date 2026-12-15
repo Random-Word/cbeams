@@ -4,8 +4,11 @@ const S = require("../system-model.js"), C = require("../captain-model.js");
 const O = require("../captain-orders.js"), F = require("../fleet-intelligence.js");
 const Commands = require("../play-commands.js"), Aid = require("../captain-mutual-aid.cjs");
 const B = require("../system-battle.js");
+// The journal mixes mutual-aid actions and officer decisions. Supply the
+// recorded strategy as the service does, rather than inferring it from rows.
+const recordedStrategy = { id: C.algorithms.id, version: C.algorithms.version, builtin: true };
 
-function fixture({ params = {}, rulesVersion = 19, distance = 600, inward = 8, altitude = 1100 } = {}) {
+function fixture({ params = {}, rulesVersion = 21, distance = 600, inward = 8, altitude = 1100 } = {}) {
   const w = S.create(1573, 12, { rulesVersion });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
@@ -55,7 +58,7 @@ test("mutual-aid forecasts a physical 600km rendezvous, dwell, merged mass and s
     { horizon: 180, requiredKm: 0 });
   assert.equal(plan.feasible, true, JSON.stringify(plan));
   assert.ok(plan.seconds < 110, JSON.stringify(plan));
-  const initial = S.clone(f.w), entries = [];
+  const initial = structuredClone(f.w), entries = [];
   await run(f.w, 180, { record: async rows => {
     for (const row of rows) if (row.act?.kind === "dock") assert.equal(f.ship.docking, undefined, "record before actuation");
     entries.push(...rows);
@@ -69,9 +72,9 @@ test("mutual-aid forecasts a physical 600km rendezvous, dwell, merged mass and s
   assert.equal(S.acceleration(f.ship), .5);
   assert.deepEqual(f.ship.inventory.map(m => m.id).sort(), initial.ships.filter(s => s.side === "a")
     .flatMap(s => s.inventory.map(m => m.id)).sort());
-  const replay = S.clone(initial);
-  await run(replay, 180, { entries, replay: true });
-  assert.equal(C.hash(replay), C.hash(f.w));
+  const replay = structuredClone(initial);
+  await run(replay, 180, { entries, replay: true, recordedStrategy });
+  assert.deepEqual(replay, f.w);
   t.diagnostic(JSON.stringify({ separationKm: 600, relativeSpeedKmS: .25, unrescuedImpactAt: impact.impactAt,
     forecastDockAt: plan.completedAt, actualDockAt: dockedAt, forecastMinClearanceKm: plan.minClearanceKm,
     ratedAccelerationBefore: plan.ratedAcceleration, after: S.acceleration(f.ship), aliveThrough: f.w.time }));
@@ -123,7 +126,7 @@ test("a stranded captain awards only the earliest feasible delivered offer; ties
 });
 
 test("navigation is not distress; zero-drive telemetry uses delayed ordinary friendly radio and never leaks to the opponent", async () => {
-  const f = fixture(), rt = Object.assign(C.createRuntime(), { turn: 0 });
+  const f = fixture({ distance: 2 * S.RULES.lightSpeed }), rt = Object.assign(C.createRuntime(), { turn: 0 });
   await C.review(f.w, S, rt);
   assert.ok(reasons(f).includes("no-legitimate-distress"));
   assert.equal(f.ship.receivedIntel.messages.some(m => m.aid?.kind === "distress"), false);
@@ -167,16 +170,20 @@ test("native tactical rescue records ordinary topology and remains exact after a
   const f = fixture({ altitude: 1600, params: { maxDetourKm: 5000 } });
   S.remember(f.w);
   await B.enter(f.w, S, [[f.ship.id, f.stranded.id]]);
-  const initial = S.clone(f.w), entries = [], options = { record: async rows => entries.push(...rows) };
+  const initial = structuredClone(f.w), entries = [], options = { record: async rows => entries.push(...rows) };
   await run(f.w, 60, options);
   const restored = await require("./helpers/native-boundary.cjs")(f.w);
-  await run(f.w, 180, options); await run(restored, 180);
+  const resumedEntries = [];
+  const start = entries.length;
+  await run(f.w, 180, options);
+  await run(restored, 180, { record: async rows => resumedEntries.push(...rows) });
+  assert.deepEqual(resumedEntries, entries.slice(start));
   assert.equal(f.w.ships.find(s => s.id === f.stranded.id).mergedInto, f.ship.id,
     JSON.stringify(f.w.events.filter(e => e.activity?.id === "mutual-aid").map(e => [e.time, e.shipId, e.activity.reason])));
   assert.ok(f.w.events.some(e => e.type === "groups-merged" && e.rescuerId === f.ship.id));
   assert.deepEqual(restored, f.w);
-  await run(initial, 60, { entries, replay: true });
-  await run(initial, 180, { entries, replay: true });
+  await run(initial, 60, { entries, replay: true, recordedStrategy });
+  await run(initial, 180, { entries, replay: true, recordedStrategy });
   assert.deepEqual(initial, f.w, "native recorded decisions and topology replay provider-free");
 });
 
@@ -199,7 +206,7 @@ test("rescue retains loaded hardware, damage, firing clocks and module missions 
 });
 
 test("mutual-aid supports current v20 friendly bubbles without sharing allied health", async () => {
-  const f = fixture({ rulesVersion: 20, altitude: 1600, params: { maxDetourKm: 5000 } });
+  const f = fixture({ rulesVersion: 21, altitude: 1600, params: { maxDetourKm: 5000 } });
   await run(f.w, 180, { recordProvider() { assert.fail("Mutual aid is deterministic builtin work."); } });
   assert.equal(f.stranded.mergedInto, f.ship.id);
   assert.ok(f.ship.alive);

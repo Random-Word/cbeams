@@ -71,7 +71,7 @@ test("fresh post-pickup sensing reopens a body site so co-located recovered reli
 function fixture() {
   const ship = side => ({ id: side, side, alive: true, layer: 0, x: 1000, y: 0, vx: 10, vy: 0,
     inventory: ["capture", "drive", "laser"].map(type => ({ id: `${side}-${type}`, type, hp: 1 })) });
-  return { phase: "planning", time: 12, rules: { version: 17, outerRadius: 4000 },
+  return { phase: "planning", time: 12, rules: { version: 21, outerRadius: 4000 },
     objectives: { target: 2, total: 3, score: { a: 0, b: 0 } },
     ships: [ship("a"), ship("b")], sites: {}, events: [],
     bodies: [{ id: "star", kind: "star", parentId: null, radius: 10, mu: 1000 }],

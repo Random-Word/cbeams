@@ -1,5 +1,5 @@
 "use strict";
-const { launch } = require("./helpers/browser.cjs");
+const { launch, findMapObject, clearMapSelection, openShipTask } = require("./helpers/browser.cjs");
 const test = require("node:test"), assert = require("node:assert/strict");
 const fs = require("node:fs/promises"), path = require("node:path"), { randomUUID } = require("node:crypto");
 const { createGameServer } = require("../game-server.cjs");
@@ -40,7 +40,114 @@ async function saveMeasurements(measurements, filename) {
   await fs.writeFile(path.join(process.env.SELECTION_SHOTS, filename), JSON.stringify(measurements, null, 2));
 }
 
-test("selected callout docks, stays stable, remembers movement and exposes burn evidence without orders", { skip: !chromium, timeout: 120000 }, async t => {
+test("the command strip clears map objects after pans and can be parked or re-docked",
+  { skip: !chromium, timeout: 60000 }, async t => {
+  const dir = path.resolve(".validation-tmp", `strip-pan-${randomUUID()}`);
+  await fs.mkdir(dir, { recursive: true });
+  const server = createGameServer({ logDir: dir }), errors = [];
+  let browser;
+  try {
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${server.address().port}`;
+    browser = await launch({ chromium });
+    const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
+    page.on("pageerror", e => errors.push(e.message));
+    await page.route("**/fonts/*.woff2", fontRoute);
+    const c = createContext(page, url, dir, "strip-pan", { slow: 0 }); c.url = url;
+    await openMatch(c); await deploy(c); await selectShip(c);
+    const strip = page.locator("#shipCommandCallout"), grip = page.locator("#shipCommandName");
+    const box = () => strip.boundingBox();
+    const geometry = () => page.evaluate(() => {
+      const { state } = window.__systemUI;
+      const { x, y } = document.querySelector("#map").getBoundingClientRect();
+      return state.markers.filter(m => !m.otherLayer &&
+        ["ship", "contact", "cargo", "body", "gateway", "relic", "edge-relic"].includes(m.kind)).map(m =>
+        ({ id: m.id, kind: m.kind, x: x + m.x, y: y + m.y, radius: m.clearance ?? m.radius, selected: state.selected.has(m.id) }));
+    });
+    const covers = (r, m, radius = m.radius) => m.x + radius > r.x && m.x - radius < r.x + r.width &&
+      m.y + radius > r.y && m.y - radius < r.y + r.height;
+    const clear = async r => assert.deepEqual((await geometry()).filter(m => covers(r, m)), [], "strip covers no map objects");
+    const objectAt = (kind, id, x, y) => page.evaluate(({ kind, id, x, y }) => {
+      const { state, transform, draw } = window.__systemUI, map = document.querySelector("#map").getBoundingClientRect();
+      const location = transform().world({ x: x - map.x, y: y - map.y });
+      if (kind === "gateway") {
+        const sample = state.view.gateways.find(g => g.layer === state.layer);
+        state.view.gateways.push({ ...sample, id, ...location });
+      } else {
+        state.view.contacts.push({ id, kind: "track", layer: state.layer, ...location, vx: 0, vy: 0,
+          epoch: state.view.time, deliveredAt: state.view.time, ownerId: [...state.selected][0], stale: true, positionSigma: 100 });
+      }
+      draw();
+    }, { kind, id, x, y });
+    const pan = async (x, y, dy) => {
+      await page.mouse.move(x, y);
+      assert.equal(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.id, { x, y }), "map");
+      await page.mouse.down();
+      await page.mouse.move(x, y + dy, { steps: 5 });
+    };
+    await t.test("the strip is stationary during real mouse pans and clears objects on release or cancellation", async () => {
+      await page.locator("#map").focus();
+      for (const cancel of [false, true]) {
+        const old = await box(), hull = (await geometry()).find(m => m.kind === "ship" && m.selected);
+        const dy = hull.y < 540 ? 220 : -220, kind = cancel ? "gateway" : "contact", id = `panned-${kind}`;
+        await objectAt(kind, id, old.x + old.width / 2, old.y + old.height / 2 - dy);
+        assert.deepEqual(await box(), old);
+        await pan(1550, 620, dy);
+        await page.waitForFunction(({ id, y }) => window.__systemUI.state.markers.some(m =>
+          m.id === id && Math.abs(m.y - y) < 1), { id, y: old.y + old.height / 2 });
+        assert.deepEqual(await box(), old, "the strip must not follow the pointer during panning");
+        assert.ok(covers(old, (await geometry()).find(m => m.id === id)));
+        if (cancel) await page.locator("#map").dispatchEvent("pointercancel");
+        else await page.mouse.up();
+        const next = await box();
+        assert.notDeepEqual(next, old, "pan completion must redraw without another input");
+        await clear(next);
+        if (cancel) await page.mouse.up();
+      }
+      const old = await box();
+      await objectAt("gateway", "obstructed-strip", old.x + old.width / 2, old.y + old.height / 2);
+      assert.notDeepEqual(await box(), old, "new map objects invalidate a cached automatic position without moving the camera");
+      await clear(await box());
+    });
+    await t.test("dragging the ship name parks the strip through pan and zoom, and K resumes and cycles docking without a socket", async () => {
+      const old = await box(), title = await grip.boundingBox();
+      const dx = old.x > 650 ? -250 : 250, dy = old.y > 440 ? 260 - old.y : 675 - old.y;
+      await page.mouse.move(title.x + title.width / 2, title.y + title.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(title.x + title.width / 2 + dx, title.y + title.height / 2 + dy, { steps: 5 });
+      await page.mouse.up();
+      const parked = await box();
+      assert.ok(Math.abs(parked.x - old.x - dx) <= 1 && Math.abs(parked.y - old.y - dy) <= 1);
+      await pan(1550, 620, -40); await page.mouse.up();
+      assert.deepEqual(await box(), parked);
+      await page.keyboard.press("+");
+      assert.deepEqual(await box(), parked);
+      await page.locator("#shipCommandGrip").focus();
+      await page.keyboard.press("ArrowRight");
+      assert.equal((await box()).x, parked.x + 16);
+      assert.equal(await page.locator("#planning").isVisible(), false);
+      await page.keyboard.press("k");
+      const docked = await box();
+      assert.notDeepEqual(docked, parked);
+      await clear(docked);
+      await page.keyboard.press("k");
+      assert.notDeepEqual(await box(), docked, "a second press cycles to another clear spot");
+      await clear(await box());
+      assert.equal(await page.locator("#planning").isVisible(), false);
+      if (process.env.SELECTION_SHOTS) {
+        await fs.mkdir(process.env.SELECTION_SHOTS, { recursive: true });
+        await page.screenshot({ path: path.join(process.env.SELECTION_SHOTS, "strip-redocked.png") });
+      }
+    });
+    assert.deepEqual(errors, []);
+  } finally {
+    if (browser) await browser.close();
+    await new Promise(resolve => server.close(resolve));
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("selected socket docks, stays stable during editing and exposes burn evidence without issuing orders", { skip: !chromium, timeout: 120000 }, async t => {
   const dir = path.resolve(".validation-tmp", `selection-${randomUUID()}`);
   await fs.mkdir(dir, { recursive: true });
   const server = createGameServer({ logDir: dir });
@@ -70,7 +177,7 @@ test("selected callout docks, stays stable, remembers movement and exposes burn 
       await page.locator("#map").focus();
     });
     await deploy(c); await selectShip(c);
-    const rect = () => page.locator(".planner").boundingBox();
+    const rect = () => page.locator("#planning").boundingBox();
     const selection = () => page.evaluate(() => JSON.stringify([...window.__systemUI.state.selected]));
     const draft = () => page.evaluate(() => JSON.stringify(window.__systemUI.state.groups));
     const measurements = [], shot = async name => {
@@ -81,27 +188,32 @@ test("selected callout docks, stays stable, remembers movement and exposes burn 
       }
     };
     await t.test("unavailable missions retain focusable controls, all tooltip reasons, and no mutation", async () => {
-      const button = page.locator('[data-mission="capture"]'), before = await draft(), selected = await selection();
+      const before = await draft(), selected = await selection();
+      await page.click("#shipOrders");
+      const button = page.locator('[data-context-action="capture-orders"]');
       assert.equal(await button.isVisible(), true);
       assert.equal(await button.getAttribute("aria-disabled"), "true");
       await button.focus();
-      assert.match(await page.locator("#instrument-tip").textContent(), /require layer 0/);
-      assert.match(await button.getAttribute("aria-description"), /require layer 0/);
+      assert.match(await page.locator('[role="menu"] .menu-detail').textContent(), /requires layer 0/);
+      assert.match(await button.getAttribute("aria-description"), /requires layer 0/);
       await button.press("Enter");
       assert.equal(await draft(), before); assert.equal(await selection(), selected);
-      assert.equal(await page.locator("#planning p:not([id]),#moduleTopology>small:not([id])").count(), 0);
-      await page.click("#systemSettings > summary");
+      await page.keyboard.press("Escape");
+      await openShipTask(page, "sensor");
       const effect = page.locator("#effect");
       assert.equal(await effect.isVisible(), false, "no deception settings without a deceiver");
-      await page.click("#systemSettings > summary");
+      await page.click("#closeSocket");
       await page.locator("#map").focus();
     });
-    await t.test("one near-hull callout includes modules; brackets remain centroid-centered through zoom", async () => {
+    await t.test("the near-hull command strip anchors the module socket; brackets stay centered through zoom", async () => {
+      await openShipTask(page, "regroup");
       await shot("callout-coast");
       assert.equal(await page.locator(".planner #regroupClusters [data-cluster]").count(), 1);
-      const box = await rect(), hull = await c.mapPoint("a-1");
-      assert.ok(Math.hypot(Math.max(box.x - hull.x, hull.x - box.x - box.width, 0),
-        Math.max(box.y - hull.y, hull.y - box.y - box.height, 0)) <= 80);
+      const box = await rect(), hull = await c.mapPoint("a-1"), strip = await page.locator("#shipCommandStrip").boundingBox();
+      assert.ok(Math.hypot(Math.max(strip.x - hull.x, hull.x - strip.x - strip.width, 0),
+        Math.max(strip.y - hull.y, hull.y - strip.y - strip.height, 0)) <= 80, JSON.stringify({ strip, hull }));
+      assert.equal(box.x, Math.min(strip.x, page.viewportSize().width - 12 - box.width));
+      assert.equal(box.y < strip.y ? strip.y - (box.y + box.height) : box.y - (strip.y + strip.height), 8);
       for (const factor of [1, 1.5, 2 / 3]) {
         if (factor !== 1) { await page.locator("#map").focus(); await c.press(factor > 1 ? "+" : "-"); }
         assert.ok(await page.evaluate(() => {
@@ -115,8 +227,8 @@ test("selected callout docks, stays stable, remembers movement and exposes burn 
         }));
       }
     });
-    await page.click('[data-mission="sequence"]');
     await page.locator("#map").focus(); await c.press("n"); await c.ready();
+    await openShipTask(page, "flight");
     await page.click("#fitFlight"); await page.waitForTimeout(300);
     await shot("callout-burn");
     await t.test("automatic docking clears complete sparse draft segments and handles", async () => {
@@ -131,20 +243,36 @@ test("selected callout docks, stays stable, remembers movement and exposes burn 
       assert.ok(safe, "callout must clear actual path segments, not only endpoints");
     });
     await t.test("editing focus and vector drags never relocate the callout", async () => {
-      await page.focus("#legDuration"); const before = await rect();
+      await page.focus("#mapBurnDuration"); const before = await rect();
       await page.keyboard.press("ArrowRight"); await c.ready();
       assert.deepEqual(await rect(), before);
       const h = await c.marker("leg-vector");
+      assert.equal(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.id, h), "map",
+        "the vector handle is reachable before dragging");
+      const tip = await page.evaluate(({ origin, x, y }) => {
+        const map = document.querySelector("#map"), planner = document.querySelector("#planning").getBoundingClientRect();
+        return Array.from({ length: 16 }, (_, i) => i * Math.PI / 8).map(angle => ({
+          x: origin.x + 124 * Math.cos(angle), y: origin.y + 124 * Math.sin(angle),
+        })).find(p => document.elementFromPoint(p.x, p.y) === map && Math.hypot(p.x - x, p.y - y) > 25 &&
+          (p.x + 16 < planner.left || p.x - 16 > planner.right || p.y + 16 < planner.top || p.y - 100 > planner.bottom));
+      }, h);
+      assert.ok(tip, "the vector can be dragged clear of the socket");
       await page.mouse.move(h.x, h.y); await page.mouse.down();
-      await page.mouse.move(h.origin.x + 70, h.origin.y - 70, { steps: 6 });
-      assert.deepEqual((await rect()).x, before.x); assert.deepEqual((await rect()).y, before.y);
-      assert.ok(await page.evaluate(() => {
-        const ui = window.__systemUI, h = ui.state.markers.find(m => m.kind === "leg-vector"),
-          r = document.querySelector(".planner").getBoundingClientRect();
-        return h.x + 12 < r.left || h.x - 12 > r.right || h.y + 12 < r.top || h.y - 12 > r.bottom;
-      }), "the active thrust handle stays on the map throughout the vector gesture");
-      assert.ok(await page.evaluate(() => window.__systemUI.state.labelBounds.some(l => /% · .*°/.test(l.text))));
-      await page.mouse.up(); await c.ready();
+      try {
+        await page.mouse.move(tip.x, tip.y, { steps: 6 });
+        await page.waitForFunction(({ x, y }) => {
+          const handle = window.__systemUI.state.markers.find(m => m.kind === "leg-vector");
+          return handle && Math.hypot(handle.x - x, handle.y - y) < 2;
+        }, tip, { timeout: 5000 });
+        assert.deepEqual((await rect()).x, before.x); assert.deepEqual((await rect()).y, before.y);
+        assert.ok(await page.evaluate(() => {
+          const ui = window.__systemUI, h = ui.state.markers.find(m => m.kind === "leg-vector"),
+            r = document.querySelector(".planner").getBoundingClientRect();
+          return h.x + 12 < r.left || h.x - 12 > r.right || h.y + 12 < r.top || h.y - 12 > r.bottom;
+        }), "the active thrust handle stays on the map throughout the vector gesture");
+        assert.ok(await page.evaluate(() => window.__systemUI.state.labelBounds.some(l => /% · .*°/.test(l.text))));
+      } finally { await page.mouse.up(); }
+      await c.ready();
       assert.equal(await page.evaluate(() => window.__systemUI.state.labelBounds.some(l => /^v .*km\/s|% · .*°/.test(l.text))), false);
     });
     await t.test("burn hover and keyboard focus expose one concise card without selection or order changes", async () => {
@@ -156,18 +284,25 @@ test("selected callout docks, stays stable, remembers movement and exposes burn 
         return p;
       });
       await page.mouse.move(segment.x, segment.y);
+      assert.equal(await page.locator("#burnTooltip").isVisible(), false, "Flight already shows the active burn");
+      await page.focus("#flightLegs [data-leg='0']");
+      assert.equal(await page.locator("#burnTooltip").isVisible(), false);
+      await page.click("#closeSocket");
+      const annotation = page.locator("#burnAnnotation");
+      await annotation.hover();
       await page.waitForSelector("#burnTooltip", { state: "visible" });
       assert.match(await page.textContent("#burnTooltip"), /Start.*Duration.*Thrust.*Acceleration.*Course.*Propulsive/s);
       assert.deepEqual([await selection(), await draft()], before);
       await shot("burn-hover");
       await page.mouse.move(1600, 400);
-      await page.focus("#flightLegs [data-leg='0']");
+      await page.keyboard.press("Tab");
+      await annotation.focus();
       assert.equal(await page.locator("#burnTooltip").isVisible(), true);
       assert.deepEqual([await selection(), await draft()], before);
       await page.locator("#map").focus();
     });
     await t.test("pie paints the same fraction as the edited thrust", async () => {
-      await page.click("#flightReadout"); await page.fill('[data-leg-field="power"]', "0.65");
+      await openShipTask(page, "flight"); await page.fill("#mapBurnPower", "65");
       await c.ready(); await page.keyboard.press("Escape"); await c.ready();
       const pie = await page.evaluate(() => window.__systemUI.state.burnPies[0]);
       assert.equal(pie.power, .65);
@@ -179,38 +314,13 @@ test("selected callout docks, stays stable, remembers movement and exposes burn 
       }, pie);
       assert.ok(pixels.filled[0] > pixels.empty[0] + 50, "65% amber sector must visibly differ from its empty sector");
     });
-    await t.test("drag offset survives reselection and camera movement; re-dock and D restore auto placement", async () => {
-      const before = await rect(), grip = await page.locator("#selectionGrip").boundingBox();
-      const dragX = before.x < 640 ? -100 : 100;
-      await c.drag({ x: grip.x + grip.width / 2, y: grip.y + grip.height / 2 },
-        { x: grip.x + grip.width / 2 + dragX, y: grip.y + grip.height / 2 + 60 });
-      const moved = await rect();
-      assert.ok(Math.abs(moved.x - before.x - dragX) < 2);
-      const offset = await page.evaluate(() => { const p = window.__systemUI.state.plannerPlacement; return { dx: p.dx, dy: p.dy }; });
-      await shot("callout-dragged");
-      const tether = await page.evaluate(() => window.__systemUI.state.calloutLeader);
-      assert.ok(tether?.gap > 48, "a manually separated callout has a visible leader");
-      const pixel = await page.evaluate(line => {
-        const ctx = document.querySelector("#map").getContext("2d"), dpr = devicePixelRatio;
-        return [...ctx.getImageData(Math.round((line.from.x + line.to.x) / 2 * dpr),
-          Math.round((line.from.y + line.to.y) / 2 * dpr), 1, 1).data];
-      }, tether);
-      assert.ok(pixel[1] > 20, "the leader is painted on the real canvas, not only recorded as geometry");
-      const handle = await c.marker("leg-vector");
-      await page.mouse.move(handle.x, handle.y); await page.mouse.down();
-      await page.mouse.move(handle.x + 5, handle.y - 5);
-      assert.equal(await page.evaluate(() => window.__systemUI.state.calloutLeader), null, "vector editing suppresses the leader");
-      await page.mouse.up(); await c.ready();
-      await page.click("#clearSelection"); assert.equal(await page.locator(".planner").isVisible(), false);
-      await page.selectOption("#mapObject", "a-1");
-      assert.equal(await page.locator(".planner").getAttribute("data-docking"), "manual");
-      assert.deepEqual(await page.evaluate(() => { const p = window.__systemUI.state.plannerPlacement; return { dx: p.dx, dy: p.dy }; }), offset);
-      await page.locator("#map").focus(); await c.press("ArrowRight"); await page.waitForTimeout(300);
-      assert.deepEqual(await page.evaluate(() => { const p = window.__systemUI.state.plannerPlacement; return { dx: p.dx, dy: p.dy }; }), offset);
-      await page.click("#redockSelection");
-      assert.equal(await page.locator(".planner").getAttribute("data-docking"), "auto");
-      const a = await rect(); await page.locator("#map").focus(); await c.press("d");
-      assert.notDeepEqual(await rect(), a);
+    await t.test("closing the socket and reselecting does not move drafts between hulls", async () => {
+      const before = await draft();
+      await clearMapSelection(page); assert.equal(await page.locator("#planning").isVisible(), false);
+      await findMapObject(page, "a-1");
+      await openShipTask(page, "flight");
+      assert.equal(await draft(), before);
+      await shot("callout-reselected");
     });
     await t.test("off-screen parking and group selection stay bounded", async () => {
       await page.locator("#map").focus();
@@ -219,23 +329,31 @@ test("selected callout docks, stays stable, remembers movement and exposes burn 
       let box = await rect();
       assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= 1920 && box.y + box.height <= 1080);
       assert.ok((await c.mapPoint("a-1")).x < 0, "selection is genuinely outside the viewport");
-      assert.ok(box.x <= 9, "off-screen selection parks at its nearest edge");
-      assert.equal(await page.locator("#selectionLocator").isVisible(), true);
+      assert.ok(box.x <= 9, `off-screen selection parks at its nearest edge: ${JSON.stringify({ socket: box,
+        strip: await page.locator("#shipCommandStrip").boundingBox() })}`);
       await shot("callout-edge");
       await page.click("#fitSelection");
-      await page.click("#setupOptions > summary");
-      await page.locator("#setupOptions details > summary").click();
       const escortId = await page.evaluate(() => window.__systemUI.state.view.own.find(ship => !ship.modules.capture).id);
-      await page.check(`[data-ship="${escortId}"]`);
-      await page.click("#setupOptions > summary");
+      await page.keyboard.down("Shift");
+      try {
+        const escort = await c.mapPoint(escortId), isMap = await page.evaluate(p =>
+          document.elementFromPoint(p.x, p.y) === document.getElementById("map"), escort);
+        if (isMap) await page.mouse.click(escort.x, escort.y);
+        else {
+          await page.locator("#openLayerDetails").click();
+          await page.locator(`#fleetPopover [data-fleet-ship="${escortId}"]`).click({ modifiers: ["Shift"] });
+          await page.locator("#closeFleetPopover").click();
+        }
+      } finally { await page.keyboard.up("Shift"); }
       assert.equal(await page.evaluate(() => window.__systemUI.state.selected.size), 2);
       await page.click("#fitSelection"); await page.waitForTimeout(300);
+      await openShipTask(page, "flight");
       await shot("callout-group");
       assert.equal(measurements.at(-1).hulls.length, 2, "the group capture frames both selected brackets");
       box = await rect(); assert.ok(box.x + box.width <= 1920 && box.y + box.height <= 1080);
-      const capture = page.locator('[data-mission="capture"]');
-      assert.match(await capture.getAttribute("aria-description"), /require layer 0/);
-      assert.match(await capture.getAttribute("aria-description"), /operational capture hardware/);
+      await page.click("#shipOrders");
+      const capture = page.locator('[data-context-action="capture-orders"]');
+      assert.match(await capture.getAttribute("aria-description"), /requires layer 0/);
     });
     await saveMeasurements(measurements, "overlap-selection.json");
     assert.deepEqual(errors, []);
@@ -280,7 +398,7 @@ test("coast, expanded regroup and orbit callouts retain hull clearance and recov
         await r.page.mouse.move(1700, 850);
         await capture(r, ["regroup-coast", "regroup-transfer", "regroup-expanded"][i]);
       }
-      await r.page.click("#moduleTopology > summary"); await r.page.waitForTimeout(100);
+      await openShipTask(r.page, "regroup");
       await capture(r, "regroup-inventory");
     });
     const orbit = require("./ux/scenarios/orbit-altitude-drag.cjs"), o = await fixture("orbit-clearance");
@@ -290,25 +408,32 @@ test("coast, expanded regroup and orbit callouts retain hull clearance and recov
         await orbit.steps[i].run(o);
         await capture(o, ["orbit-transit", "orbit", "offscreen-ship", "orbit-precision"][i]);
       }
-      assert.equal(await o.page.locator("#selectionLocator").isVisible(), true);
-      assert.match(await o.page.textContent("#selectionLocator"), /L2/);
+      assert.equal(await o.page.locator("#fitSelection").isVisible(), true);
     });
-    await t.test("chevron click and keyboard focus centre the original hull without changing zoom or drafts", async () => {
-      const before = await o.page.evaluate(() => ({ radius: window.__systemUI.state.camera.radius,
+    await t.test("mouse and keyboard recover the original hull without changing drafts", async () => {
+      const { id, layer } = await o.page.evaluate(() => {
+        const { state } = window.__systemUI;
+        const ship = state.view.own.find(s => state.selected.has(s.id));
+        return { id: ship.id, layer: ship.layer };
+      });
+      await findMapObject(o.page, id);
+      await openShipTask(o.page, "flight");
+      const otherLayer = o.page.locator(`#layerStrips [data-layer="${layer === 0 ? 1 : 0}"]`);
+      await otherLayer.click();
+      await o.page.locator("#selectionLocator").waitFor({ timeout: 5000 });
+      const before = await o.page.evaluate(() => ({
         draft: JSON.stringify(window.__systemUI.state.groups), selected: [...window.__systemUI.state.selected] }));
       await o.page.click("#selectionLocator");
       assert.ok(await o.page.evaluate(() => {
         const ui = window.__systemUI, ship = ui.state.view.own.find(s => ui.state.selected.has(s.id)), q = ui.transform().point(ship);
         return ui.state.layer === ship.layer && q.x > 0 && q.x < innerWidth && q.y > 0 && q.y < innerHeight;
       }));
-      assert.deepEqual(await o.page.evaluate(() => ({ radius: window.__systemUI.state.camera.radius,
+      assert.deepEqual(await o.page.evaluate(() => ({
         draft: JSON.stringify(window.__systemUI.state.groups), selected: [...window.__systemUI.state.selected] })), before);
       await capture(o, "recovered-ship");
-      await o.page.locator("#map").focus(); await o.press("0");
-      const radius = await o.page.evaluate(() => window.__systemUI.state.camera.radius);
-      await o.page.focus("#redockSelection");
-      assert.equal(await o.page.evaluate(() => window.__systemUI.state.layer), 2);
-      assert.equal(await o.page.evaluate(() => window.__systemUI.state.camera.radius), radius);
+      await otherLayer.press("Enter");
+      await o.page.locator("#selectionLocator").press("Enter");
+      assert.equal(await o.page.evaluate(() => window.__systemUI.state.layer), layer);
       await hullClearance(o.page, "keyboard-recovered-ship", measurements);
     });
     await saveMeasurements(measurements, "overlap-regroup-orbit.json");

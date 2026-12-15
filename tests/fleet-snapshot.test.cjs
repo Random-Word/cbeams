@@ -4,7 +4,7 @@ const F = require("../fleet-intelligence.js");
 function fixture() {
   const ships = ["a-1", "a-2", "b-1"].map(id => ({ id, side: id[0], receivedIntel: {} }));
   ships.forEach(F.ensure);
-  return { rulesVersion: 19, time: 30, ships, intel: { a: { contacts: [] }, b: { contacts: [] } } };
+  return { rulesVersion: 21, time: 30, ships, intel: { a: { contacts: [] }, b: { contacts: [] } } };
 }
 test("immutable retained records isolate receiver publications and stored evidence", () => {
   const w = fixture(), [a, b, enemy] = w.ships;
@@ -49,7 +49,7 @@ test("survey publications share retained records and replace only after a fusion
 });
 test("shared private estimator containers revise without mutating admitted survey records", () => {
   const S = require("../system-model.js"), w = fixture(), [ship, peer] = w.ships;
-  w.rulesVersion = 20;
+  w.rulesVersion = 21;
   for (const hull of w.ships) Object.assign(hull, { x: 0, y: 0, inventory: [{ hp: 1 }] });
   F.settleBubbles(w);
   const tracklet = { observerId: ship.id, rays: [{ receivedAt: 10, spectrum: [1, 2] }] };
@@ -101,6 +101,7 @@ test("receipt-list revisions retain old snapshots across append and capped evict
   for (let id = 1; id <= 1024; id++) send(id);
   const first = F.snapshot(ship);
   assert.equal(F.snapshot(ship).bearings, first.bearings);
+  F.editRecordList(F.ensure(ship).bearings, rows => rows.shift());
   send(1025);
   const next = F.snapshot(ship);
   assert.notEqual(first.bearings, next.bearings);
@@ -111,7 +112,7 @@ test("receipt-list revisions retain old snapshots across append and capped evict
 });
 test("fusion replaces bound survey roots while retaining immutable prior publications and scalar facets", () => {
   const w = fixture(), [ship, local] = w.ships;
-  w.rulesVersion = 20;
+  w.rulesVersion = 21;
   for (const hull of w.ships) Object.assign(hull, { x: 0, y: 0, inventory: [{ hp: 1 }] });
   F.settleBubbles(w);
   const picture = F.ensure(ship);
@@ -130,7 +131,7 @@ test("fusion replaces bound survey roots while retaining immutable prior publica
 test("versioned same-length replacement publishes frozen stored messages and operations", t => {
   const flags = require("../dev-flags.cjs").devFlags, previous = flags.checks;
   flags.checks = true; t.after(() => { flags.checks = previous; });
-  for (const rulesVersion of [19, 20]) {
+  for (const rulesVersion of [21]) {
     const w = fixture(), ship = w.ships[0];
     w.rulesVersion = rulesVersion;
     const send = (id, kind, data) => F.receive(w, ship,
@@ -169,7 +170,7 @@ test("bubble merges skip only immediately repeated aliased containers, matching 
     const ships = ["a-1", "a-2", "a-3", "b-1"].map(id => ({ id, side: id[0], receivedIntel: {},
       x: id === "a-3" ? 1e7 : id === "b-1" ? -1e7 : 0, y: 0, inventory: [{ hp: 1 }] }));
     ships.forEach(Fleet.ensure);
-    const w = { rulesVersion: 20, time: 30, ships, intel: { a: { contacts: [] }, b: { contacts: [] } } };
+    const w = { rulesVersion: 21, time: 30, ships, intel: { a: { contacts: [] }, b: { contacts: [] } } };
     Fleet.settleBubbles(w);
     const send = (ship, id, kind, data) => Fleet.receive(w, ship, { id, kind, originId: ship.id, observedAt: 10, sentAt: 11,
       data: { receivedAt: 10, ...data } }, { arrivedAt: 12, availableAt: 13 });

@@ -1,4 +1,7 @@
 "use strict";
+const recoverableFlightIssues = new Set([
+  "GUIDANCE_NOT_CONVERGED", "GUIDANCE_INPUT_UNAVAILABLE", "PREDICTED_GOAL_TIMEOUT", "PREDICTED_SURFACE_IMPACT",
+]);
 function decide(observation, validate) {
   if (observation.phase === "deployment") return { phase: "deployment", plan: observation.plan };
   const o = observation, groups = [], carrier = o.own.find(s => s.carryingRelic && s.alive), fix = o.relic.fix;
@@ -54,13 +57,14 @@ function decide(observation, validate) {
   }
   const command = { duration: o.commandLimits?.defaultDuration ?? 900, groups,
     continue: o.own.filter(s => s.alive && s.inventory.some(m => m.hp > 0) && !groups.some(g => g.shipIds.includes(s.id))).map(s => s.id) };
-  if (validate) {
-    try { validate(command); }
+  if (validate) for (;;) {
+    try { validate(command); break; }
     catch (error) {
       if (error.code !== "INVALID_COMMAND" || !error.issues?.length ||
-        error.issues.some(issue => issue.code !== "PREDICTED_SURFACE_IMPACT" || !issue.shipId)) throw error;
+        error.issues.some(issue => !recoverableFlightIssues.has(issue.code) ||
+          !command.groups.some(group => group.flight.mode !== "coast" && group.shipIds.includes(issue.shipId)))) throw error;
       const unsafe = new Set(error.issues.map(issue => issue.shipId));
-      command.groups = groups.map(group => group.shipIds.some(id => unsafe.has(id)) ?
+      command.groups = command.groups.map(group => group.shipIds.some(id => unsafe.has(id)) ?
         { ...group, flight: { mode: "coast" } } : group);
     }
   }

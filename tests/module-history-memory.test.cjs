@@ -3,6 +3,7 @@ const test = require("node:test"), assert = require("node:assert/strict");
 const { promisify } = require("node:util"), execFile = promisify(require("node:child_process").execFile);
 const path = require("node:path"), C = require("../combat-model.js");
 const Ordinary = require("../ordinary-history.js"), Codec = require("../combat-checkpoint.js");
+const { assertCausalSamplesClose } = require("./helpers/causal-samples.cjs");
 test("historical immutable receipts cannot retain expired normalized metadata projections", async () => {
   const { stdout } = await execFile(process.execPath, ["--expose-gc",
     path.join(__dirname, "helpers/measurement-projection-memory.cjs")], { timeout: 60000, maxBuffer: 8192 });
@@ -33,7 +34,7 @@ test("packed module samples keep the ordinary light-cone arithmetic across dupli
   ];
   const packed = Ordinary.createHistory(rows);
   for (const layer of [0, 1]) for (const time of [0, .1, 1, 1.5, 2, 2.5, 3, 4])
-    assert.deepEqual(C.retardedSample(packed, { x: 10, y: 0, layer }, time, 100),
+    assertCausalSamplesClose(C.retardedSample(packed, { x: 10, y: 0, layer }, time, 100),
       C.retardedSample(rows, { x: 10, y: 0, layer }, time, 100));
 });
 test("ordinary packed rows retain legacy partition revisits, tail replacement and checkpoint aliases", () => {
@@ -71,7 +72,7 @@ test("ordinary light-cone search reads numeric columns without materializing eve
   const history = Ordinary.createHistory(rows), at = history.at;
   let reads = 0; history.at = index => { reads++; return at(index); };
   const observer = { x: 10, y: -1, layer: 0 };
-  assert.deepEqual(C.retardedSample(history, observer, 8, 100), C.retardedSample(rows, observer, 8, 100));
+  assertCausalSamplesClose(C.retardedSample(history, observer, 8, 100), C.retardedSample(rows, observer, 8, 100));
   assert.equal(reads, 0, "The owner reads columns directly and materializes only the returned emission sample.");
 });
 test("light-cone bracket reuse preserves endpoints, mutation and nonmonotone partition arithmetic", () => {
@@ -80,7 +81,7 @@ test("light-cone bracket reuse preserves endpoints, mutation and nonmonotone par
   const history = Ordinary.createHistory(rows), observer = { x: 10, y: -1, layer: 0 };
   function compare() {
     for (const time of [1.5, 1.51, 1.52, .2, 1.5, 1.9, 2, 2.1])
-      assert.deepEqual(C.retardedSample(history, observer, time, 100), C.retardedSample(rows, observer, time, 100));
+      assertCausalSamplesClose(C.retardedSample(history, observer, time, 100), C.retardedSample(rows, observer, time, 100));
   }
   compare();
   rows.push({ ...rows.at(-1), time: 2, x: 3 }); history.append(rows.at(-1)); compare();

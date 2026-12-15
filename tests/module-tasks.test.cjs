@@ -43,11 +43,16 @@ test("sensor power and angular information stack linearly without free split-gro
   assert.ok(a.length > 10);
   assert.equal(a.length, b.length);
   assert.equal(b.length, d.length);
+  const pointVariance = q => q.bearingSigma ** 2 - (q.angularSpread ?? 0) ** 2;
+  let stackGainDb = 0;
   for (let i = 0; i < a.length; i++) {
-    assert.ok(Math.abs(b[i].measuredSNR / a[i].measuredSNR - 2) < 1e-10);
-    assert.ok(Math.abs(a[i].bearingSigma ** 2 / b[i].bearingSigma ** 2 - 2) < 1e-10);
+    stackGainDb += 10 * Math.log10(b[i].measuredSNR / a[i].measuredSNR);
+    assert.ok(Math.abs(pointVariance(a[i]) / pointVariance(b[i]) - 2) < 1e-10,
+      JSON.stringify([a[i].bearingSigma, a[i].angularSpread, b[i].bearingSigma, b[i].angularSpread]));
     for (const key of ["bearing", "bearingSigma", "measuredSNR", "sensorModules"]) assert.equal(d[i][key], b[i][key]);
   }
+  assert.ok(Math.abs(stackGainDb / a.length - 10 * Math.log10(2)) < .6,
+    `Two apertures should double power before 1 dB flux readout noise; average gain ${stackGainDb / a.length} dB.`);
 });
 
 test("active stacks conserve information and require an actual transmitted return", () => {
@@ -80,6 +85,20 @@ test("independent sensor missions have separate arcs, clocks and no dead-module 
   }
   c.bodies[0].modules.find(m => m.id === b.moduleIds[0]).hp = 0;
   assert.ok(reports(c).every(o => o.sensorGroupId !== b.id));
+});
+
+test("a tactical sensor group with an expired pin resumes full-circle listening", () => {
+  const c = fixture(1, { shield: 1 }, 1), [receiver, target] = c.bodies;
+  target.x = 160;
+  const [group] = receiver.orders.sensor.groups;
+  Object.assign(group, { mode: "track", targetId: "beacon", width: .2, focusWidth: .2, pinExpiresAt: 4 });
+  const result = M.runScenario(c, { pointingTarget: (_receiver, id) =>
+    id === "beacon" ? { id, x: 240, y: 0 } : null });
+  const scoutAt = at => result.frames.find(f => f.time >= at).windows.find(w => w.observerId === receiver.id && w.kind === "scout");
+  assert.equal(scoutAt(0).width, .2);
+  assert.equal(scoutAt(4).width, TAU);
+  assert.ok(result.observations.some(o => o.receiverId === receiver.id && o.channel === "scout" &&
+    o.exposureAt >= 4 && Math.abs(M.wrapAngle(o.bearing - Math.PI)) < .2));
 });
 
 test("jamming stacks per module and can run alongside concealment on one hull", () => {

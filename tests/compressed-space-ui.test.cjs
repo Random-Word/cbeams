@@ -1,5 +1,5 @@
 "use strict";
-const { launch } = require("./helpers/browser.cjs");
+const { launch, findMapObject, activeLayer, clearMapSelection, openMapContext, openShipTask, shipOrder } = require("./helpers/browser.cjs");
 const test = require("node:test"), assert = require("node:assert/strict"), fs = require("node:fs/promises"), path = require("node:path");
 const S = require("../system-model.js");
 let chromium;
@@ -32,35 +32,42 @@ test("layer selector, adjacent glyph selection, segmented plots and destructive 
           await route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error: e.message, code: e.code, issues: e.issues }) });
         }
       } else {
-        const name = path.basename(url.pathname), allowed = ["system.html", "system.js", "system.css", "fleet-catalogue.js",
-          "ordinary-rules.js", "ordinary-parameters.js", "tactical-ui.js", "tactical-ui.css", "module-physics.js", "spectral-law.js",
-          "play-commands.js", "play-state.js", "contact-targeting.js", "captain-reflexes.js", "captain-orders.js", "system-formation.js", "pattern-schema.js"];
-        if (!allowed.includes(name)) return route.fulfill({ status: 404, body: "" });
-        let text = await fs.readFile(path.join(__dirname, "..", name), "utf8");
+        const name = path.basename(url.pathname);
+        if (!/^[a-z0-9-]+\.(js|css|html)$/.test(name)) return route.fulfill({ status: 404, body: "" });
+        let text = await fs.readFile(path.join(__dirname, "..", name), "utf8").catch(e => {
+          if (e.code !== "ENOENT") throw e;
+        });
+        if (text == null) return route.fulfill({ status: 404, body: "" });
         if (name === "system.html") text = text.replace('<script src="system.js">', '<script>window.CBEAMS_BUILD={id:"fixture"};</script><script src="system.js">');
         await route.fulfill({ contentType: name.endsWith(".js") ? "text/javascript" : name.endsWith(".css") ? "text/css" : "text/html", body: text });
       }
     });
-    await page.addInitScript(() => localStorage.setItem("cbeams-system-player", JSON.stringify({ matchId: "fixture", side: "a", token: "fixture", url: location.origin })));
+    await page.addInitScript(() => {
+      localStorage.setItem("cbeams-system-player", JSON.stringify({ matchId: "fixture", side: "a", token: "fixture", url: location.origin }));
+      if (!localStorage.getItem("cbeams-system-display"))
+        localStorage.setItem("cbeams-system-display", JSON.stringify({ autoPlayTurns: false }));
+    });
     await page.goto("http://compressed.test/system.html");
     await page.waitForFunction(() => window.__systemUI?.state.view?.phase === "planning" && !window.__systemUI.state.busy);
-    await page.selectOption("#mapObject", "a-1"); await page.click("#fitSelection");
+    await findMapObject(page, "a-1"); await page.click("#fitSelection");
     const drafts = () => page.evaluate(() => JSON.stringify(window.__systemUI.state.groups));
     assert.equal(await drafts(), "[]");
-    await page.selectOption("#mapObject", "gate-0-1-0-0");
+    await findMapObject(page, "gate-0-1-0-0");
     assert.equal(await drafts(), "[]", "selecting the node never arms or seals");
-    assert.match(await page.textContent("#gatewayLabel"), /L0 → L1/);
-    await page.click("#translateNode");
+    const openGateway = () => openMapContext(page, "gate-0-1-0-0", "gateway");
+    await openGateway();
+    await page.locator('[data-context-action="transit"]').click();
     await page.waitForFunction(() => !window.__systemUI.state.previewing && window.__systemUI.state.paths.length);
-    assert.equal(await page.evaluate(() => window.__systemUI.state.groups[0].flight.mode), "translate");
+    assert.equal(await page.evaluate(() => window.__systemUI.state.groups[0].flight.legs[0].mode), "translate");
     assert.ok(await page.evaluate(() => window.__systemUI.state.paths[0].points.some(p => p.layer === 1)));
     const artifacts = path.join(".test-work", "compressed-validation"); await fs.mkdir(artifacts, { recursive: true });
     await page.screenshot({ path: path.join(artifacts, "compressed-gateway-desktop.png") });
+    await openShipTask(page, "flight");
     const beforePlotPanel = await page.locator(".planner").boundingBox();
-    await page.click('[data-mission="sequence"]'); await page.click("#addBurn");
+    await page.click("#addBurn");
     await page.waitForFunction(() => !window.__systemUI.state.previewing && window.__systemUI.state.paths.length);
-    assert.equal(await page.inputValue("#layerSelect"), "1", "new burn editor follows its planned layer");
-    assert.match(await page.textContent("#flightReadout"), /L1/);
+    assert.equal(await activeLayer(page), "1", "new burn editor follows its planned layer");
+    assert.equal(await page.locator("#socketTitle").isVisible(), true);
     const placement = await page.evaluate(before => {
       const s = window.__systemUI.state, node = s.markers.find(m => m.kind === "leg-start" && m.index === s.plot.index);
       const panel = document.querySelector(".planner").getBoundingClientRect();
@@ -72,21 +79,25 @@ test("layer selector, adjacent glyph selection, segmented plots and destructive 
     }, beforePlotPanel);
     assert.ok(placement.valid, `forecast controls retain their edit anchor unless the new geometry needs that space: ${JSON.stringify(placement)}`);
     await page.screenshot({ path: path.join(artifacts, "compressed-plot-desktop.png") });
-    await page.click("#clearOrders");
+    await page.click("#closeSocket");
+    await page.locator('#layerStrips button[data-layer="0"]').click();
+    await page.click("#shipRevert");
+    await findMapObject(page, "gate-0-1-0-0");
     const empty = await drafts();
-    await page.click('[data-mission="crash-translate"]');
+    await shipOrder(page, "crash-translate");
     assert.match(await page.textContent("#crashWarning"), /predicted loss 3 of 5/);
     await page.click("#cancelCrash"); assert.equal(await drafts(), empty, "cancel is non-destructive and creates no draft");
-    await page.click('[data-mission="crash-translate"]'); await page.click("#confirmCrash");
+    await shipOrder(page, "crash-translate");
+    await page.click("#confirmCrash");
     await page.waitForFunction(() => !window.__systemUI.state.previewing && window.__systemUI.state.groups.length);
     assert.equal(await page.evaluate(() => window.__systemUI.state.groups[0].flight.mode), "crash-translate");
     await page.click("#roll");
     await page.waitForFunction(() => window.__systemUI.state.view.own[0].layer === 1 && !window.__systemUI.state.busy);
-    assert.equal(await page.inputValue("#layerSelect"), "1", "selected own translation changes layer predictably");
+    assert.equal(await activeLayer(page), "1", "selected own translation changes layer predictably");
     assert.equal(S.moduleCount(w.ships[0], "drive"), 2);
     assert.equal(await page.evaluate(() => window.__systemUI.state.markers.some(m => m.kind === "body")), false);
     await page.locator("#map").focus(); await page.keyboard.press("2");
-    assert.equal(await page.inputValue("#layerSelect"), "2");
+    assert.equal(await activeLayer(page), "2");
     assert.ok(await page.evaluate(() => window.__systemUI.state.markers.filter(m => m.kind === "gateway").every(m =>
       window.__systemUI.state.view.gateways.some(g => g.id === m.id && g.layer === 2 && g.toLayer === 1))));
     await page.click('[data-layer="1"]'); await page.click("#fitSelection");
@@ -97,7 +108,7 @@ test("layer selector, adjacent glyph selection, segmented plots and destructive 
     await page.click('[data-layer="0"]');
     assert.equal(await page.evaluate(() => window.__systemUI.state.markers.some(m => m.kind === "ship" && m.id === "a-1" && m.otherLayer)), false, "off-layer hulls are absent from the default map");
 
-    await page.click("#clearSelection"); await page.click("#fit");
+    await clearMapSelection(page); await page.click("#fit");
     const baseline = await drafts();
     await page.evaluate(() => {
       const s = window.__systemUI.state, original = s.view.own[0];
@@ -105,6 +116,7 @@ test("layer selector, adjacent glyph selection, segmented plots and destructive 
       s.view.contacts.push({ id: "overview-track", kind: "track", layer: 1, x: -400000, y: 300000, positionSigma: 5000, deliveredAt: s.view.time - 15 });
       window.__systemUI.draw();
     });
+    await page.click("#openLayerDetails");
     await page.click("#allLayers"); await page.mouse.move(600, 30);
     assert.equal(await page.getAttribute("#allLayers", "aria-pressed"), "true");
     const geometry = await page.evaluate(() => {
@@ -124,23 +136,26 @@ test("layer selector, adjacent glyph selection, segmented plots and destructive 
     assert.equal(geometry.endpoints.length, 2);
     assert.ok(geometry.endpoints.every(p => Math.hypot(p.x - geometry.pair.x, p.y - geometry.pair.y) < .001),
       "faded endpoints retain the coincident true scaled anchor");
-    assert.match(await page.getAttribute('[data-layer="1"]', "aria-label"), /1 ranged contact/);
+    assert.match(await page.getAttribute('#layerStrips [data-layer="1"]', "aria-label"), /1 ranged/);
     await page.screenshot({ path: path.join(artifacts, "all-layers-desktop.png") });
     await page.mouse.move(geometry.marker.x, geometry.marker.y); await page.mouse.down();
     await page.mouse.move(geometry.marker.x + 30, geometry.marker.y, { steps:5 }); await page.mouse.up();
-    assert.equal(await page.inputValue("#layerSelect"), "0", "dragging across an off-layer object pans instead of navigating");
+    assert.equal(await activeLayer(page), "0", "dragging across an off-layer object pans instead of navigating");
     const movedMarker = await page.evaluate(() => window.__systemUI.state.fadedMarkers.find(m => m.id === "overview-ally"));
     await page.mouse.click(movedMarker.x, movedMarker.y);
-    assert.equal(await page.inputValue("#layerSelect"), "0");
+    assert.equal(await activeLayer(page), "0");
     assert.equal(await page.evaluate(() => window.__systemUI.state.selected.has("overview-ally")), false);
     assert.equal(await drafts(), baseline, "faded objects never select or change drafts");
     await page.locator("#map").focus(); await page.keyboard.press("l");
     assert.equal(await page.getAttribute("#allLayers", "aria-pressed"), "false");
     await page.click("#setupOptions > summary"); await page.click('[data-open-dialog="displayDialog"]');
-    await page.fill('[data-key="allLayers"]', "k"); await page.locator('[data-key="allLayers"]').press("Tab");
-    await page.keyboard.press("Escape"); await page.locator("#map").focus(); await page.keyboard.press("k");
+    const spare = await page.locator("input[data-key]").evaluateAll(inputs =>
+      [..."zsric"].find(key => !inputs.some(input => input.value.toLowerCase() === key)));
+    assert.ok(spare, "an unused custom layer binding");
+    await page.fill('[data-key="allLayers"]', spare); await page.locator('[data-key="allLayers"]').press("Tab");
+    await page.keyboard.press("Escape"); await page.locator("#map").focus(); await page.keyboard.press(spare);
     assert.equal(await page.getAttribute("#allLayers", "aria-pressed"), "true", "custom binding toggles all layers");
-    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("cbeams-system-display")).keys.allLayers), "k");
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("cbeams-system-display")).keys.allLayers), spare);
     await page.evaluate(() => localStorage.setItem("cbeams-system-display", JSON.stringify({
       overlays: { paths:false, orbits:true, evidence:true },
       keys: { fit:"f", burn:"l", box:"b", paths:"t", orbits:"o", evidence:"i" },

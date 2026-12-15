@@ -259,7 +259,7 @@ async function dryRun({ out, selected = scenarios(), reasoningEffort, precompute
   Date.now = () => 1800000000000;
   try {
     for (const definition of selected) {
-      const row = { id: definition.id, kind: definition.kind, seed: definition.seed, rulesVersion: 18 };
+      const row = { id: definition.id, kind: definition.kind, seed: definition.seed, rulesVersion: 21 };
       for (const model of models) {
         if (model === "decision1" && ["compile", "default"].includes(definition.kind)) continue;
         const capture = await attempt(definition, model, { reasoningEffort, precompute, decisionPrecompute });

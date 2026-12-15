@@ -66,8 +66,7 @@
     shieldHeadingMode: "fixed", shieldHeadingOffset: 0, deceptionMode: "none", deceptionWidth: 2.5,
     deceptionHeading: Math.PI, concealFactor: 0.04, displacement: 0.075,
     jamPower: 5, blastRadius: 12, thrustScale: 1,
-    proximityRange: 0, proximityArmingDelay: 0.5,
-    layout: "legacy", reportLink: "local", trackerMode: "legacy", attackerMode: "coast",
+    layout: "legacy", reportLink: "local", trackerMode: "cv", attackerMode: "coast",
     picketLead: 0.55, picketOffset: 10, picketWidth: 1.4,
     jinkForce: 2.4, jinkDuration: 0.8, jinkInterval: 5,
     coldSignature: 0.3, warmSignature: 0, noDefense: false, replayLag: 12, experimentShield: false,
@@ -137,7 +136,7 @@
       key, label: ({ layout: "Equal-budget deployment", reportLink: "Report transport", trackerMode: "Tracker prediction", attackerMode: "Preplanned maneuver" })[key],
       group: "Pickets & evasion", type: "select", options: ({
         layout: ["legacy", "fleet-only", "warning-picket", "rear-picket", "sensor-relay"],
-        reportLink: ["local", "em", "quantum"], trackerMode: ["legacy", "cv", "gravity"], attackerMode: ["coast", "jink"],
+        reportLink: ["local", "em", "quantum"], trackerMode: ["cv", "gravity"], attackerMode: ["coast", "jink"],
       })[key].map(value => ({ value, label: value })),
     })),
     numeric("picketLead", "Forward fraction of initial approach", "Pickets & evasion", 0.1, 0.9, 0.05, "Placement uses the declared launch corridor, not a runtime contact."),
@@ -166,7 +165,7 @@
     "Missile courses are preplanned against a declared mission ephemeris at scenario construction; no terminal hidden-truth guidance. Optional burns have fixed directions.",
     "Passive bearing contacts cannot determine range. Coded active illumination uses an explicit transmitter activity history and both propagation legs.",
     "Active coded illumination is continuous while its scheduled duty/window is open. Return SNR is an illustrative inverse-square proxy, not a calibrated two-leg radar equation.",
-    "Legacy presets retain alpha-beta tracking. Experimental CV/gravity trackers propagate a four-state Gaussian covariance using analytic central-gravity Jacobians, second-order linear covariance substeps and Joseph measurement updates. They are not multimodal posteriors. Reported scalar sigma is worst-axis position/velocity 1σ, not radial RMS; initial velocity is uninformative. Active XY measurement covariance retains bearing/timing cross terms; random measurement epoch error and cross-time correlations are not modeled.",
+    "CV and gravity trackers propagate a four-state Gaussian covariance using analytic central-gravity Jacobians, second-order linear covariance substeps and Joseph measurement updates. They are not multimodal posteriors. Reported scalar sigma is worst-axis position/velocity 1σ, not radial RMS; initial velocity is uninformative. Active XY measurement covariance retains bearing/timing cross terms; random measurement epoch error and cross-time correlations are not modeled.",
     "Hit probability is an uncalibrated model score. Weakest priority means greatest hypothesized damage from prior launched shots, not private target health.",
     "Controllers use only delivered evidence and declared friendly/mission ephemerides, never enemy truth. Ordinary relay uses a wavefront from the actual sending pose to the moving receiver; quantum removes only report transport, not incoming rays or processing. Delivery/decisions may round to the next integration tick. Remote bearings stay in their source frame, with no range fix or magically local cue.",
     "Experimental trackers replay recent geometrically associated fixes by measurement epoch and deduplicate observation IDs per receiving controller. Data older than the bounded replay anchor is archived and explicitly logged as late, not silently assimilated into the wrong epoch. Track existence scores are separate uncalibrated heuristics.",
@@ -183,7 +182,7 @@
     "Plan-study point costs are provisional, independent of physical mass or damage. Ordered-pack prefix scaling can leave budget unspent; realized expenditure ratios and the 24-attacker cap are explicit. Quantum endpoints are costed in plan studies, unlike legacy picket laboratory ledgers.",
     "Threat utility uses only delivered Gaussian tracks, declared friendly ephemerides and modeled expected outstanding shot energy. Commitments expire after predicted arrival plus a round-trip evidence delay; expiry never asserts a kill. Different controllers do not share private shot commitments.",
     "Weighted-threat samples eligible contacts with a 5% mixture floor using a separate seeded policy RNG. Randomizing target choice does not correct a single-contact coherent angular bias; no adaptive bias correction or aim-spread is claimed.",
-    "Nonlegacy association uses scan-wide sorted innovation edges with one distinct return per contact per source exposure/channel, four-sigma innovation and speed-bounded measurement reachability gates. It is greedy one-to-one, not optimal global assignment or a multimodal tracker. Independent sensors may update the same contact at the same epoch; delayed evidence replays chronologically. The sensor proxy still emits distinct returns for physical bodies even when an actual instrument might not resolve them.",
+    "Association uses scan-wide sorted innovation edges with one distinct return per contact per source exposure/channel, four-sigma innovation and speed-bounded measurement reachability gates. It is greedy one-to-one, not optimal global assignment or a multimodal tracker. Independent sensors may update the same contact at the same epoch; delayed evidence replays chronologically. The sensor proxy still emits distinct returns for physical bodies even when an actual instrument might not resolve them.",
     "Plan targeters hold acquisition/maintenance dwell through a nominal round trip before overdue revisits; held ranged bearings propagate from delivered states. Optical slew dynamics and intra-window resolution are not modeled; duty/window/power physics remain unchanged.",
     "Friendly-fire inhibition protects the full bounded pulse path using declared initial friendly coasting orbits, never remote live poses or kill events. Unknown future friendly burns require delivered authenticated navigation and bounded uncertainty; initial declarations alone cannot guarantee maneuvering-friend safety.",
     "Beam skirts do not terminate a pulse. Each body captures a Gaussian dose once at closest passage, debited from finite residual energy that can reach later bodies. This serial closest-pass approximation preserves energy but does not model transverse shadow holes or full continuous wavefront optics. A 0.05 dose threshold labels hits only, not physical absorption.",
@@ -328,7 +327,7 @@
       velocitySigma: fit.velocitySigma, covariance: fit.covariance },
       projection: contactEstimateFields.map(field => contact[field]) };
   }
-  const estimatorFields = ["_anchor", "_evidence", "_passiveRays", "_crossFix", "_passiveEstimator",
+  const estimatorFields = ["_anchor", "_evidence", "_passiveRays", "_crossFix", "_passiveEstimator", "_passiveConflictEpochs", "_fusionExcluded",
     "_passiveSchedule", "_passiveSeen"];
   function contactEstimator(contact) {
     const source = estimateSource(contact), result = {};
@@ -522,6 +521,127 @@
     const time = (lo + hi) / 2, s = sampleHistoryValue(history, time, undefined, undefined, undefined, bracket);
     return { ...s, epoch: time, delay: receivedAt - time, residual: residual(time) };
   }
+  function indexedHistorySpans(history) {
+    const length = history.length, first = history[0], last = history[length - 1];
+    let index = arrayHistorySpans.get(history);
+    if (index?.length === length && index.first === first && index.last === last) return index.spans;
+    // The array owner appends, replaces the tail or trims the prefix; it never
+    // modifies the kinematics or partition of a published interior row.
+    let from = 0;
+    if (index && index.first === first && length > index.length && history[index.length - 1] === index.last) {
+      from = index.length;
+    } else {
+      index = { first, spans: [] };
+      arrayHistorySpans.set(history, index);
+    }
+    const spans = index.spans;
+    let span = spans[spans.length - 1];
+    for (let i = from; i < length; i++) {
+      const row = history[i], layer = row.layer ?? 0, segment = row.segment ?? 0;
+      if (!span || span.layer !== layer || span.segment !== segment) {
+        spans.push(span = { from: i, to: i, layer, segment, maxSpeed2: 0 });
+      } else {
+        const previous = history[i - 1], dt = row.time - previous.time, dx = row.x - previous.x, dy = row.y - previous.y;
+        if (dt > 0) span.maxSpeed2 = Math.max(span.maxSpeed2, (dx * dx + dy * dy) / (dt * dt));
+        else if (dt !== 0 || dx !== 0 || dy !== 0) span.maxSpeed2 = Infinity;
+        span.to = i;
+      }
+    }
+    index.length = length;
+    index.last = last;
+    return spans;
+  }
+  const arrayHistorySpans = new WeakMap();
+  function arrayHistoryLower(history, from, to, time) {
+    while (from + 1 < to) {
+      const mid = (from + to) >>> 1;
+      if (history[mid].time <= time) from = mid;
+      else to = mid;
+    }
+    return from;
+  }
+  const historyFraction = (a, b, time) => a.time === b.time ? 0 : clamp((time - a.time) / (b.time - a.time), 0, 1);
+  const rowResidual = (row, x, y, at, c) => row.time + Math.hypot(row.x - x, row.y - y) / c - at;
+  function linearResidual(a, b, time, x, y, at, c) {
+    const f = historyFraction(a, b, time);
+    return time + Math.hypot(a.x + (b.x - a.x) * f - x, a.y + (b.y - a.y) * f - y) / c - at;
+  }
+  function arrayLightConeResult(history, lo, hi, time, x, y, at, c, indexed) {
+    const a = history[lo], b = history[hi], f = historyFraction(a, b, time);
+    const rowIndex = f >= 1 - 1e-12 ? hi : lo;
+    const px = a.x + (b.x - a.x) * f, py = a.y + (b.y - a.y) * f;
+    const result = { ...history[rowIndex], time, x: px, y: py,
+      vx: a.vx + (b.vx - a.vx) * f, vy: a.vy + (b.vy - a.vy) * f,
+      epoch: time, delay: at - time, residual: time + Math.hypot(px - x, py - y) / c - at };
+    if (indexed) result.rowIndex = rowIndex;
+    return result;
+  }
+  function bracketArrayLightCone(history, from, to, x, y, at, c, indexed) {
+    let lo = history[from].time, hi = Math.min(at, history[to].time);
+    if (hi < lo) return null;
+    const lower = arrayHistoryLower(history, from, to, lo), upper = arrayHistoryLower(history, from, to, hi);
+    if (linearResidual(history[lower], history[Math.min(lower + 1, to)], lo, x, y, at, c) > 1e-8 ||
+        linearResidual(history[upper], history[Math.min(upper + 1, to)], hi, x, y, at, c) < -1e-8) return null;
+    // Revisited epochs or non-subluminal motion keep the prior bisection choice.
+    for (let i = 0; i < 32; i++) {
+      const mid = (lo + hi) / 2, lower = arrayHistoryLower(history, from, to, mid);
+      if (linearResidual(history[lower], history[Math.min(lower + 1, to)], mid, x, y, at, c) > 0) hi = mid;
+      else lo = mid;
+    }
+    const time = (lo + hi) / 2, lowerIndex = arrayHistoryLower(history, from, to, time);
+    return arrayLightConeResult(history, lowerIndex, Math.min(lowerIndex + 1, to), time, x, y, at, c, indexed);
+  }
+  function segmentLightConeTime(a, b, x, y, at, c) {
+    if (a.time === b.time) return a.time;
+    const dt = b.time - a.time, vx = (b.x - a.x) / dt / c, vy = (b.y - a.y) / dt / c;
+    const range = Math.hypot(a.x - x, a.y - y) / c, available = at - a.time;
+    const A = 1 - vx * vx - vy * vy, B = available + (a.x - x) / c * vx + (a.y - y) / c * vy;
+    // Use the smaller root in a cancellation-resistant form, measured from a.
+    const C = (available - range) * (available + range), denom = B + Math.sqrt(B * B - A * C);
+    const time = a.time + C / denom, end = Math.min(at, b.time);
+    if (A > 1e-12 && time >= a.time && time <= end) return time;
+    let lo = a.time, hi = end;
+    for (let i = 0; i < 52; i++) {
+      const mid = lo + (hi - lo) / 2;
+      if (mid === lo || mid === hi) break;
+      if (linearResidual(a, b, mid, x, y, at, c) > 0) hi = mid;
+      else lo = mid;
+    }
+    return lo + (hi - lo) / 2;
+  }
+  function solveArrayLightCone(history, span, x, y, at, c, indexed) {
+    const { from, to, maxSpeed2 } = span;
+    if (at < history[from].time) return null;
+    if (!(maxSpeed2 < c * c)) return bracketArrayLightCone(history, from, to, x, y, at, c, indexed);
+    const first = rowResidual(history[from], x, y, at, c), last = rowResidual(history[to], x, y, at, c);
+    if (first > 1e-8 || last < -1e-8) return null;
+    let lo = from, hi = to, lowerResidual = first;
+    if (first > 0) {
+      const time = history[from].time;
+      lo = arrayHistoryLower(history, from, to, time);
+      return arrayLightConeResult(history, lo, Math.min(lo + 1, to), time, x, y, at, c, indexed);
+    }
+    if (last <= 0) return arrayLightConeResult(history, Math.max(from, to - 1), to, history[to].time, x, y, at, c, indexed);
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >>> 1, residual = rowResidual(history[mid], x, y, at, c);
+      if (residual <= 0) { lo = mid; lowerResidual = residual; }
+      else hi = mid;
+    }
+    const a = history[lo], b = history[hi];
+    const time = lowerResidual === 0 ? a.time : segmentLightConeTime(a, b, x, y, at, c);
+    return arrayLightConeResult(history, lo, hi, time, x, y, at, c, indexed);
+  }
+  function sampleRetardedHistory(history, receiver, receivedAt, c, indexed = false) {
+    if (!Array.isArray(history) || history.retardedSample) return retardedSample(history, receiver, receivedAt, c);
+    if (!history.length) return null;
+    const spans = indexedHistorySpans(history), layer = receiver.layer ?? 0;
+    let latest = null;
+    for (let i = 0; i < spans.length; i++) if (spans[i].layer === layer) {
+      const sample = solveArrayLightCone(history, spans[i], receiver.x, receiver.y, receivedAt, c, indexed);
+      if (sample && (!latest || sample.epoch > latest.epoch)) latest = sample;
+    }
+    return latest;
+  }
   function activeGeometry(receiver, emitter, bearing, totalDelay, receivedAt, c) {
     const ux = Math.cos(bearing), uy = Math.sin(bearing), dx = receiver.x - emitter.x, dy = receiver.y - emitter.y;
     const length = c * totalDelay, denom = 2 * (length + dx * ux + dy * uy);
@@ -615,7 +735,7 @@
           !Number.isFinite(pauseAt) || pauseAt <= 0 || pauseAt >= config.duration ||
           Math.abs(pauseAt / config.dt - Math.round(pauseAt / config.dt)) > 1e-8) throw new Error("Phase boundary must be a fair-mode integration step before the horizon.");
         const generator = core(config, { pauseAt, playerTeam, guidanceController });
-        const spectralRules = OrdinaryRules.forVersion(config.rulesVersion)?.spectralLaw;
+        const spectralRules = OrdinaryRules.law.spectralLaw;
         let state = "new", paused = null, busy = false;
         async function pump(input, options = {}) {
           if (busy) throw new Error("Encounter is already advancing.");
@@ -693,8 +813,8 @@
     function createInteractiveRun(config, runtime = {}) {
       if (!config.fairMode) throw new Error("Interactive battles require canonical fleet profiles.");
       validateConfig(config);
-      const { dt, moduleHistories, rulesVersion } = config;
-      const spectralRules = OrdinaryRules.forVersion(rulesVersion)?.spectralLaw;
+      const { dt, moduleHistories } = config;
+      const spectralRules = OrdinaryRules.law.spectralLaw;
       // The generator retains its initial registers while paused. Give it only the
       // seedless config and consume the bootstrap inputs through a single owner.
       const control = { ...runtime, entryModuleHistories: moduleHistories, continuous: true, pauseAt: runtime.startTime || 0 },
@@ -824,7 +944,7 @@
     collisionOrder,
     sampleHistory,
     sampleHistoryValue,
-    retardedSample,
+    retardedSample: sampleRetardedHistory,
     activeGeometry,
     beamRadius,
     predictIntercept,

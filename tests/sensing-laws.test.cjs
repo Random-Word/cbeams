@@ -6,13 +6,12 @@ const S = require("../system-model.js"), P = require("../module-physics.js");
 
 const close = (actual, expected, message, tolerance = 1e-9) =>
   assert.ok(Math.abs(actual - expected) <= tolerance * Math.max(1, Math.abs(expected)), `${message}: ${actual} != ${expected}`);
+const closeFlux = (actual, expected, message) =>
+  assert.ok(Math.abs(10 * Math.log10(actual / expected)) < 4, `${message}: ${actual} versus ${expected} (1 dB per readout)`);
 const gain = width => Math.min(8, 2 * Math.PI / Math.max(width, .05));
 
-// These witnesses compare clean received flux across configurations. Rules v20 adds an
-// independent 1 dB flux readout noise (R79, tests/sensing-statistics.test.cjs) and
-// otherwise shares these laws with v19, so the fixtures pin v19.
 function duel(targets, { layer = 2, width = 1.2, schedule = { period: 2, duty: 1, phase: 0 } } = {}) {
-  const w = S.create(70423, 12, { rulesVersion: 19 });
+  const w = S.create(70423, 12, { rulesVersion: 21 });
   for (const side of ["a", "b"]) {
     const plan = S.observe(w, side).plan;
     plan.ships = side === "a" ? targets.map((modules, i) => ({ ...plan.ships[i], modules })) :
@@ -50,7 +49,7 @@ test("jam is weighted per source by receive gain before summation and the ceilin
   const unit = S.SENSOR.jamPower * S.SENSOR.signalScale;
   const noiseFor = position => {
     const w = duel([{ drive: 3 }, { drive: 1, deceiver: 1 }]), [target, jammer] = w.ships;
-    target.x = 1000; jamming(w, jammer, position);
+    target.x = 200; jamming(w, jammer, position);
     return contacts(w);
   };
   const inWindow = noiseFor({ x: 2000 * Math.cos(.3), y: 2000 * Math.sin(.3) });
@@ -63,16 +62,15 @@ test("jam is weighted per source by receive gain before summation and the ceilin
     target(inWindow).measuredSNR * target(inWindow).measuredNoise, "jam enters SNR as 1/(1+J)");
   const own = inWindow.find(c => Math.abs(c.bearing - .3) < .05);
   assert.equal(own.measuredNoise, 1, "home-on-jam removes the jammer's own pooled share");
-  const capped = noiseFor({ x: 1500 * Math.cos(.3), y: 1500 * Math.sin(.3) });
-  assert.ok(unit / 1500 ** 2 * gain(1.2) > S.Spectral.LAW.jamCeiling);
+  const near = 600, capped = noiseFor({ x: near * Math.cos(.3), y: near * Math.sin(.3) });
+  assert.ok(unit / near ** 2 * gain(1.2) > S.Spectral.LAW.jamCeiling);
   assert.equal(target(capped).measuredNoise, 1 + S.Spectral.LAW.jamCeiling, "the ceiling caps the weighted sum");
 });
 
 test("an occluded jammer adds no field under the public-surface occlusion policy", () => {
   const unit = S.SENSOR.jamPower * S.SENSOR.signalScale;
-  const noiseFor = (where, policy = true) => {
+  const noiseFor = where => {
     const w = duel([{ drive: 3 }, { drive: 1, deceiver: 1 }], { layer: 0 }), [target, jammer, receiver] = w.ships;
-    if (!policy) delete w.rules.deceptionOcclusionPolicy;
     const p = S.bodyPose(w.bodies, "planet-1", 30);
     assert.ok(w.bodies.find(b => b.id === "planet-1").radius > 1000, "planet blocks the 3000 km jam line");
     Object.assign(receiver, { x: p.x - 1500, y: p.y });
@@ -85,7 +83,6 @@ test("an occluded jammer adds no field under the public-surface occlusion policy
   };
   assert.equal(noiseFor("blocked"), 1);
   close(noiseFor("clear") - 1, unit / 3000 ** 2, "unblocked sidelobe jam at the same distance");
-  close(noiseFor("blocked", false) - 1, unit / 3000 ** 2, "without the policy the blocked jammer still jams");
 });
 
 test("co-located emitters pool before the response and receive one noise draw", () => {
@@ -114,8 +111,9 @@ test("duty is applied once: steady dwell scales SNR; finite exposure integrates 
   const [whole] = finite(contacts(pulsed({ period: 2, duty: 1, phase: 0 })));
   const [partial] = finite(contacts(pulsed({ period: 10, duty: .025, phase: 1 })));
   const overlap = 1.25 - (1 + 2000 / S.RULES.lightSpeed);
-  close(partial.measuredPower / whole.measuredPower, overlap, "finite power integrates the overlap", 1e-7);
-  close(partial.measuredSNR / whole.measuredSNR, overlap, "finite SNR is not multiplied by duty again", 1e-7);
+  closeFlux(partial.measuredPower / whole.measuredPower, overlap, "finite power integrates the overlap");
+  close(partial.measuredSNR / partial.measuredPower, whole.measuredSNR / whole.measuredPower,
+    "finite SNR is not multiplied by duty again");
   assert.equal(partial.sensorDuty, 1);
   assert.equal(partial.bearingSigma, whole.bearingSigma);
 });
@@ -134,7 +132,7 @@ test("retarded background light pools with a finite pulse into one readout", () 
   w.pendingReports = []; S.sense(w);
   const pulse = w.pendingReports.filter(r => r.type === "contact" && r.side === "b").map(r => r.data);
   assert.equal(pulse.length, 1, "without background history only the pulse readout remains");
-  close(finite(both)[0].measuredPower, pulse[0].measuredPower + background * P.EMISSIONS.laserDuration,
+  closeFlux(finite(both)[0].measuredPower, pulse[0].measuredPower + background * P.EMISSIONS.laserDuration,
     "pooled finite power is pulse plus integrated background");
   assert.ok(finite(both)[0].measuredSNR > pulse[0].measuredSNR);
 });
@@ -147,13 +145,13 @@ test("a pointing change inside one finite bin is quadrature, not another readout
   for (const heading of [0, .2]) {
     const pointed = finite(read(heading));
     assert.equal(pointed.length, 1, `heading ${heading}`);
-    close(pointed[0].measuredPower, base[0].measuredPower, `heading ${heading} keeps the in-cone power`);
+    closeFlux(pointed[0].measuredPower, base[0].measuredPower, `heading ${heading} keeps the in-cone power`);
     close(pointed[0].exposureAt, base[0].exposureAt, `heading ${heading} exposure epoch`);
   }
   const away = finite(read(.9));
   assert.equal(away.length, 1, "leaving the cone mid-bin still yields one readout");
   const arrival = 1 + 2000 / S.RULES.lightSpeed;
-  close(away[0].measuredPower, base[0].measuredPower * (1.5 - arrival), "only the in-cone portion integrates", 1e-7);
+  closeFlux(away[0].measuredPower, base[0].measuredPower * (1.5 - arrival), "only the in-cone portion integrates");
 });
 
 test.todo("an unchanged pointing knot inside a finite bin keeps the same noise realization", () => {

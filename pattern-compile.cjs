@@ -7,6 +7,7 @@ const Commands = require("./play-commands.js");
 const Game = require("./game-model.js");
 const System = require("./system-model.js");
 const Spectral = require("./spectral-law.js");
+const { DEFAULT_VERSION } = require("./ordinary-rules.js");
 const { runBoundedJob } = require("./bounded-compile-job.cjs");
 
 const LOWERING = "cbeams.pattern.lowered/1", DISPATCH = "cbeams.pattern.dispatch/1";
@@ -74,9 +75,8 @@ function rejectLowering(error, path) {
   throw issue(field ? `${path}.${field}` : path, actual, bound,
     String(diagnostic?.message || error.message || "Simplify the generated program.").slice(0, 240), "PATTERN_LOWERING");
 }
-function lowerRole(role, path, rulesVersion) {
-  const minimumRulesVersion = minimumRoleRules(role);
-  rulesVersion ??= minimumRulesVersion;
+function lowerRole(role, path) {
+  const rulesVersion = DEFAULT_VERSION;
   const p = role.program, rows = new Map((p.rows || []).map(r => [r.key, r]));
   const systems = Doctrine.merge((p.systems || []).map(staticWrite)).systems || {};
   const doctrines = (p.doctrines || []).map(d => ({ id: d.key, source: source(d.rows.map(key => rows.get(key))),
@@ -102,7 +102,7 @@ function lowerRole(role, path, rulesVersion) {
     ...(writes.some(w => w.aim?.kind === "outward") ? ["station"] : []),
   ];
   const lowered = { key: role.key, systems, program, requiredCapabilities,
-    ...(minimumRulesVersion > 20 ? { minimumRulesVersion } : {}), conditions: [...rows.values()]
+    conditions: [...rows.values()]
     .filter(row => usesCue([row])).map(({ key, when }) => ({ key, when })) };
   try {
     Captain.validateProgram(program);
@@ -134,15 +134,10 @@ function lower(bundle) {
   Schema.validate(bundle);
   return lowerAdmitted(bundle);
 }
-function minimumRoleRules({ program }) {
-  return [...(program.systems || []), ...(program.rows || []).flatMap(row => row.writes)].some(write =>
-    write.system === "deceiver" && (write.allocation !== undefined ||
-      (write.concealBands?.length ?? 0) + (write.projectBands?.length ?? 0) > 3)) ? 21 : 20;
-}
 function lowerAdmitted(bundle) {
   const { root, title } = bundle;
-  const rulesVersion = Math.max(20, ...bundle.roles.map(minimumRoleRules));
-  const roles = bundle.roles.map((role, i) => ({ ...lowerRole(role, `$.roles[${i}].program`, rulesVersion),
+  const rulesVersion = DEFAULT_VERSION;
+  const roles = bundle.roles.map((role, i) => ({ ...lowerRole(role, `$.roles[${i}].program`),
     label: role.label, kit: structuredClone(role.kit) }));
   const nodes = bundle.nodes.map(({ coordinator = [], ...node }) => {
     const verbs = node.members.flatMap(m => m.link.verbs);
@@ -420,7 +415,7 @@ function createCompiler({ provider, timeoutMs = 150000, capacity = 32, concurren
       j.deadline = Date.now() + timeoutMs;
       const allowed = [...input.allowedWrites];
       const { authoring: _, ...recipe } = role;
-      const authoring = { format: Schema.FORMAT, rulesVersion: 20, role: structuredClone(recipe), intent: input.intent, allowedWrites: [...allowed],
+      const authoring = { format: Schema.FORMAT, rulesVersion: 21, role: structuredClone(recipe), intent: input.intent, allowedWrites: [...allowed],
         formations: bundle.nodes.flatMap(node => node.formations.filter(formation => node.leadRole === roleKey ||
           formation.slots.some(slot => {
             const part = node.members.find(m => m.key === slot.member).part;

@@ -9,6 +9,7 @@ const Physical = require("./module-physics.js");
 const Spectral = require("./spectral-law.js");
 const Topology = require("./module-topology.js");
 const LocalFleet = require("./local-fleet.js");
+const WakeRules = require("./wake-rules.js");
 const Fleet = require("./fleet-intelligence.js");
 const Bubbles = require("./fleet-contact-bubbles.js");
 const FleetCatalogue = require("./fleet-catalogue.js");
@@ -21,9 +22,11 @@ const SignalHistory = require("./signal-history.js");
 const SignalStrategy = require("./signal-strategy.js");
 const PublicRelics = require("./public-relic-rules.js");
 const EndConditions = require("./end-conditions.js");
+const { FOLD_SPACE_ID, foldTransitEvidence } = require("./tutorial-scenario.js");
 const CaptureGeometry = require("./capture-geometry.js");
 const Formation = require("./system-formation.js");
 const PatternInstances = require("./pattern-instance.js");
+const DefaultSquadrons = require("./squadron-engine.js");
 const PatternFlight = require("./pattern-flight.js");
 const PatternBind = require("./pattern-bind.js");
 const PatternLinks = require("./pattern-links.js");
@@ -49,7 +52,7 @@ function attachTruthLedger(w, observer) {
 function truthObserver(w) { return truthObservers.get(w); }
 const interruptBoundaries = new WeakMap(), operatorAlarmSinks = new WeakMap(), commanderWindows = new WeakMap();
 // Discarded legacy planning copies: the side whose forecast/validation they serve.
-const legacyPlanningSides = new WeakMap();
+const planningSideByWorld = new WeakMap();
 const planningReceiverProjections = new WeakMap(), emptyPlanningContacts = Object.freeze([]);
 const Primitives = require("./system-primitives.js");
 const SystemCatalog = require("./system-catalog.js");
@@ -57,36 +60,36 @@ const {
   random, noise, normalNoise,
   catalog, bodyOrbitDiagnostics, validateBodyOrbits,
   moduleCount, mass, driveForce, acceleration, flightUsesEmergency, accelerationBound,
-  modules, cost, modelBody,
+  modules, cost, modelBody, createHull,
   FALLBACK_DESIGNS, FALLBACK_SPECIALISTS, FALLBACK_DART, initialFleetPlan,
 } = SystemCatalog;
 const {
   TAU, SIDES, ownTrailSeconds, INTERRUPTS, Space, RULES, COSTS, SENSOR,
-  SPECTRAL_RULES_VERSION, FUSE_POLICY, DECEPTION_OCCLUSION_POLICY,
-  storedRulesVersion, matchLaw, spectral, fusePolicy, deceptionOcclusion,
-  bodyById, bodyPose, publicEphemeris, sensingEphemerides, sensingSources,
+  FUSE_POLICY, DECEPTION_OCCLUSION_POLICY,
+  matchLaw, isSyncMark,
+  bodyById, bodyPose, flightEphemeris, publicEphemeris, sensingEphemerides, sensingSources,
   sensingBodyPose, attachSensingSources, authoredFlight, continuingGuidance,
 } = Primitives;
 const clone = cloneJSON;
 const sharedDeps = {
   Combat, Parameters, OrdinaryRules, devFlags, Game, Plans, Physical, Spectral, Topology,
-  LocalFleet, Fleet, Bubbles, FleetCatalogue, Commands, cloneJSON, cloneJSONWork, deepEqual,
+  LocalFleet, Fleet, Bubbles, FleetCatalogue, Commands, deepEqual,
   quoteText, formatScalar, hashValue, ContactTargeting, scheduleKey, sameStringList, SignalHistory,
   SignalStrategy, PublicRelics, EndConditions, CaptureGeometry, Formation, PatternInstances,
   PatternFlight, PatternBind, PatternLinks, FireControlFeedback, SurfaceAvoidance, MissionLedger,
   Intercept, Battle, WatchBudget, isDeepStrictEqual, ORDINARY_RELIC_HISTORY_POLICY,
-  legacyPlanningSides, planningReceiverProjections, emptyPlanningContacts, random, noise,
+  planningSideByWorld, planningReceiverProjections, emptyPlanningContacts, random, noise,
   normalNoise, catalog, bodyOrbitDiagnostics, validateBodyOrbits, moduleCount, mass, driveForce,
   acceleration, flightUsesEmergency, accelerationBound, modules, cost, modelBody, TAU, SIDES,
-  ownTrailSeconds, INTERRUPTS, Space, RULES, COSTS, SENSOR, SPECTRAL_RULES_VERSION, FUSE_POLICY,
-  DECEPTION_OCCLUSION_POLICY, storedRulesVersion, matchLaw, spectral, fusePolicy,
-  deceptionOcclusion, bodyById, bodyPose, publicEphemeris, sensingEphemerides, sensingSources,
+  ownTrailSeconds, INTERRUPTS, Space, RULES, COSTS, SENSOR, FUSE_POLICY,
+  DECEPTION_OCCLUSION_POLICY, matchLaw,
+  bodyById, bodyPose, flightEphemeris, publicEphemeris, sensingEphemerides, sensingSources,
   sensingBodyPose, attachSensingSources, authoredFlight, continuingGuidance, clone,
 };
 function createSystemCore(hooks = {}) {
   const {
     Captains = null, CaptainOrders = null, Reactions = null,
-    MutualAid = null, PlayState = null, Skirmish = DefaultSkirmish, StrikePlans = null
+    MutualAid = null, PlayState = null, Skirmish = DefaultSkirmish, StrikePlans = null, Squadrons = DefaultSquadrons,
   } = hooks;
   const topologyHooks = {
     repairMissionReferences: (...args) => repairMissionReferences(...args),
@@ -104,7 +107,7 @@ function createSystemCore(hooks = {}) {
   const {
     MOBILE_ASSOCIATION_POLICY, STRATEGIC_SCOUT_INTERVAL, activeTransmitter,
     associateDeliveredOriginals, associateMobileEpoch, blocked, bodyEvidence, bodySurveyStats,
-    captureIntel, committedCapture, compareMobileOriginals, copySurveyState, deception, deliver,
+    captureIntel, committedCapture, compareMobileOriginals, copySurveyState, deliver,
     emptyCaptureIntel, freezeSurveyState, groupValueEqual, groups, inferTrackSettlement, localEmpty,
     localSecured, mobileActive, mobileKnown, mobileOriginalId, nextStrategicScoutScan,
     observedChannel, observedFix, passiveRay, publicBodyTarget, publicSiteEvidence, remember,
@@ -116,33 +119,33 @@ function createSystemCore(hooks = {}) {
   const navigationApi = SystemNavigation.create(ctx, sharedDeps);
   const {
     FLIGHT_FIELDS, HOLD_MODES, acceptPatternRecall, activeFlight, activePatternGate,
-    bindStrikeTarget, bodyLayerRecovery, celestialAcceleration, centralGoalDetour, commandError,
+    bindStrikeTarget, bodyLayerRecovery, celestialAcceleration, centralGoalDetour, commandError, damageTranslationDrives,
     couplingGravityBound, couplingReachable, departureDeadline, dockTargets, dockingCadence,
     dockingStep, driveSlots, evasionJink, explicitLegEstimate, flightForce, flightGoal,
     flightTarget, friendlyStationForce, gatewayForce, goalGuidanceDiagnostic, hasReturningChildren,
-    installPatternDepartures, navigation, navigationUsesContacts, nearestDeliveredContact,
+    installPatternDepartures, navigation, navigationUsesContacts, nearestDeliveredContact, normalizeFlight,
     patternReferences, patternSamplePose, patternSampleTarget, propulsionLost, reconfigure,
-    sequenceGoal, settlePatternDepartures, stagePatternDepartures, stationAssessment,
-    stationScratch, stationTarget, strikeContactId, timedFlight, updatePatternStations,
+    resolveFlightManeuver, sequenceGoal, settlePatternDepartures, stagePatternDepartures, stationAssessment,
+    stationScratch, stationTarget, strikeContactId, timedFlight, transitionShip, updatePatternStations,
   } = navigationApi;
-  const validationApi = SystemValidation.create(ctx, sharedDeps);
+  const validationApi = SystemValidation.create(ctx, sharedDeps, Squadrons);
   const {
     activeFlightNeedsArc, applyCommands, applyCommandsAsync, applyCommandsWork,
-    authoredFlightMembers, clockContactMetadata, commandLimits, commandTargetSources,
+    authoredFlightMembers, captureSequenceProgress, clockContactMetadata, commandLimits, commandTargetSources,
     conditionalRangeTimeout, conditionalStrikeTimeout, contactAliasIndex, contactClock,
     contactMatches, contactMetadataClockCursor, contactMetadataClockSlots, contactMetadataClocks,
     contactsFor, continuousGoalKind, copyPlanningGuidance, crossFixClockFields,
     detachedPlanningPictures, expandCommandShieldStagger, finishPlanning, finishPlanningAsync,
     flightGroups, flybyWindows, formationPlans, frameContactClock, frameContactClocks,
     freshPlanningIntel, groupAuthorship, groupModuleEntries, guidanceContactAliases,
-    guidanceContacts, interceptStaging, isContinuation, legacyPlanningWorld, measurementClockFields,
+    guidanceContacts, installSquadronFlight, interceptStaging, isContinuation, measurementClockFields,
     missingEvasionIdentity, observedContactsFor, officerFlightEdit, operationApproach,
     physicalStrikeTimeoutWarning, pictureScopedShips, plainCopy, plannedFlight, planningEndpoint,
     planningEvidenceWorld, planningIntelTemplate, planningPolicyHull, planningProjection,
     planningProjectionWork, postTerminalRouteRisk, postTerminalRouteWarning, prepareCommandGroups,
     previewPatternSlot, projectPatternDraft, provenanceClockFields, receiverTargetIssue,
     resolveCommandContacts, sameSubmittedFlight, sequenceFailureBlocks, sequenceFailureLocation,
-    sidePlanningSurvey, standingInstanceTerminal, strikePhysicsShips, validateCommandShape,
+    standingInstanceTerminal, strikePhysicsShips, validateCommandShape,
     validateCommands, validateCommandsAsync, validateCommandsWork, validateFlight,
     validateGoalDeparture, validateMissionContinuation, validateSubmission, validateSubmissionAsync,
     withoutContinuedFlight,
@@ -151,7 +154,8 @@ function createSystemCore(hooks = {}) {
   const {
     BODY_GOAL_MODES, ORBIT_GUIDANCE_NEAR_FIELD, arrivalComparison, assessClearance,
     assessClearanceWork, ballisticAim, ballisticAimAsync, ballisticAimWork, clearanceIssue,
-    clearancePlan, clippedSurfaceAssessment, editsCapture, emergencyAvailable, enforceClearance,
+    coordinateSalvo, coordinateSalvoAsync, coordinateSquadronSalvo, salvoCoordinateWork,
+    clearancePlan, clippedSurfaceAssessment, editsCapture, enforceClearance,
     forecastCaptureTargets, forecastCargoEstimate, forecastOwnCargo, formationHeat,
     hasCaptureFlight, passOfForecast, preview, previewAsync, previewPhases, previewRouteReview,
     previewWork, projectFlight, propulsionLossForecast, quickTerminalQualification,
@@ -177,59 +181,96 @@ function estimatedPass(pass, execution) {
 function observationRules(w) {
   return { ...rulesFor(w), shieldCapacity: SENSOR.shieldCapacity, shieldRecharge: SENSOR.shieldRecharge, shieldCooldown: SENSOR.shieldCooldown,
     pulseDuration: SENSOR.pulseDuration, laserCadence: SENSOR.laserCadence, combat: { hitThreshold: SENSOR.hitThreshold, standardMaxEvidenceAge: 8 },
-    ...(fusePolicy(w) ? { fusePolicy: fusePolicy(w), blastRadius: SENSOR.blastRadius } : {}) };
+    fusePolicy: FUSE_POLICY, blastRadius: SENSOR.blastRadius };
 }
 function publicPlanningState(w, side) {
   const rules = observationRules(w), rollout = w.rolloutRequests?.[side];
   return Commands.publicPlanningInputs({ rules,
     objectives: { total: rules.relicCount, target: rules.victoryTarget, score: { a: 0, b: 0, ...w.objectives?.score } },
     publicRelicSites: publicRelicSites(w), timeLimit: timeLimitFor(w), decisionCadence: w.decisionCadence,
-    rolloutWindow: w.forecastRolloutWindow ?? (rollout && rollout.turn === w.turn ?
+    rolloutWindow: w.forecastRolloutWindow ?? (rollout && rollout.turn === sideTurn(w, side) ?
       rollout.duration * rollout.windows : commandLimits(w).defaultDuration) });
 }
+const ruleViews = new WeakMap();
+function sameRuleFields(current, previous, count) {
+  if (!current || !previous) return !current && !previous;
+  for (const key in current) if (Object.hasOwn(current, key)) {
+    if (!Object.hasOwn(previous, key) || !Object.is(current[key], previous[key])) return false;
+    count--;
+  }
+  return count === 0;
+}
 function rulesFor(w) {
-  const base = RULES, selected = base;
-  const law = matchLaw(w).spectralLaw;
-  const rules = { ...selected, ...w.rules, version: w.rules?.version ?? w.rulesVersion ?? base.version,
-    budget: w.rules?.budget ?? w.fleetBudget ?? (w.ships && !w.rules ? 75 : selected.budget),
-    relicCount: w.objectives?.total ?? w.relicCount ?? selected.relicCount,
-    victoryTarget: w.objectives?.target ?? w.victoryTarget ?? selected.victoryTarget,
-    sensing: { minSNR: SENSOR.minSNR, signalScale: SENSOR.signalScale, sensorPower: SENSOR.sensorPower,
+  const overrides = w.rules, skirmish = w.skirmish;
+  const budgetFallback = w.fleetBudget ?? (w.ships && !overrides ? 75 : RULES.budget);
+  const relicCount = w.objectives?.total ?? w.relicCount ?? RULES.relicCount;
+  const victoryTarget = w.objectives?.target ?? w.victoryTarget ?? RULES.victoryTarget;
+  const { objectiveVisibility, deploymentBudgetPolicy, signalPropagation, signalStrategy } = w;
+  const timeLimit = PublicRelics.timeLimit(w), cached = ruleViews.get(w);
+  // Configuration records are flat, but tools and restored worlds can edit or
+  // replace them. Check the actual inputs rather than relying on their identities.
+  if (cached && cached.budgetFallback === budgetFallback && cached.relicCount === relicCount &&
+      cached.victoryTarget === victoryTarget && cached.objectiveVisibility === objectiveVisibility &&
+      cached.deploymentBudgetPolicy === deploymentBudgetPolicy && cached.signalPropagation === signalPropagation &&
+      cached.signalStrategy === signalStrategy && cached.timeLimit === timeLimit &&
+      sameRuleFields(overrides, cached.overrides, cached.overrideCount) &&
+      sameRuleFields(skirmish, cached.result.scenario, cached.scenarioCount)) return cached.result;
+
+  const selected = RULES;
+  const law = matchLaw().spectralLaw;
+  const scenario = skirmish && Object.freeze({ ...skirmish });
+  const secure = Skirmish?.secureSkirmish(scenario?.id);
+  const rules = { ...selected, ...overrides, version: selected.version,
+    budget: overrides?.budget ?? budgetFallback, relicCount, victoryTarget,
+    sensing: Object.freeze({ minSNR: SENSOR.minSNR, signalScale: SENSOR.signalScale, sensorPower: SENSOR.sensorPower,
       assumedAcceleration: SENSOR.assumedAcceleration,
       maxGain: 8, gainFloorWidth: .05, targeterDuty: SENSOR.targeterDuty,
-      ...(spectral(w) ? { activeReferenceKm: law.activeReference,
-        reflection: law.reflection, moduleCrossSection: law.moduleCrossSection,
-        ...(law.automaticAllocation ? { jamCeiling: law.jamCeiling, maxTaskBands: law.maxTaskBands } : {}) } : {}) },
-    ...(w.skirmish ? { scenario: clone(w.skirmish),
-      victoryPolicy: Skirmish?.secureSkirmish(w.skirmish.id) ?
+      activeReferenceKm: law.activeReference, reflection: law.reflection,
+      moduleCrossSection: law.moduleCrossSection, jamCeiling: law.jamCeiling, maxTaskBands: law.maxTaskBands,
+      homeOnJamCap: law.homeOnJamCap, homeOnActiveCap: law.homeOnActiveCap }),
+    ...(scenario ? { scenario,
+      victoryPolicy: secure ?
         "Mobile defender wins by securing the relic on site or neutralizing attacker mobility; attacker wins at the finite limit or on loss of defender mobility or capture hardware." :
-        "Mobile defender wins by extracting one relic or neutralizing attacker mobility; attacker wins at the finite limit or on loss of defender mobility or capture hardware.",
-      timeLimitRanking: ["attacker-prevents-extraction"] } : {}),
-    ...(w.objectiveVisibility === "public-v1" ? {
-      objectiveVisibility: "public-starting-sites-v1" } : {}),
-    ...(w.rules?.version >= 13 ? {
-      casualtyPolicy: selected.casualtyPolicy || "Destroyed non-warhead paid hardware counts once by original module identity. ALL warhead modules score zero, whether expended or intercepted; destroyed non-warhead missile support retains purchase-point value. Opposing totals are terminal-only.",
-      timeLimitRanking: ["extracted-relics", "opposing-destroyed-module-purchase-points", "draw"],
-      ...(PublicRelics.timeLimit(w) === null ? {} : { simulatedTimeLimit: PublicRelics.timeLimit(w) }),
-    } : {}),
+        "Mobile defender wins by extracting one relic or neutralizing attacker mobility; attacker wins at the finite limit or on loss of defender mobility or capture hardware." } : {}),
+    ...(objectiveVisibility === "public-v1" ? { objectiveVisibility: "public-starting-sites-v1" } : {}),
+    casualtyPolicy: selected.casualtyPolicy || "Destroyed non-warhead paid hardware counts once by original module identity. ALL warhead modules score zero, whether expended or intercepted; destroyed non-warhead missile support retains purchase-point value. Opposing totals are terminal-only.",
+    timeLimitRanking: Object.freeze(scenario ? [secure ? "attacker-prevents-securing" : "attacker-prevents-extraction"] :
+      ["extracted-relics", "opposing-destroyed-module-purchase-points", "draw"]),
+    ...(timeLimit === null ? {} : { simulatedTimeLimit: timeLimit }),
   };
-  if (w.skirmish) rules.timeLimitRanking = [Skirmish?.secureSkirmish(w.skirmish.id) ? "attacker-prevents-securing" : "attacker-prevents-extraction"];
-  if (w.rules?.version >= 14 && w.deploymentBudgetPolicy === "exact-v1")
+  if (deploymentBudgetPolicy === "exact-v1") {
     rules.defaultFleetPreset = FleetCatalogue.defaults[rules.budget] || "fitted-proposal";
-  if (PublicRelics.timeLimit(w) === null) { delete rules.timeLimit; delete rules.simulatedTimeLimit; }
-  const deploymentRules = w.deploymentBudgetPolicy === "exact-v1" ? { ...rules, deploymentBudgetPolicy: "exact-v1" } : rules;
-  if (spectral(w)) deploymentRules.signatureLaw = law.id;
-  const result = w.signalPropagation === "instant-v1" ? { ...deploymentRules, signalPropagation: "instant-v1", experiment: INSTANT_INFORMATION } : deploymentRules;
-  return w.signalStrategy ? { ...result, signalStrategy: w.signalStrategy } : result;
+    rules.deploymentBudgetPolicy = "exact-v1";
+  }
+  if (timeLimit === null) { delete rules.timeLimit; delete rules.simulatedTimeLimit; }
+  rules.signatureLaw = law.id;
+  if (signalPropagation === "instant-v1") {
+    rules.signalPropagation = "instant-v1";
+    rules.experiment = INSTANT_INFORMATION;
+  }
+  if (signalStrategy) rules.signalStrategy = signalStrategy;
+  const result = Object.freeze(rules);
+  const snapshot = overrides && { ...overrides };
+  ruleViews.set(w, { budgetFallback, relicCount, victoryTarget, objectiveVisibility, deploymentBudgetPolicy,
+    signalPropagation, signalStrategy, timeLimit, overrides: snapshot, overrideCount: snapshot ? Object.keys(snapshot).length : 0,
+    scenarioCount: scenario ? Object.keys(scenario).length : 0, result });
+  return result;
 }
 function surfaceWaived(w, ship, bodyId, at, guidance) {
   if (!guidance && PatternFlight.waiting(ship) && ship.systems?.surfaceAvoidance !== false) return false;
-  return SurfaceAvoidance.waived(storedRulesVersion(w), ship, bodyId, at, guidance);
+  return SurfaceAvoidance.waived(ship, bodyId, at, guidance);
 }
 const commandedFuse = (...args) => Intercept.commandedFuse(...args);
 function timeLimitFor(w) {
   return PublicRelics.timeLimit(w);
 }
+const nextGridMark = time => WakeRules.nextMark(time, RULES.fixedPlanningWindow);
+const nextFlybyMark = time => WakeRules.nextMark(time, RULES.minimumCommanderWindow);
+const sideTurn = (w, side) => w.planningSchedule?.[side]?.sideTurn ?? w.turn;
+const awaiting = (w, side) => w.planningSchedule?.[side]?.awaiting ?? true;
+const createPlanningSchedule = () => WakeRules.createSchedule(SIDES, RULES.fixedPlanningWindow);
+const nextPlanningStop = w => WakeRules.nextStop(w, SIDES);
+const nextPlanningTick = w => w.planningSchedule ? nextFlybyMark(w.time) : Infinity;
 function executionEnd(w, seconds) {
   const end = w.time + seconds, limit = timeLimitFor(w);
   return limit !== null && limit - end <= 1e-8 ? limit : end;
@@ -244,15 +285,14 @@ const publicRelicSites = PublicRelics.sites;
 function interceptAPI(w) {
   const config = w.engagement?.config;
   return { ...systemApi,
-    law: matchLaw(w),
+    law: matchLaw(),
     guidanceCadence: .05,
     SENSOR: { ...SENSOR, ...Battle.laserConfig(config),
-      rulesVersion: storedRulesVersion(w),
+      rulesVersion: RULES.version,
       blastRadius: config?.blastRadius ?? SENSOR.blastRadius,
-      fusePolicy: config ? config.fusePolicy ?? null : fusePolicy(w),
+      fusePolicy: FUSE_POLICY,
       proximityRange: config?.proximityRange ?? SENSOR.proximityRange } };
 }
-const gaussianSensing = w => (w.rules?.version ?? w.rulesVersion ?? RULES.version) >= 20;
 const wrap = Combat.wrapAngle;
 const finite = (x, name, limit = 1e9) => { if (!Number.isFinite(x) || Math.abs(x) > limit) throw new Error(`${name} must be finite and within ${limit}.`); };
 function sideCheck(side) { if (!SIDES.includes(side)) throw new Error("Side must be a or b."); }
@@ -322,15 +362,23 @@ function publicBeamObstacles(bodies, start, end, layer = 0, beam, poseAt = bodyP
   }
   return result;
 }
-function gravity(bodies, state, time, poseAt = bodyPose) {
-  if (Space.layer(state) !== 0) return { x: 0, y: 0 };
+function gravity(bodies, state, time, poseAt = bodyPose, out) {
+  if (Space.layer(state) !== 0) {
+    if (!out) return { x: 0, y: 0 };
+    out.x = out.y = 0;
+    return out;
+  }
+  const poses = poseAt.posesAt?.(time);
   let x = 0, y = 0;
-  for (const body of bodies) {
-    const p = poseAt(bodies, body.id, time), dx = p.x - state.x, dy = p.y - state.y;
+  for (let i = 0; i < bodies.length; i++) {
+    const body = bodies[i], p = poses ? poses[i] : poseAt(bodies, body.id, time, out);
+    const dx = p.x - state.x, dy = p.y - state.y;
     const r = Math.max(body.radius, Math.hypot(dx, dy)), factor = body.mu / r ** 3;
     x += dx * factor; y += dy * factor;
   }
-  return { x, y };
+  if (!out) return { x, y };
+  out.x = x; out.y = y;
+  return out;
 }
 function integrate(bodies, state, time, dt, force = { x: 0, y: 0 }, mass = 1, maxSpeed = RULES.maxSpeed, poseAt = bodyPose) {
   const derivative = (s, t) => {
@@ -360,7 +408,9 @@ function create(seed = 1573, relicSeed = seed ^ 0x9e3779b9, options = {}) {
   const law = OrdinaryRules.forVersion(requestedRules);
   if (!law) throw new Error(OrdinaryRules.versionError);
   if (options.fusePolicy !== undefined && !law.fusePolicies.includes(options.fusePolicy))
-    throw new Error("fusePolicy requires ordinary rules 18 or later and closest-approach-v1 or strike-armed-v1.");
+    throw new Error(`fusePolicy must be ${FUSE_POLICY}.`);
+  if (options.arrivalScenario !== undefined && options.arrivalScenario !== "fold-arrival")
+    throw new Error("arrivalScenario must be fold-arrival.");
   options = { ...options, rulesVersion: requestedRules };
   Skirmish?.validate({ ...options, seed });
   const scenario = options.scenario ?? options.skirmish?.id, secureSkirmish = Skirmish?.secureSkirmish(scenario);
@@ -388,14 +438,15 @@ function create(seed = 1573, relicSeed = seed ^ 0x9e3779b9, options = {}) {
     options.executionWindow > RULES.maxStrategicTurn || options.executionWindow % 30))
     throw new Error(`Execution window must be ${RULES.minimumCommanderWindow}–3600 seconds in steps of 30 with standard order windows.`);
   const relicCount = options.relicCount ?? RULES.relicCount, victoryTarget = options.victoryTarget ?? RULES.victoryTarget;
-  const legacyArrival = options.arrivalScenario === "legacy-normal" || relicCount === 1 && options.arrivalScenario !== "fold-arrival";
-  const arrival = { layer: legacyArrival ? 0 : RULES.arrivalLayer, speed: legacyArrival ? 120 : RULES.arrivalSpeed,
-    maxSpeed: legacyArrival ? 150 : RULES.maxArrivalSpeed, radius: RULES.arrivalRadius * Space.scale(legacyArrival ? 0 : RULES.arrivalLayer) };
+  const arrival = { layer: RULES.arrivalLayer, speed: RULES.arrivalSpeed,
+    maxSpeed: RULES.maxArrivalSpeed, radius: RULES.arrivalRadius * Space.scale(RULES.arrivalLayer) };
   if (!Number.isInteger(relicCount) || relicCount < 1 || relicCount > 3 ||
     !Number.isInteger(victoryTarget) || victoryTarget < 1 || victoryTarget > relicCount) throw new Error("Use 1-3 relics and a victory target within that count.");
   const bodies = catalog(seed, options), rand = random(relicSeed);
   const axis = random(seed ^ 237)() * TAU;
-  const pool = objectiveFamilies(bodies, arrival, axis, relicCount, options), placed = Skirmish?.selected(options) ?
+  const drill = options.tutorialDrill;
+  const pool = drill ? [] : objectiveFamilies(bodies, arrival, axis, relicCount, options);
+  const placed = drill ? [] : Skirmish?.selected(options) ?
     [{ kind: "body", bodyId: "planet-4-moon-1", carrierId: null, moduleId: null, history: [] }] :
     Array.from({ length: relicCount }, () => {
     const family = pool.splice(Math.floor(rand() * pool.length), 1)[0];
@@ -403,12 +454,12 @@ function create(seed = 1573, relicSeed = seed ^ 0x9e3779b9, options = {}) {
     return { kind: "body", bodyId: body.id, carrierId: null, moduleId: null, history: [] };
   });
   const world = { schemaVersion: 2, rulesVersion: RULES.version, seed, relicSeed: relicSeed >>> 0, decisionCadence, time: 0, turn: 0, mode: "strategic", phase: "deployment",
+    ...(decisionCadence === "fixed-planning" ? { planningSchedule: createPlanningSchedule() } : {}),
     ...(Skirmish?.selected(options) ? { skirmish: { id: options.scenario ?? options.skirmish.id, defenderSide: options.defenderSide ?? "a", bodyId: placed[0].bodyId } } : {}),
     rules: { version: RULES.version, budget, gatewayLayout: RULES.gatewayLayout,
       bodyOrbitPolicy: RULES.bodyOrbitPolicy, gravityPolicy: RULES.gravityPolicy,
-      ...(law.defaultFusePolicy ? { fusePolicy: options.fusePolicy ?? law.defaultFusePolicy } : {}),
-      ...(RULES.version >= 18 ?
-        { relicHistoryPolicy: ORDINARY_RELIC_HISTORY_POLICY, deceptionOcclusionPolicy: DECEPTION_OCCLUSION_POLICY } : {}),
+      fusePolicy: FUSE_POLICY, relicHistoryPolicy: ORDINARY_RELIC_HISTORY_POLICY,
+      deceptionOcclusionPolicy: DECEPTION_OCCLUSION_POLICY,
       ...(options.timeLimit == null ? {} : { timeLimit: options.timeLimit }),
       ...(options.executionWindow === undefined ? {} : { executionWindow: options.executionWindow }) },
     objectiveVisibility: options.objectiveVisibility ?? (options.deploymentBudgetPolicy === "exact-v1" ? "public-v1" : "hidden-v1"),
@@ -420,14 +471,17 @@ function create(seed = 1573, relicSeed = seed ^ 0x9e3779b9, options = {}) {
     bodies,
     arrival, entryBearings: { a: axis, b: wrap(axis + Math.PI) }, ships: [], plans: { a: null, b: null },
     deploymentZones: { a: { centre: axis, halfWidth: Math.PI / 4 }, b: { centre: wrap(axis + Math.PI), halfWidth: Math.PI / 4 } },
-    ...(relicCount === 1 ? { relic: placed[0] } : { relics: placed }),
-    objectives: { total: relicCount, target: victoryTarget, score: { a: 0, b: 0 } },
+    ...(placed.length === 1 ? { relic: placed[0] } : { relics: placed }),
+    objectives: { total: placed.length, target: drill ? 0 : victoryTarget, score: { a: 0, b: 0 } },
     sites: {}, relicHistory: [], history: {}, intel: Object.fromEntries(SIDES.map(s => [s, { bearings: [], contacts: [], candidates: [], fix: null, nextId: 1 }])),
     pendingReports: [], nextSense: 0, events: [], winner: null, engagement: null, tacticalFrame: null, quietSince: null };
   if (world.skirmish) Skirmish?.configure(world, bodyPose, options);
-  if (RULES.version >= 20) {
-    Bubbles.settle(world.contactBubbles = Bubbles.create(), world.ships, 0);
-  }
+  if (drill) {
+    drill(world, createHull, Game.defaultOrders);
+    registerDeploymentHardware(world);
+    finishDeployment(world);
+    world.turn = 1;
+  } else Bubbles.settle(world.contactBubbles = Bubbles.create(), world.ships, 0);
   return world;
 }
 function ownSiteReading(w, side, bodyId) {
@@ -442,7 +496,7 @@ function noteSiteSample(w, ship, work, at) {
   row.at = at; row.excavation = work.excavation; row.shipId = ship.id;
 }
 function restoreActiveSiteReadings(w) {
-  if (!w.skirmish) return;
+  if (!w.relic && !w.relics) return;
   const seed = (ship, work) => {
     if (work?.active && work.bodyId && Number.isFinite(work.lastAt) && Number.isFinite(work.excavation))
       noteSiteSample(w, ship, work, work.lastAt);
@@ -471,8 +525,31 @@ function noteSiteContest(w, e) {
 }
 function siteReadings(w, side) {
   const sites = w.siteReadings?.[side] || {}, result = {};
-  for (const [bodyId, row] of Object.entries(sites)) result[bodyId] = { ...clone(row), contestShips: [...row.contestShips] };
+  for (const [bodyId, row] of Object.entries(sites)) result[bodyId] = { ...row, contestShips: row.contestShips.slice() };
   return result;
+}
+// Legacy forecasts own their mutable state, but need neither causal history
+// nor another receiver's private contact picture.
+function* detachLegacyPlanningWorld(w, side, captureKnowledge) {
+  const opposing = new Set(w.ships.filter(ship => ship.side !== side).map(ship => ship.id));
+  const source = { ...w, ships: w.ships.map(ship => Fleet.stripForPlanning(ship, opposing.has(ship.id))) };
+  if (w.history) source.history = {};
+  delete source.exposureSchedulePrefixes;
+  if (w.moduleHistory) source.moduleHistory = {};
+  if (w.engagement?.journal || w.engagement?.config?.moduleHistories) source.engagement = { ...w.engagement,
+    ...(w.engagement.journal ? { journal: [] } : {}),
+    ...(w.engagement.config?.moduleHistories ? { config: { ...w.engagement.config, moduleHistories: {} } } : {}) };
+  if (w.tacticalFrame?.contacts) source.tacticalFrame = { ...w.tacticalFrame,
+    contacts: w.tacticalFrame.contacts.filter(contact => !opposing.has(contact.ownerId)) };
+  if (w.intel) source.intel = Object.fromEntries(Object.entries(w.intel).map(([key, intel]) =>
+    [key, key === side || !intel?.contacts ? intel : { ...intel, contacts: [] }]));
+  delete source.contactBubbles;
+  if (captureKnowledge)
+    Object.assign(source, forecastOwnCargo(w, side), { sites: {}, relicHistory: [], events: [] });
+  const copy = yield* cloneJSONWork(source);
+  if (w.contactBubbles) copy.contactBubbles = Bubbles.detach(w.contactBubbles);
+  planningSideByWorld.set(copy, side);
+  return copy;
 }
 // Live replay observes this one module instance through a process-wide registry
 // (replay-live-hooks.cjs), so load order can never create a second engine copy.
@@ -483,14 +560,20 @@ function record(w, type, details = {}, noticeFields) {
   if (["surface-impact", "drive-burnout", "translation"].includes(type))
     truthObservers.get(w)?.systemLoss(w, details.at ?? details.time ?? w.time, type, details);
   w.events.push({ time: w.time, type, ...details });
+  if (type === "translation" && w.foldTransitMilestones) {
+    // Earned milestones outlive the bounded event log, and publish with the accepted boundary.
+    for (const ref of foldTransitEvidence(w.events.at(-1)))
+      if (!w.foldTransitMilestones.includes(ref)) w.foldTransitMilestones.push(ref);
+  }
   liveReplay(w, "event", w.events.at(-1));
   if (type === "combat-fire" && details.shipId) FireControlFeedback.noteEmission(w, details);
   if (type === "combat-light-received" && details.shipId && Number.isFinite(details.incidenceBearing))
     Reactions.noteIncomingLight(w, details);
   PublicRelics.noteLoss(w, type, details);
-  if (w.turnReport && !details.truthOnly) for (const side of SIDES) {
+  if ((w.turnReport || w.planningSchedule) && !details.truthOnly) for (const side of SIDES) {
     if (details.side && details.side !== side) continue;
-    const report = w.turnReport.sides[side];
+    const report = w.planningSchedule?.[side]?.execution?.report ?? w.turnReport?.sides[side];
+    if (!report) continue;
     report.counts[type] = (report.counts[type] || 0) + 1;
     if (details.shipId) {
       const ship = report.ships[details.shipId] ||= { counts: {}, firstAt: details.at ?? w.time, lastAt: details.at ?? w.time };
@@ -502,7 +585,8 @@ function record(w, type, details = {}, noticeFields) {
     if (type === "captain-attention" && details.shipId) {
       const row = (report.captainAttention ||= {})[details.shipId] ||= { count: 0, firstAt: details.at ?? w.time };
       Object.assign(row, { count: row.count + 1, lastAt: details.at ?? w.time, status: details.status ?? null,
-        error: details.error ?? null, ...Object.fromEntries(["inputBytes", "limitBytes", "omitted", "recovery", "rewakeAt", "diagnostic"]
+        error: details.error ?? null, commandRevision: details.commandRevision,
+        ...Object.fromEntries(["inputBytes", "limitBytes", "omitted", "recovery", "rewakeAt", "diagnostic"]
           .filter(key => details[key] !== undefined).map(key => [key, clone(details[key])])),
         ...(details.issues?.[0] ? { issue: Object.fromEntries(["code", "path", "message", "recovery"]
           .filter(key => details.issues[0][key] !== undefined).map(key => [key, details.issues[0][key]])) } : {}) });
@@ -517,10 +601,32 @@ function record(w, type, details = {}, noticeFields) {
         reason: t.reason ?? null, recovery: t.recovery ?? null, status: details.status ?? null };
     }
     // Bounded per-hull captain trace: what fired, its own-state trigger, what it applied and the result.
-    if (["captain-decision", "captain-attention", "captain-thinking", "captain-wake-suppressed",
+    if (["captain-decision", "captain-doctrine-log", "captain-attention", "captain-thinking", "captain-wake-suppressed", "captain-md1-suppressed",
       "captain-result-dropped", "captain-escape-blocked", "captain-surface-deferred", "captain-return-armed", "captain-return-cancelled",
       "captain-return-blocked", "captain-heat-guard-blocked", "captain-rule-suppressed", "captain-reflex-waiting"].includes(type) && details.shipId && details.activity) {
       const trace = (report.captainActivity ||= {})[details.shipId] ||= { entries: [], omitted: 0 };
+      const a = details.activity, t = a.trigger;
+      const blocked = ["captain-wake-suppressed", "captain-result-dropped", "captain-escape-blocked", "captain-return-blocked",
+        "captain-rule-suppressed", "captain-heat-guard-blocked"].includes(type) ||
+        type === "captain-attention" || t?.rejectedWrites?.length;
+      if (a.replacedOrder || blocked) {
+        const old = trace.intervention;
+        const count = (old?.count || 0) + 1;
+        if (old?.flightChanged && a.resumeStatus === "resumed") {
+          old.count = count;
+          old.resumeStatus = "resumed";
+        } else if (old?.flightChanged && !a.flightChanged && type !== "captain-return-blocked") old.count = count;
+        else trace.intervention = { count, at: details.at ?? w.time,
+          trigger: { event: t?.event || a.source?.replace(/^response:/, "") || type, ...(a.id ? { ruleId: a.id } : {}),
+            ...((Number.isFinite(t?.value) || typeof t?.value === "string" || Number.isFinite(t?.shield) || Number.isFinite(t?.hpLoss)) ?
+              { value: t.shield ?? t.hpLoss ?? t.value } : {}),
+            ...((Number.isFinite(t?.threshold) || typeof t?.threshold === "string" || Number.isFinite(t?.below)) ?
+              { threshold: t.below ?? t.threshold } : {}) },
+          action: a.applied || (blocked ? details.status === "suppressed" ? "suppressed" : "blocked" : "orders changed"),
+          replacedOrder: a.replacedOrder ?? null, resumeStatus: a.resumeStatus ||
+            (type === "captain-return-blocked" ? "manual-review-required" : "standing-retained"),
+          ...(a.flightChanged || type === "captain-return-blocked" ? { flightChanged: true } : {}) };
+      }
       trace.entries.push({ at: details.at ?? w.time, ...clone(details.activity), status: details.status ?? null,
         ...(details.error ? { error: details.error } : {}),
         ...(details.diagnostic ? { diagnostic: clone(details.diagnostic) } : {}) });
@@ -538,10 +644,10 @@ function record(w, type, details = {}, noticeFields) {
     if (terminal && !w.events.includes(terminal)) { w.events.shift(); w.events.unshift(terminal); }
   }
 }
-const TERMINAL_EVENTS = ["relic-extracted", "no-capture-hardware", "concession", "simulated-time-limit", "time-limit",
-  "holds-the-field", "both-sides-immobile", "side-immobile", "no-relics-remaining",
-  "skirmish-defender-immobile", "skirmish-attacker-neutralized",
-  "skirmish-capture-hardware-destroyed", "skirmish-time-limit", "skirmish-relic-secured", "skirmish-relic-denied"];
+const TERMINAL_EVENTS = ["relic-extracted", "no-capture-hardware", "concession", "simulated-time-limit", "time-limit", "drill-fleet-destroyed",
+  "drill-threat-neutralized", "drill-weapons-lost", "drill-stalemate", "drill-bastion-lost", "drill-salvo-defeated",
+  "drill-strike-spent", "drill-time-limit", "drill-courier-damaged", "drill-fold-space-complete", "holds-the-field", "both-sides-immobile", "side-immobile",
+  "no-relics-remaining", "skirmish-defender-immobile", "skirmish-attacker-neutralized", "skirmish-capture-hardware-destroyed", "skirmish-time-limit", "skirmish-relic-secured", "skirmish-relic-denied"];
 function validationError(code, issues) {
   return Object.assign(new Error(issues.map(i => `${i.shipId ? i.shipId + ": " : ""}${i.message}`).join(" ")),
     { status: 400, code, issues });
@@ -561,13 +667,12 @@ function weaponEvidence(target, ship) {
     recovery: missing.length ? "Keep the known fleet target as standing intent. Acquire or await a delivered ranged enemy track; navigation/operation estimates alone cannot authorize firing." :
       "Target evidence qualifies. Inspect the per-module engagement forecast for firing constraints." };
 }
-// Eliminate commits speculative aim sampling to one designated enemy, so automatic choice stays standard.
 function requireEliminateTarget(w, side, ship, order, path) {
   if (order?.firePolicy !== "eliminate" || order.mode === "track" && order.targetId) return;
   const ready = contactsFor(w, side).filter(c => c.kind === "track" && !c.mergedInto && !c.supersededBy && Space.sameLayer(ship, c) &&
     (c.deliveredAt ?? -Infinity) <= w.time).map(c => c.id);
   throw commandError([{ code: "ELIMINATE_TARGET_REQUIRED", shipId: ship.id, path: `${path}.targetId`,
-    message: `firePolicy eliminate commits speculative aim sampling to one designated enemy; mode ${formatScalar(order.mode)} with ${order.targetId ? "that" : "no"} targetId cannot use it.`,
+    message: `Eliminate mode fires across a target's uncertainty zone and requires one designated enemy target first (${order.mode === "auto" && !order.targetId ? "currently on automatic targeting" : `mode ${formatScalar(order.mode)} has ${order.targetId ? "that" : "no"} target`}).`,
     acceptableContactIds: [...new Set(ready)].slice(0, 8),
     recovery: ready.length ? `Set laser {mode:"track", targetId:${quoteText(ready[0])}, firePolicy:"eliminate"} (delivered ranged enemies: ${[...new Set(ready)].slice(0, 4).join(", ")}), or keep automatic targeting with firePolicy:"standard".` :
       'No delivered ranged enemy track is available to designate; keep automatic targeting with firePolicy:"standard" and designate once a ranged enemy track is delivered.' }]);
@@ -575,7 +680,8 @@ function requireEliminateTarget(w, side, ship, order, path) {
 function validateEliminateTarget(w, side, ship, order, path) {
   const pool = contactsFor(w, side);
   for (const [index, id] of (order.targetIds || [order.targetId]).entries()) {
-    const target = knownCombatTarget(w, side, id, pool);
+    const target = PlayState.resolveReceiverContact(ctx.contactDecisionView(w, side, pool), id, ship.id).contact ??
+      knownCombatTarget(w, side, id, pool, true);
     if (!target || !["track", "bearing"].includes(target.kind) || w.ships.some(s => s.side === side && s.id === id))
       throw validationError("INVALID_COMMAND", [{ code: "UNKNOWN_OR_FRIENDLY_TARGET", shipId: ship.id,
         path: order.targetIds ? `${path}.targetIds[${index}]` : `${path}.targetId`,
@@ -583,10 +689,19 @@ function validateEliminateTarget(w, side, ship, order, path) {
         recovery: "Inspect delivered fleet contacts. A known contact can be standing intent while its receiver track is unavailable." }]);
   }
 }
-function knownCombatTarget(w, side, id, pool = contactsFor(w, side)) {
-  return pool.find(c => contactMatches(c, id)) ||
-    w.ships.filter(s => s.side === side).flatMap(s => Object.values(Fleet.retiredContactsOf(s) || {}))
-      .find(c => Combat.contactMatchesId({ ...c, mergedInto: null, supersededBy: null }, id));
+function knownCombatTarget(w, side, id, pool = contactsFor(w, side), identityOnly = false) {
+  const view = ctx.contactDecisionView(w, side, pool);
+  // Standing intent can name delivered evidence whose newer projected state is not yet usable.
+  const current = PlayState.resolveReceiverContact(view, id, null, { identityOnly });
+  if (current.contact || current.ambiguous) return current.contact;
+  const retired = new Map();
+  return ContactTargeting.resolveReference(id, { at: w.time, receivers: view.own,
+    contactsFor: s => {
+      const records = view.intelFor(s.id)?.retiredContacts;
+      if (!retired.has(records)) retired.set(records, Object.values(records || {})
+        .map(c => ({ ...c, ownerId: ContactTargeting.pictureOwner(s), mergedInto: null, supersededBy: null })));
+      return retired.get(records);
+    } }).contact;
 }
 function targetSource(ship, target, at, explain = false) {
   if (!target) return { source: "none", evidenceAge: null, reason: "none-yet",
@@ -600,12 +715,12 @@ function targetSource(ship, target, at, explain = false) {
     relayLatency: target.provenance ? (target.provenance.availableAt ?? target.deliveredAt) - target.provenance.sentAt : 0,
     positionSigma: target.positionSigma, velocitySigma: target.velocitySigma };
 }
-const v20ReceiverCaches = new WeakMap();
+const receiverCaches = new WeakMap();
 function receiverCombatContacts(ship, contacts, at, origin = 0, publication = false) {
   if (ship.contactBubbleVersion === 20) {
     const rawContacts = Fleet.contactsOf(ship);
     const bubbleInput = Combat.isBubbleScopedContacts?.(contacts);
-    const cache = v20ReceiverCaches.get(contacts);
+    const cache = receiverCaches.get(contacts);
     if (!origin && rawContacts && cache) {
       let byInput = cache.get(contacts);
       if (!byInput) cache.set(contacts, byInput = new Map());
@@ -620,11 +735,11 @@ function receiverCombatContacts(ship, contacts, at, origin = 0, publication = fa
       const byId = new Map();
       for (let i = 0; i < contacts.length; i++) {
         const q = contacts[i];
-        if ((bubbleInput || q.ownerId === ship.id) && !q.mergedInto && !q.supersededBy) byId.set(q.id, q);
+        if ((bubbleInput || q.ownerId === ship.id) && !q.mergedInto && !q.supersededBy && Fleet.passiveVisible(ship, q)) byId.set(q.id, q);
       }
       for (const source of Object.values(rawContacts)) {
         const q = publication ? Fleet.deliveredContact(ship, source) : source;
-        if (q.mergedInto || q.supersededBy) continue;
+        if (q.mergedInto || q.supersededBy || !Fleet.passiveVisible(ship, source)) continue;
         const old = byId.get(q.id);
         if (!old || Combat.contactEvidenceEpoch(q) >= Combat.contactEvidenceEpoch(old)) byId.set(q.id, q);
       }
@@ -641,11 +756,11 @@ function receiverCombatContacts(ship, contacts, at, origin = 0, publication = fa
     const byId = new Map();
     for (let i = 0; i < contacts.length; i++) {
       const q = contacts[i];
-      if ((bubbleInput || q.ownerId === ship.id) && !q.mergedInto && !q.supersededBy) byId.set(q.id, q);
+      if ((bubbleInput || q.ownerId === ship.id) && !q.mergedInto && !q.supersededBy && Fleet.passiveVisible(ship, q)) byId.set(q.id, q);
     }
     for (const source of Object.values(rawContacts || {})) {
       const q = publication ? Fleet.deliveredContact(ship, source) : source;
-      if (q.mergedInto || q.supersededBy) continue;
+      if (q.mergedInto || q.supersededBy || !Fleet.passiveVisible(ship, source)) continue;
       const local = origin ? contactClock(q, -origin) : q, old = byId.get(q.id);
       if (!old || Combat.contactEvidenceEpoch(local) >= Combat.contactEvidenceEpoch(old)) byId.set(q.id, local);
     }
@@ -680,10 +795,11 @@ function observedFireControl(w, ship, target, contacts, patch = {}, moduleId, or
   const source = targetSource(ship, target, w.time);
   if (!ship?.inventory.some(m => m.type === "laser" && m.hp > 0)) return { ...source,
     eligible: false, reasons: ["no-live-lasers"] };
-  const mission = { ...ship.systems.laser, ...patch, enabled: true, mode: "track", targetId: target.id, targetIds: null };
+  const mission = { ...ship.systems.laser, ...patch, enabled: true, mode: "track", targetId: target.id,
+    targetIds: null, pinExpiresAt: null };
   let subject = { ...ship, systems: { ...ship.systems, laser: mission },
     inventory: ship.inventory.map(m => m.type === "laser" ? { ...m, mission: { ...(m.mission || mission), ...patch,
-      enabled: true, mode: "track", targetId: target.id, targetIds: null } } : m) };
+      enabled: true, mode: "track", targetId: target.id, targetIds: null, pinExpiresAt: null } } : m) };
   if (orders) {
     const systems = { ...ship.systems };
     for (const [type, fields] of Object.entries(orders.systems || {}))
@@ -697,8 +813,7 @@ function observedFireControl(w, ship, target, contacts, patch = {}, moduleId, or
   }
   const forecast = Intercept.engagement(subject, target, w.time, interceptAPI(w),
     { bodies: w.bodies, contacts: contacts.filter(c => c.ownerId === ship.id), memo,
-      ...(storedRulesVersion(w) >= 19 ?
-        { friendlies: Fleet.friendlyFrame(w, ship) } : {}) });
+      ...(({ friendlies: Fleet.friendlyFrame(w, ship) })) });
   const modules = forecast.modules.filter(m => !moduleId || m.moduleId === moduleId);
   const eligible = modules.some(m => m.eligible);
   const obstruction = modules.find(m => m.withheldReasons.includes("friendly-beam-obstruction"))?.friendlyObstruction;
@@ -797,28 +912,30 @@ function planDoctrineMissions(ship, group, operation = doctrineOperation(ship), 
       }, type !== "sensor")), operation, ship.systemOwners?.[type], type === "sensor" ? MissionLedger.constrainSensor : undefined, repair(type));
   }
   for (const type of taskTypes) {
-    const patch = group.systems?.[type];
-    const local = m => type === "deceiver" && Object.hasOwn(group.moduleMissions || {}, m.id) ? group.moduleMissions[m.id] : undefined;
+    const authored = group.systems?.[type];
+    const { excludeFromFusion: _exclude, ...sensorTask } = authored || {};
+    const patch = type === "sensor" && authored ? (Object.keys(sensorTask).length ? sensorTask : undefined) : authored;
+    const local = m => group.moduleMissions?.[m.id];
     if (!patch && !repair(type) && !ship.inventory.some(m => m.type === type && (local(m) !== undefined || projectStack(m.taskLayers)))) continue;
     const previous = ship.systems[type].groups, replacing = Object.hasOwn(patch || {}, "groups");
     const assignment = (groups, id) => {
       const task = Array.isArray(groups) && groups.find(g => g.moduleIds.includes(id));
       if (!task) return {};
       const { moduleIds, ...settings } = task;
-      return settings;
+      return Physical.normalizeArcSettings(type === "deceiver" ? Commands.normalizeDeceiver(settings) : settings);
     };
     const constrain = type === "sensor" ? MissionLedger.constrainSensor : undefined;
     const row = hull[type] ||= MissionLedger.plan(ship.systems[type], ship.missionLayers?.[type], null, operation,
       ship.systemOwners?.[type], constrain);
     const assemble = (key, order) => {
       const groups = [];
-      const { groups: _, ...fallback } = row[key];
+      const { groups: _, excludeFromFusion, ...fallback } = row[key];
       const members = [...tasks].filter(([m]) => m.type === type);
       if (!members.some(([, task]) => task[key].id !== undefined)) return groups;
       for (const [m, taskRow] of members) {
         const value = taskRow[key];
         const settings = value.id !== undefined ? value : { ...fallback, ...value, id: `${type}-all`, name: `All ${type}s` };
-        if (value.id === undefined && type === "sensor") {
+        if (type === "sensor") {
           settings.policy ??= "coverage";
           settings.focusWidth ??= Math.min(settings.width, .7);
         }
@@ -837,26 +954,30 @@ function planDoctrineMissions(ship, group, operation = doctrineOperation(ship), 
       });
     };
     for (const m of ship.inventory) if (m.type === type) {
-      const current = previous === undefined ? ship.systems[type] : assignment(previous, m.id);
-      const exact = local(m);
-      tasks.set(m, MissionLedger.plan(current, m.taskLayers, (patch || exact !== undefined) && ((base, write) => {
+      const { excludeFromFusion, ...implicitSensor } = type === "sensor" ? ship.systems.sensor : {};
+      const current = previous === undefined ? (type === "sensor" ? implicitSensor : ship.systems[type]) : assignment(previous, m.id);
+      const exact = type === "deceiver" ? Commands.normalizeModuleTask(local(m)) : local(m);
+      tasks.set(m, MissionLedger.inheritModuleOwners(MissionLedger.plan(current, m.taskLayers, (patch || exact !== undefined) && ((base, write) => {
         let next = base;
         if (replacing) {
           next = assignment(patch.groups, m.id);
-          for (const field of new Set([...Object.keys(base), ...Object.keys(next)])) write(field);
+          // A scoped reflex copies independent groups for schema completeness, not to take ownership of them.
+          if (!operation.preserveUnchangedTasks || !sameMission(base, next))
+            for (const field of new Set([...Object.keys(base), ...Object.keys(next)])) write(field);
         } else if (patch) next = patchSystemOrder(base, patch, write, !constrain);
         if (exact === undefined) return next;
-        const { groups: _, ...fallback } = row.next;
+        const { groups: _, excludeFromFusion, ...fallback } = row.next;
         if (exact === null) {
           for (const field of new Set([...Object.keys(next), ...Object.keys(fallback)])) write(field);
           return fallback;
         }
         if (next.id === undefined) {
           write("id"); write("name");
-          next = { ...fallback, ...next, id: "deceiver-all", name: "All deceivers" };
+          next = { ...fallback, ...next, id: `${type}-all`, name: `All ${type}s` };
         }
-        return patchSystemOrder(next, exact, write);
-      }), operation, { ...m.missionOwners, id: m.missionOwners?.groups ?? ship.systemOwners?.[type]?.groups }, constrain, repair(type)));
+        return patchSystemOrder(next, exact, write, !constrain);
+      }), operation, { ...m.missionOwners, id: m.missionOwners?.groups ?? ship.systemOwners?.[type]?.groups }, constrain, repair(type)),
+      operation, replacing || exact === null ? null : m.missionOwners, exact, ["id", "name"]));
     }
     for (const key of ["next", "base"]) {
       const groups = assemble(key, replacing ? patch.groups : previous);
@@ -880,12 +1001,13 @@ function planDoctrineMissions(ship, group, operation = doctrineOperation(ship), 
     const writing = fields || local || reset;
     if (!writing && !repair(m.type) && !projectStack(m.missionLayers)) continue;
     const current = m.mission ?? ship.systems[m.type];
-    modules.set(m, MissionLedger.plan(current, m.missionLayers, writing && ((base, write) => {
+    const row = MissionLedger.plan(current, m.missionLayers, writing && ((base, write) => {
       const inherited = reset ? inheritedMission(m.type) : ship.systems[m.type];
       if (reset) for (const key of new Set([...Object.keys(base), ...Object.keys(inherited)])) write(key);
       return Commands.patchModuleMission(m, base, group, reset ? { ...inherited } : inherited,
         (value, patch) => patchSystemOrder(value, patch, write));
-    }), operation, m.missionOwners, undefined, repair(m.type)));
+    }), operation, m.missionOwners, undefined, repair(m.type));
+    modules.set(m, m.type === "shield" && writing ? MissionLedger.inheritModuleOwners(row, operation, reset ? null : m.missionOwners, local) : row);
   }
   for (const m of ship.inventory) {
     if (m.type !== "shield") continue;
@@ -966,7 +1088,10 @@ function commitDoctrineMissions(ship, plan, w) {
     else delete owner[key];
   };
   for (const [type, row] of Object.entries(plan.hull)) {
+    const priorExclusion = type === "sensor" && !!ship.systems.sensor?.excludeFromFusion;
     ship.systems[type] = row.next;
+    if (type === "sensor" && w && priorExclusion !== !!row.next.excludeFromFusion)
+      Fleet.passiveTrustChanged(w, ship);
     if (ship.missionLayers || row.stacks) store(ship.missionLayers ||= {}, type, row.stacks);
     if (Object.keys(row.owners).length) note(row, ((ship.systemOwners ||= {})[type] ||= {}));
   }
@@ -1048,17 +1173,25 @@ function commitMissionFlight(ship, plan, w, intel) {
   return changed;
 }
 function setEffectiveFlight(w, ship, { flight: next, progress, interceptPlan, friendlyArrival, translationFailure,
-  captureTarget, captureCancellations, savedFlightRevision }, intel, flightLayers) {
+  captureTarget, captureCancellations, savedFlightRevision, retainActiveCapture }, intel, flightLayers) {
   const changed = ship.flight !== next;
+  if (changed && progress?.breachSpool) {
+    progress = { ...progress };
+    delete progress.breachSpool;
+  }
   if (w.strikes && StrikePlans) StrikePlans.flightChanged(w, ship, changed, savedFlightRevision, flightLayers);
   let retainedCapture = false;
   if (changed) {
     const { startedAt: previousAt, ...previous } = ship.flight;
     const { startedAt, ...effectiveFlight } = next;
     const sameOrder = sameMission(previous, effectiveFlight);
-    retainedCapture = sameOrder && previous.mode === "capture";
-    if (!sameOrder) pauseUntaskedCapture(ship);
-    const previousTarget = retainedCapture && ship.captureTarget?.status !== "invalidated" ? ship.captureTarget : undefined;
+    retainedCapture = retainActiveCapture || (sameOrder && previous.mode === "capture");
+    if (!sameOrder && !retainedCapture) pauseUntaskedCapture(ship);
+    const previousTarget = retainedCapture && (retainActiveCapture || ship.captureTarget?.status !== "invalidated") ?
+      ship.captureTarget : undefined;
+    const previousIndex = ship.flightProgress?.index ?? 0;
+    const previousCapture = retainActiveCapture && installedCaptureOrder(ship);
+    const pickup = previousCapture && capturePickupReceipt(ship, previousCapture);
     for (const key of ["interceptPlan", "captureTarget", "friendlyArrival", "translationFailure"]) delete ship[key];
     if (ship.docking?.kind === "rendezvous" || ship.docking?.patternRecall) delete ship.docking;
     if (ship.captain) delete ship.captain.flightRecovery;
@@ -1067,16 +1200,19 @@ function setEffectiveFlight(w, ship, { flight: next, progress, interceptPlan, fr
     if (friendlyArrival) ship.friendlyArrival = friendlyArrival;
     if (translationFailure) ship.translationFailure = translationFailure;
     ship.flightRevision = (ship.flightRevision ?? 0) + 1;
+    if (pickup) ship.captureLegCompletion = { ...pickup, revision: ship.flightRevision, index: progress.index };
     if (!retainedCapture) delete ship.captureBinding;
     if (captureTarget || previousTarget) ship.captureTarget = captureTarget ?? previousTarget;
     if (captureCancellations) ship.captureCancellations = captureCancellations;
+    else if (retainActiveCapture && ship.captureCancellations?.index === previousIndex)
+      ship.captureCancellations = { ...ship.captureCancellations, index: progress.index };
     else delete ship.captureCancellations;
   }
   if (progress) ship.flightProgress = progress;
   else delete ship.flightProgress;
   if (changed) {
     const order = installedCaptureOrder(ship);
-    if (order?.mode === "capture") {
+    if (!retainActiveCapture && order?.mode === "capture") {
       const commitment = committedCapture(w, ship, order);
       // Only a checked reissue can refresh an independent extractor's verdict.
       if (intel && commitment?.status === "committed") {
@@ -1087,7 +1223,7 @@ function setEffectiveFlight(w, ship, { flight: next, progress, interceptPlan, fr
         }
       }
     }
-    reconcileFlightCapture(w, ship, spectral(w) || retainedCapture ? order : null);
+    reconcileFlightCapture(w, ship, order);
   }
   return changed;
 }
@@ -1136,7 +1272,7 @@ function validateRestoredMissionFlights(w) {
   // Retain exact active samples before restored flight reconciliation can clear a task.
   restoreActiveSiteReadings(w);
   for (const ship of w.ships) {
-    if (spectral(w) && (w.relic || w.relics)) reconcileFlightCapture(w, ship);
+    if ((w.relic || w.relics)) reconcileFlightCapture(w, ship);
     if (w.phase !== "planning") continue;
     const top = ship.flightLayers?.order.layers.at(-1);
     if (!top || !ship.alive) continue;
@@ -1178,8 +1314,8 @@ function validateReflexSystems(w, ship, patch, missionPlan) {
   }
   for (const [id, mission] of Object.entries(patch.moduleMissions || {})) {
     const m = ship.inventory.find(m=>m.id===id&&m.hp>0);
-    if (!m || !(["laser","shield","capture"].includes(m.type) || m.type === "deceiver" && storedRulesVersion(w) >= 21))
-      throw Object.assign(new Error("Use an operational owned laser, shield or capture module (v21 also admits deceivers)."), {code:"INVALID_COMMAND",field:`moduleMissions.${id}`});
+    if (!m || !Commands.permits(null, "mission", m.type))
+      throw Object.assign(new Error("Use an operational owned sensor, shield, laser, capture or deceiver module."), {code:"INVALID_COMMAND",field:`moduleMissions.${id}`});
     if (mission === null) continue;
     if (m.type === "capture") {
       Commands.validate({[id]:mission},Commands.moduleMissions,"moduleMissions");
@@ -1188,9 +1324,9 @@ function validateReflexSystems(w, ship, patch, missionPlan) {
       for (const key of ["moduleId","emergencyPower"]) if (Object.hasOwn(mission,key))
         throw Object.assign(new Error("Capture hardware tasks do not control "+key+"."),{code:"INVALID_COMMAND",field:`moduleMissions.${id}.${key}`});
     }
-    else if (m.type === "deceiver") {
-      Commands.validate(mission, Commands.capability.moduleMissionSettings.deceiver, `moduleMissions.${id}`);
-      check("deceiver", missionPlan?.hull.deceiver?.next ?? planDoctrineMissions(ship, patch, {}).hull.deceiver.next, `moduleMissions.${id}`);
+    else if (taskTypes.includes(m.type)) {
+      Commands.validate(mission, Commands.capability.moduleMissionSettings[m.type], `moduleMissions.${id}`);
+      check(m.type, (missionPlan ?? planDoctrineMissions(ship, patch, {})).hull[m.type].next, `moduleMissions.${id}`);
     } else {
       Commands.validate(mission,Commands.settings[m.type],`moduleMissions.${id}`);
       check(m.type, missionPlan ? missionPlan.modules.get(m)?.next ?? orders[m.type] :
@@ -1247,7 +1383,7 @@ function temporaryCaptureIssue(ship, path) {
 }
 function applySystemPatch(w, ship, group, { captain = true, missionPlan, missionOperation, missionChanges } = {}) {
   const at = w.time;
-  if (typeof group.systems?.surfaceAvoidance === "boolean" && SurfaceAvoidance.enabled(storedRulesVersion(w)) &&
+  if ((typeof group.systems?.surfaceAvoidance === "boolean") &&
       !missionOperation?.removeOnly)
     ship.systems.surfaceAvoidance = group.systems.surfaceAvoidance;
   if ((missionPlan?.operation.add || missionOperation?.add) && group.moduleMissions) {
@@ -1268,7 +1404,7 @@ function applySystemPatch(w, ship, group, { captain = true, missionPlan, mission
       captureChanged = true;
       if (mission === null) {
         const order = installedCaptureOrder(ship);
-        if (spectral(w) && order?.mode === "capture" && (!order.moduleId || order.moduleId === moduleId)) {
+        if ((order?.mode === "capture") && (!order.moduleId || order.moduleId === moduleId)) {
           const index = ship.flightProgress?.index ?? 0;
           if (ship.captureCancellations?.index !== index) ship.captureCancellations = { index, moduleIds: [] };
           if (!ship.captureCancellations.moduleIds.includes(moduleId)) ship.captureCancellations.moduleIds.push(moduleId);
@@ -1282,7 +1418,7 @@ function applySystemPatch(w, ship, group, { captain = true, missionPlan, mission
       }
     }
   }
-  if (captureChanged && spectral(w)) {
+  if (captureChanged) {
     reconcileFlightCapture(w, ship);
     if (!ship.inventory.some(m => m.type === "capture" && m.hp > 0 && m.captureState?.flight))
       pauseUntaskedCapture(ship);
@@ -1300,6 +1436,7 @@ function validateSystems(w, orders, body, path = "systems", code = "INVALID_COMM
     const part = orders[key];
     if (!isObject(part)) { issue(key, `${key} requires an order object for installed active hardware.`, part); continue; }
     if (!["sensor", "deceiver"].includes(key) || part.groups === undefined) continue;
+    if (part.groups === null) { const { groups, ...hull } = part; orders[key] = hull; continue; }
     if (!Array.isArray(part.groups)) { issue(`${key}.groups`, "Task groups must be an array.", part.groups, { expectedType: "array" }); continue; }
     for (const [i, group] of part.groups.entries()) {
       const field = `${key}.groups[${i}]`;
@@ -1312,23 +1449,20 @@ function validateSystems(w, orders, body, path = "systems", code = "INVALID_COMM
     }
   }
   if (!isObject(orders)) throw validationError(code, issues);
-  // Rules v18 spectral deception: conceal tasks may name concealed/projected module bands.
   if (isObject(orders.deceiver)) {
-    const law = matchLaw(w).spectralLaw;
+    const law = matchLaw().spectralLaw;
     const tasks = [[orders.deceiver, "deceiver"], ...(Array.isArray(orders.deceiver.groups) ?
       orders.deceiver.groups.map((g, i) => [g, `deceiver.groups[${i}]`]) : [])];
     for (const [g, field] of tasks) {
       if (!isObject(g)) continue;
-      const allocationIssue = Spectral.allocationIssue(g, law);
-      if (!allocationIssue && g.concealBands == null && g.projectBands == null) continue;
-      const bandField = `${field}.${allocationIssue?.[0] ?? (g.concealBands != null ? "concealBands" : "projectBands")}`;
+      const taskIssue = Spectral.deceptionIssue(g, law) ||
+        (Spectral.selfRadiating(g) && g.signalTargetId !== "self" && g.signalTargetId !== body.id ?
+          ["signalTargetId", "Jam and project emit from this hull; use self or this hull's ID."] : null);
+      if (!taskIssue && (g.effect !== "conceal" || g.concealBands == null && g.projectBands == null)) continue;
+      const bandField = `${field}.${taskIssue?.[0] ?? (g.concealBands != null ? "concealBands" : "projectBands")}`;
       const spectralIssue = (message, recovery) => issues.push({ code: "SPECTRAL_TASK", shipId: body.id, path: `${path}.${bandField}`,
         field: bandField.split(".").at(-1), actual: g[bandField.split(".").at(-1)], message, recovery });
-      if (allocationIssue) spectralIssue(allocationIssue[1], allocationIssue[1]);
-      else if (!spectral(w)) spectralIssue(`concealBands/projectBands require rules v${SPECTRAL_RULES_VERSION} module signatures; this game uses rules v${storedRulesVersion(w)}.`,
-        "Remove concealBands and projectBands; earlier rules conceal the whole signature.");
-      else if (g.effect !== "conceal") spectralIssue("concealBands/projectBands apply only to effect:'conceal'.",
-        "Set effect:'conceal' or set concealBands and projectBands to null.");
+      if (taskIssue) spectralIssue(taskIssue[1], taskIssue[1]);
       else try { Spectral.taskBands(g, law); }
       catch (error) { spectralIssue(error.message, `List at most ${law.maxTaskBands} distinct bands from ${Spectral.BANDS.slice(0, 7).join(", ")}; default concealBands is ['deceiver'].`); }
     }
@@ -1340,7 +1474,7 @@ function validateSystems(w, orders, body, path = "systems", code = "INVALID_COMM
   };
   try {
     Commands.validate(orders.deceiver, Commands.settings.deceiver, "deceiver");
-    Combat.validateOrders(orders, matchLaw(w).spectralLaw);
+    Combat.validateOrders(orders, matchLaw().spectralLaw);
     Combat.validateTaskGroups({ ...body, orders });
   } catch (error) {
     const additional = error.issues ? error.issues.map(issue => ({ ...issue, shipId: body.id,
@@ -1421,22 +1555,12 @@ function deploymentArrivals(w, side, plan) {
   return { explicit, groups, byId: new Map(groups.map(group => [group.id, group])) };
 }
 function arrivalHulls(w, side, plan, arrivals = deploymentArrivals(w, side, plan)) {
-  const coldSignature = spectral(w) ? matchLaw(w).spectralLaw.coldSignature : null;
   const arrival = Skirmish.arrival(w, side, bodyPose);
   const slots = Commands.deploymentSlots(plan.ships, arrival);
   return plan.ships.map((input, index) => {
-    const inventory = Object.entries(input.modules).flatMap(([type, n]) => Array.from({ length: n }, (_, i) => ({
-      id: `${input.id}:${type}-${i + 1}`, type, hp: Plans.MODULE_PHYSICS[type].hp,
-      maxHp: Plans.MODULE_PHYSICS[type].hp, mass: Plans.MODULE_PHYSICS[type].mass,
-    })));
-    if (coldSignature !== null) for (const module of inventory) module.coldSignature = coldSignature;
-    Physical.allocate(inventory);
     const group = arrivals.explicit ? arrivals.byId.get(input.arrivalGroup) : arrivals.groups[0];
-    return { id: input.id, name: input.name, side, alive: true, inventory, layer: w.arrival.layer,
-      ...Commands.deploymentPosition(input, group, slots?.[index].index ?? index, slots?.[index].size ?? plan.ships.length, arrival),
-      systems: clone(input.systems),
-      flight: { mode: "coast", startedAt: 0 }, captureProgress: 0,
-      shieldBank: SENSOR.shieldCapacity * (input.modules.shield || 0), shieldLastHit: -1e9 };
+    const pose = Commands.deploymentPosition(input, group, slots?.[index].index ?? index, slots?.[index].size ?? plan.ships.length, arrival);
+    return createHull(input, side, w.arrival.layer, pose, clone(input.systems));
   });
 }
 const arrivalClearance = (layer, a, b) => Math.max(a === b ? 0 : 2.4, 5 * Space.scale(layer));
@@ -1456,7 +1580,7 @@ function planFormedDeployment(w, side, plan, definitions) {
     if (input.deployFormed === undefined) continue;
     const path = `plan.ships[${i}].deployFormed`, shipId = input.id, lead = ships[i];
     const def = definitions?.get(shipId);
-    if (!def || !matchLaw(w).patternSorties)
+    if (!def)
       PatternBind.reject(path, "unresolved", "rules supporting tactical sorties and own saved pattern revision", "Choose a pattern from your private library.");
     const ref = input.deployFormed;
     let bound;
@@ -1579,7 +1703,7 @@ function validateDeploymentShape(w, side, plan) {
     occupied.add(group.id);
     if (ship.placement !== undefined) {
       if (!editablePlacement) throw commandError([{ code: "ARRIVAL_PLACEMENT_UNAVAILABLE", path: `${path}.placement`, shipId: ship.id,
-        message: "Per-hull placement is available only to the rules v21 Skirmish v3 defender.",
+        message: "Per-hull placement is available only to the Skirmish v3 defender.",
         recovery: "Remove placement and use your scenario's arrival controls." }]);
       try { Commands.validate(ship.placement, Commands.defenderPlacement, `${path}.placement`); }
       catch (error) {
@@ -1654,17 +1778,25 @@ function validateDeploymentShape(w, side, plan) {
   for (const [shipIndex, ship] of plan.ships.entries()) for (const [index, g] of Combat.taskGroups({ ...ship, orders: ship.systems }, "deceiver").entries()) {
     const path = `plan.ships[${shipIndex}].systems.deceiver${ship.systems.deceiver.groups ? `.groups[${index}]` : ""}.signalTargetId`;
     if (g.signalTargetId !== "self" && !ids.has(g.signalTargetId))
-      reject(path, g.signalTargetId, "Deception must protect your own vessel.",
-        "Use self or a deployed own ship ID for signalTargetId.", { alternatives: ["self", ...ids] }, ship.id);
-    if (g.effect === "jam" && !["self", ship.id].includes(g.signalTargetId))
-      reject(path, g.signalTargetId, "A jammer emits from itself.",
-        "Set the jammer's signalTargetId to self or its own ship ID.", { alternatives: ["self", ship.id] }, ship.id);
+      reject(path, g.signalTargetId, "Deception must protect a deployed ally.",
+        "Use self or a deployed allied ship ID for signalTargetId.", { alternatives: ["self", ...ids] }, ship.id);
+    if (Spectral.selfRadiating(g) && g.signalTargetId !== "self" && g.signalTargetId !== ship.id)
+      reject(path, g.signalTargetId, "Jam and project emit from their own ship.",
+        "Set signalTargetId to self or this hull's ID.", { alternatives: ["self", ship.id] }, ship.id);
   }
   const fixed = Skirmish.ignoredPlacement(w, side, plan, arrivals.groups, bodyPose);
   const sector = Skirmish.arrival(w, side, bodyPose).threatSector;
   const warnings = [...(fixed ? [fixed] : []), ...Commands.friendlySectorWarnings(positions.map((position, index) =>
     ({ ...plan.ships[index], ...position, layer: w.arrival.layer })), sector)];
   return { valid: true, spent, unspent: budget - spent, ...(warnings.length ? { warnings } : {}) };
+}
+function registerDeploymentHardware(w) {
+  w.usedShipIds = w.ships.map(s => s.id);
+  for (const s of w.ships) { Topology.saveResources(s); Topology.derive(s); }
+  // Stable numeric identity for burnout and jink noise follows the physical module.
+  let serial = 0;
+  for (const ship of [...w.ships].sort((x, y) => x.id < y.id ? -1 : x.id > y.id ? 1 : 0))
+    for (const m of ship.inventory) m.serial = Physical.moduleSerial(hazardSeed(w), ++serial);
 }
 function deploy(w, side, plan, prepared = prepareDeployment(w, side, plan)) {
   w.plans[side] = prepared.plan;
@@ -1675,13 +1807,7 @@ function deploy(w, side, plan, prepared = prepareDeployment(w, side, plan)) {
   if (!SIDES.every(s => w.plans[s])) return;
   for (const team of SIDES) {
     w.ships.push(...arrivalHulls(w, team, w.plans[team]));
-    w.usedShipIds = w.ships.map(s => s.id);
-    for (const s of w.ships) { Topology.saveResources(s); Topology.derive(s); }
-    // Stable numeric module identity for burnout and jink noise, assigned in ID
-    // order so plan ordering cannot change it; it follows each physical module.
-    let serial = 0;
-    for (const ship of [...w.ships].sort((x, y) => x.id < y.id ? -1 : x.id > y.id ? 1 : 0))
-      for (const m of ship.inventory) m.serial = Physical.moduleSerial(hazardSeed(w), ++serial);
+    registerDeploymentHardware(w);
   }
   if (w.formedDeployments) {
     w.phase = "planning"; // Admit the prepared detach using the ordinary planning command pipeline.
@@ -1694,6 +1820,9 @@ function deploy(w, side, plan, prepared = prepareDeployment(w, side, plan)) {
     }
     delete w.formedDeployments;
   }
+  finishDeployment(w);
+}
+function finishDeployment(w) {
   for (const ship of w.ships) Captains.ensure(ship);
   PublicRelics.updateCasualties(w, COSTS);
   for (let i = 0; i < w.ships.length; i++) for (let j = i + 1; j < w.ships.length; j++)
@@ -1732,13 +1861,13 @@ function captureSlot(w, ship, moduleId, eligible) {
 }
 function captureTaskSlot(w, ship, order) {
   if (order.mode !== "capture") return;
-  if (ship.captureModule && spectral(w)) {
+  if (ship.captureModule) {
     const m = ship.captureModule;
     if (m.hp > 0 && (!order.moduleId || order.moduleId === m.id) && !moduleCarries(w, m.id) &&
         captureTaskMatches(m.captureState?.flight, order)) return m;
     return;
   }
-  return captureSlot(w, ship, order.moduleId, spectral(w) ? m => captureTaskMatches(m.captureState?.flight, order) : undefined);
+  return captureSlot(w, ship, order.moduleId, m => captureTaskMatches(m.captureState?.flight, order));
 }
 function captureTaskMatches(task, order) {
   return task?.mode === order.mode &&
@@ -1777,7 +1906,7 @@ const sourceAllocations = new WeakMap();
 function sitePickupDeadline(work, excavation, excavationDwell, captureDwell) {
   return work.lastAt + Math.max(0, excavationDwell - excavation) + Math.max(0, captureDwell - work.coupling);
 }
-function siteOperation(w, ship, body, eligible, opposing, at, excavationDwell, captureDwell) {
+function siteOperation(w, ship, body, eligible, opposing, at, excavationDwell, captureDwell, forecast) {
   const old = ship.extraction;
   if (!eligible || !body) {
     if (old) { old.active = false; old.lastAt = null; old.coupling = 0; old.complete = false; old.blockedByOpposing = false; ship.captureProgress = 0; }
@@ -1808,7 +1937,7 @@ function siteOperation(w, ship, body, eligible, opposing, at, excavationDwell, c
   work.complete = work.coupling >= captureDwell;
   work.blockedByOpposing = blocked;
   ship.captureProgress = work.coupling;
-  if (w.skirmish) noteSiteSample(w, ship, work, at);
+  if (!forecast) noteSiteSample(w, ship, work, at);
   return work.complete;
 }
 const EXTRACTION_RESULTS = {
@@ -1892,13 +2021,13 @@ function movingWaypointWarnings(w, side, command) {
 // Advisory: a module task never steers its hull. Own state and public
 // ephemerides only; no forecast is run here.
 function captureTaskWarnings(w, side, command, flightEdits) {
-  if (!spectral(w)) return [];
   const warnings = [], groups = command.groups || [];
   for (const ship of w.ships.filter(s => s.side === side && s.alive)) {
     const index = groups.findIndex(g => g.shipIds?.includes(ship.id)), group = groups[index];
     const edit = group?.flight && !flightEdits?.get(group)?.continues && group.flight, flight = edit || ship.flight;
+    const retained = edit && captureSequenceProgress(ship, flight);
     if (!edit && flight?.mode === "sequence" && ["complete", "failed"].includes(ship.flightProgress?.status)) continue;
-    const legIndex = edit ? 0 : ship.flightProgress?.index || 0;
+    const legIndex = edit ? retained?.index ?? 0 : ship.flightProgress?.index || 0;
     const leg = flight?.mode === "sequence" ? flight.legs[legIndex] : flight;
     const occupied = new Set(carriedRelics(w, ship).map(r => r.moduleId));
     if (leg?.mode === "capture") {
@@ -1908,9 +2037,9 @@ function captureTaskWarnings(w, side, command, flightEdits) {
         const requested = group?.moduleMissions && Object.hasOwn(group.moduleMissions, m.id);
         const task = requested ? group.moduleMissions[m.id] : m.captureState?.flight;
         return captureTaskMatches(task, leg) &&
-          !(edit && !requested && m.captureState?.originId === ship.id && !explicitCaptureState(m.captureState));
+          !(edit && !retained && !requested && m.captureState?.originId === ship.id && !explicitCaptureState(m.captureState));
       });
-      const implicit = eligible.some(m => (edit || !captureCancelled(ship, m.id, legIndex)) &&
+      const implicit = eligible.some(m => ((edit && !retained) || !captureCancelled(ship, m.id)) &&
         !explicitCaptureState(m.captureState) && !Object.hasOwn(group?.moduleMissions || {}, m.id));
       if (tasked || implicit) continue;
       warnings.push({ code: "CAPTURE_MODULE_TASK_REQUIRED", blocking: false, mustSee: true, shipId: ship.id,
@@ -1927,9 +2056,11 @@ function captureApproachWarnings(w, side, command, paths, flightEdits) {
   for (const ship of w.ships.filter(s => s.side === side && s.alive && s.inventory?.length)) {
     const groupIndex = groups.findIndex(g => Array.isArray(g?.shipIds) && g.shipIds.includes(ship.id)), group = groups[groupIndex];
     const edit = group?.flight && !flightEdits?.get(group)?.continues && group.flight, flight = edit || ship.flight;
-    const legs = flight?.mode === "sequence" ? flight.legs.slice(edit ? 0 : ship.flightProgress?.index || 0) : flight ? [flight] : [];
+    const first = edit ? captureSequenceProgress(ship, flight)?.index ?? 0 : ship.flightProgress?.index ?? 0;
+    const legs = flight?.mode === "sequence" ? flight.legs.slice(first) : flight ? [flight] : [];
     const tasks = [];
-    for (const m of ship.inventory.filter(m => m.type === "capture" && m.hp > 0 && !m.cargo)) {
+    const carried = new Set(carriedRelics(w, ship).map(r => r.moduleId));
+    for (const m of ship.inventory.filter(m => m.type === "capture" && m.hp > 0 && !m.cargo && !carried.has(m.id))) {
       const requested = group?.moduleMissions && Object.hasOwn(group.moduleMissions, m.id) ? group.moduleMissions[m.id] : undefined;
       const mission = requested !== undefined ? requested : m.mission?.mode === "capture" ? m.mission :
         explicitCaptureState(m.captureState) ? m.captureState.flight : null;
@@ -1939,7 +2070,7 @@ function captureApproachWarnings(w, side, command, paths, flightEdits) {
     const drives = moduleCount(ship, "drive") > 0;
     if (!drives) for (const [i, leg] of legs.entries()) if (leg?.mode === "capture" && leg.bodyId)
       tasks.push({ moduleId: leg.moduleId ?? null, bodyId: leg.bodyId, flightLeg: true,
-        path: edit ? `groups[${groupIndex}].flight${flight.mode === "sequence" ? `.legs[${i}]` : ""}` : null });
+        path: edit ? `groups[${groupIndex}].flight${flight.mode === "sequence" ? `.legs[${first + i}]` : ""}` : null });
     for (const task of tasks) {
       const body = w.bodies.find(b => b.id === task.bodyId);
       const path = paths?.find(p => p.id === ship.id && p.captureApproach?.bodyId === task.bodyId);
@@ -1971,7 +2102,7 @@ function captureApproachWarnings(w, side, command, paths, flightEdits) {
         layer, ...(altitude !== null ? { altitudeKm: altitude, captureSpeedResidual: residual } : {}),
         message: `${ship.id} ${where} and ${why}; ${task.moduleId ? `${task.moduleId}'s ` : "its "}capture at ${task.bodyId} will wait without excavating.`,
         recovery: !drives ? "Task a hull with live drives for this site, or transfer the capture module to one." :
-          `Use draft_edit({snapshotId,shipId:${quoteText(ship.id)},patch:{flightPreset:{kind:"capture-approach",bodyId:${quoteText(task.bodyId)}${task.moduleId ? `,moduleId:${quoteText(task.moduleId)}` : ""}}}}) (it prepends public gateway legs from layer 1/2), or give this hull a flight that orbits ${task.bodyId} in the capture band; then validate and preview.` });
+          `Use draft_edit({snapshotId,shipId:${quoteText(ship.id)},patch:{flightPreset:{kind:"capture-approach",bodyId:${quoteText(task.bodyId)}${task.moduleId ? `,moduleId:${quoteText(task.moduleId)}` : ""}}}}) (it prepends public gateway legs from deeper layers), or give this hull a flight that orbits ${task.bodyId} in the capture band; then validate and preview.` });
     }
   }
   return warnings;
@@ -2027,7 +2158,7 @@ function captureResetWarnings(w, side, command, flightEdits) {
     for (const id of Array.isArray(group?.shipIds) ? group.shipIds : []) {
       const ship = w.ships.find(s => s.id === id && s.side === side);
       if (!ship) continue;
-      if (group.flight && !flightEdits.get(group)?.continues) {
+      if (group.flight && !flightEdits.get(group)?.continues && !captureSequenceProgress(ship, group.flight)) {
         for (const m of ship.inventory.filter(m => m.type === "capture" && m.captureState?.originId === ship.id &&
           (m.captureState.flight || m.captureState.flightRevision === ship.flightRevision) &&
           !explicitCaptureState(m.captureState) && progressed(m.captureState))) {
@@ -2077,14 +2208,15 @@ function friendlyBeamWarnings(w, side, command, paths = null, planningShips = nu
     const lasers = ship.inventory.filter(m => m.type === "laser" && m.hp > 0);
     if (!lasers.length) continue;
     const group = groupFor(ship.id);
-    const missions = lasers.map(m => groupModuleMission(ship, m, group));
+    const missions = lasers.map(m => ContactTargeting.withPinFallback(groupModuleMission(ship, m, group), w.time));
     const targets = new Map();
     for (const mission of missions) {
       if (!mission || mission.enabled === false) continue;
-      const local = () => pool.filter(c => c.ownerId === ship.id && c.kind === "track" && Space.sameLayer(ship, c));
+      const local = () => pool.filter(c => c.ownerId === ship.id && ContactTargeting.preferAutoTrack(c, undefined, Space.layer(ship), w.time));
       const found = mission.mode === "track" ? (mission.targetIds || [mission.targetId]).filter(Boolean)
         .map(id => Combat.resolveDeliveredContact(ship, id, pool, w.time)).filter(Boolean) :
-        mission.mode === "auto" ? local().sort((p, q) => Math.hypot(p.x - ship.x, p.y - ship.y) - Math.hypot(q.x - ship.x, q.y - ship.y)).slice(0, 2) : [];
+        mission.mode === "auto" ? local().sort((p, q) => Combat.contactEvidenceEpoch(q) - Combat.contactEvidenceEpoch(p) ||
+          (p.id < q.id ? -1 : p.id > q.id ? 1 : 0)).slice(0, 2) : [];
       for (const c of found) if (c.x !== undefined) targets.set(c.id, c);
     }
     if (targets.size) shooters.push({ ship, targets: [...targets.values()] });
@@ -2263,6 +2395,19 @@ function installedCaptureOrder(ship) {
   const leg = flight.legs[progress?.index ?? 0];
   return leg?.mode === "capture" ? { ...leg, startedAt: progress?.startedAt ?? flight.startedAt } : null;
 }
+function installedCaptureModule(ship, order) {
+  if (order?.mode !== "capture") return;
+  let first, working;
+  for (const m of ship.inventory) {
+    const state = m.captureState;
+    if (m.type !== "capture" || m.hp <= 0 || !state?.flight ||
+        order.moduleId && order.moduleId !== m.id || !captureTaskMatches(state.flight, order)) continue;
+    if (m.id === order.moduleId || state.binding && state.binding === ship.captureBinding) return m;
+    first ??= m;
+    if (state.extraction?.active || state.captureSince != null) working ??= m;
+  }
+  return working ?? first;
+}
 function captureCancelled(ship, moduleId, index = ship.flightProgress?.index ?? 0, group) {
   const cancelled = ship.captureCancellations;
   return !group?.flight && cancelled?.index === index && cancelled.moduleIds.includes(moduleId);
@@ -2288,10 +2433,7 @@ function flightCaptureSlot(w, ship, order) {
 }
 function reconcileFlightCapture(w, ship, order = installedCaptureOrder(ship), inspectBindings = true, intel, at = w.time) {
   const prior = ship.captureBinding;
-  // Pre-v18 hull capture continues with no module task after an explicit clear.
-  if (!spectral(w) && !inspectBindings && prior && order?.mode === "capture" &&
-      prior === captureBindingKey(ship, order)) return;
-  const completed = spectral(w) && (order?.mode === "capture" ? capturePickupReceipt(ship, order) :
+  const completed = (order?.mode === "capture" ? capturePickupReceipt(ship, order) :
     ship.flight.mode === "capture" && capturePickupReceipt(ship, ship.flight));
   const explicit = order?.mode === "capture" && activeExplicitCapture(ship, order);
   const slot = completed || explicit ? undefined : flightCaptureSlot(w, ship, order);
@@ -2422,7 +2564,7 @@ function beginCapture(w, context, at) {
     const current = ship.flight.mode === "sequence" ? ship.flight.legs[ship.flightProgress?.index || 0] : ship.flight;
     const order = activeFlight(ship, ship.flight, w.bodies, at, intel.contacts, intel.fix, true);
     reconcileFlightCapture(w, ship, order, false, intel, at);
-    if (spectral(w) && current.mode === "capture" && !capturePickupReceipt(ship, current) &&
+    if ((current.mode === "capture") && !capturePickupReceipt(ship, current) &&
         (!ship.inventory.some(m => m.type === "capture" && m.hp > 0 && (!current.moduleId || current.moduleId === m.id) &&
           captureTaskMatches(m.captureState?.flight, current)) || ship.extraction?.bodyId !== current.bodyId)) {
       pauseUntaskedCapture(ship);
@@ -2434,7 +2576,8 @@ function beginCapture(w, context, at) {
     }
     if (actors.length > first && !context.forecast && ship.captureNotice)
       publishCaptureStatus(w, ship, undefined, null, at);
-    if (actors.length === first) actors.push(ship);
+    if (actors.length === first && (!context.forecast || current.mode === "capture" ||
+        order.mode === "capture" || ship.extraction)) actors.push(ship);
   }
   return scratch;
 }
@@ -2460,8 +2603,8 @@ function finishCapture(w, scratch, context, at) {
     settleCaptureActor(actor);
     ship.carryingRelic = hullCarries(w, ship);
     const current = ship.flight.mode === "sequence" ? ship.flight.legs[ship.flightProgress?.index || 0] : ship.flight;
-    const pickup = spectral(w) && current.mode === "capture" && capturePickupReceipt(ship, current);
-    const matching = !spectral(w) || current.mode !== "capture" ||
+    const pickup = (current.mode === "capture") && capturePickupReceipt(ship, current);
+    const matching = (current.mode !== "capture") ||
       m.hp > 0 && (!pickup || pickup.moduleId === m.id) && captureTaskMatches(m.captureState.flight, current);
     if (matching && (current.moduleId === m.id || m.captureState.binding === ship.captureBinding)) {
       summarizeCapture(ship, actor);
@@ -2474,19 +2617,19 @@ function finishCapture(w, scratch, context, at) {
   }
   for (const ship of subjects) if (!summarized.has(ship)) {
     const current = ship.flight.mode === "sequence" ? ship.flight.legs[ship.flightProgress?.index || 0] : ship.flight;
-    const pickup = spectral(w) && current.mode === "capture" && capturePickupReceipt(ship, current);
+    const pickup = (current.mode === "capture") && capturePickupReceipt(ship, current);
     let actor;
     for (const m of ship.inventory) {
       if (!m.captureState?.flight) continue;
       const a = scratch.moduleActors.get(m);
-      if (!a || a.physicalGroup !== ship || spectral(w) && current.mode === "capture" &&
+      if (!a || a.physicalGroup !== ship || (current.mode === "capture") &&
         (m.hp <= 0 || current.moduleId && current.moduleId !== m.id || !captureTaskMatches(a.flight, current))) continue;
       if (pickup ? m.id === pickup.moduleId : a.extraction?.active) { actor = a; break; }
       if (!pickup && !actor) actor = a;
     }
     if (actor) {
       summarizeCapture(ship, actor);
-      if (spectral(w) && current.mode === "capture") {
+      if ((current.mode === "capture")) {
         const order = updatedCaptureLeg(w, ship, at, intelFor(ship));
         if (order) changedLeg.set(ship, order);
       }
@@ -2507,7 +2650,7 @@ function prepareCapturePhysical(w, scratch, context, at) {
   for (const ship of actors) {
     const intel = intelFor(ship), fix = intel.fix;
     const order = ship.flight.mode === "sequence" ? ship.flight.legs[ship.flightProgress?.index || 0] : ship.flight;
-    if (spectral(w) && order.mode === "capture" && capturePickupReceipt(ship, order)) continue;
+    if ((order.mode === "capture") && capturePickupReceipt(ship, order)) continue;
     evidenceOptions.intel = intel;
     const committed = committedCapture(w, ship, order, evidenceOptions);
     const flight = activeFlight(ship, ship.flight, w.bodies, at, intel.contacts, fix, true);
@@ -2530,7 +2673,7 @@ function capturePhysical(w, scratch, context, at) {
   for (const ship of actors) {
     const intel = intelFor(ship), fix = intel.fix;
     const order = ship.flight.mode === "sequence" ? ship.flight.legs[ship.flightProgress?.index || 0] : ship.flight;
-    if (spectral(w) && order.mode === "capture" && capturePickupReceipt(ship, order)) continue;
+    if ((order.mode === "capture") && capturePickupReceipt(ship, order)) continue;
     evidenceOptions.intel = intel;
     const committed = committedCapture(w, ship, order, evidenceOptions);
     const flight = activeFlight(ship, ship.flight, w.bodies, at, intel.contacts, fix, true);
@@ -2549,9 +2692,10 @@ function capturePhysical(w, scratch, context, at) {
       localEmpty(intel, body?.id);
     if (!terminal) {
       if (body && order.mode === "capture" && ship.extraction?.bodyId !== body.id) ship.extraction = { bodyId: body.id, active: false,
-        excavation: 0, requiredExcavation: excavationDwell, coupling: 0, requiredCoupling: captureDwell, complete: false };
+        excavation: w.siteReadings?.[ship.side]?.[body.id]?.excavation ?? 0, requiredExcavation: excavationDwell,
+        coupling: 0, requiredCoupling: captureDwell, complete: false };
       siteOperation(w, ship, body, !!body && working && operationGeometry(w, ship, body, at,
-        bodyPose(w.bodies, body.id, at, pose)), blockedSites.has(body?.id), at, excavationDwell, captureDwell);
+        bodyPose(w.bodies, body.id, at, pose)), blockedSites.has(body?.id), at, excavationDwell, captureDwell, context.forecast);
     }
     if (ship.extraction && !terminal) {
       let row = operationRows.get(ship);
@@ -2595,13 +2739,13 @@ function capturePhysical(w, scratch, context, at) {
         const extraction = slot.captureState?.extraction;
         if (extraction?.status === "cargo-acquired") {
           extractionResult(w, { ...carrier, extraction }, "secured", undefined, at);
-          if (!carrier.extraction || carrier.extraction.bodyId === extraction.bodyId) carrier.extraction = clone(extraction);
+          if (!carrier.extraction || carrier.extraction.bodyId === extraction.bodyId) carrier.extraction = { ...extraction };
         } else if (carrier.extraction?.status === "cargo-acquired") extractionResult(w, carrier, "secured", undefined, at);
       }
       const objectives = w.objectives ||= { total: 1, target: 1, score: { a: 0, b: 0 } };
       objectives.score[carrier.side]++;
       captureEvent(w, at, "relic-extracted", { side: carrier.side, shipId: carrier.id, score: objectives.score[carrier.side],
-        ...(context.forecast ? { moduleId: slot.id, ...(relic.assumes ? { assumes: relic.assumes } : {}) } : {}) });
+        moduleId: slot.id, ...(context.forecast && relic.assumes ? { assumes: relic.assumes } : {}) });
       if (!context.forecast && objectives.score[carrier.side] >= objectives.target && (!w.skirmish ||
           !Skirmish?.secureSkirmish(w.skirmish.id) && carrier.side === w.skirmish.defenderSide)) {
         if (!w.skirmish || EndConditions.capabilities(w)[carrier.side].drive) {
@@ -2619,7 +2763,8 @@ function capturePhysical(w, scratch, context, at) {
             Object.assign(cargo, { kind: "extracted", pose: { x: carrier.x, y: carrier.y, vx: carrier.vx, vy: carrier.vy },
               extractedAt: at, extractedBy: carrier.side, carrierId: null, moduleId: null });
             objectives.score[carrier.side]++;
-            captureEvent(w, at, "relic-extracted", { side: carrier.side, shipId: carrier.id, score: objectives.score[carrier.side] });
+            captureEvent(w, at, "relic-extracted", { side: carrier.side, shipId: carrier.id, score: objectives.score[carrier.side],
+              moduleId: module.id });
           }
         }
         carrier.carryingRelic = false;
@@ -2646,7 +2791,7 @@ function capturePhysical(w, scratch, context, at) {
     const intel = intelFor(ship), fix = intel.fix;
     const order = ship.flight.mode === "sequence" ? ship.flight.legs[ship.flightProgress?.index || 0] : ship.flight;
     if (order.cargoId) continue;
-    if (spectral(w) && order.mode === "capture" && capturePickupReceipt(ship, order)) continue;
+    if ((order.mode === "capture") && capturePickupReceipt(ship, order)) continue;
     const slot = captureTaskSlot(w, ship, order);
     const flight = activeFlight(ship, ship.flight, w.bodies, at, intel.contacts, fix, true);
     const eligible = slot && flight.mode === "capture" && (!flight.bodyId || flight.bodyId === body.id) &&
@@ -2707,7 +2852,7 @@ function consultLooseDwell(w, scratch, context, at, range, speedLimit) {
     const mobile = slot && (order.cargoId ? receiverCargoFix(ship.physicalGroup ?? ship, order.cargoId, at) :
       fix?.kind === "mobile" && fix);
     let eligible;
-    if (mobile && !scratch.acquired.has(ship) && !(spectral(w) && capturePickupReceipt(ship, order)) &&
+    if (mobile && !scratch.acquired.has(ship) && !(capturePickupReceipt(ship, order)) &&
         activeFlight(ship, ship.flight, w.bodies, at, intel.contacts, fix, true).mode === "capture") {
       const receiver = ship.physicalGroup ?? ship;
       const origin = context.forecast ? Fleet.cargoOrigin(mobile, receiver.id, order.cargoId) : undefined;
@@ -2763,16 +2908,17 @@ function publishCaptureSite(scratch, ship, at, field, entry) {
     const survey = Fleet.ensureSurvey(ship.physicalGroup ?? ship);
     owners = [survey, scratch.world.intel[ship.side]];
   }
+  const record = Fleet.storeRecord(entry);
   for (const intel of new Set(owners)) {
-      intel[field] ||= {};
+    intel[field] ||= {};
     if (Object.isFrozen(intel[field])) intel[field] = { ...intel[field] };
-    intel[field][entry.bodyId] = Fleet.storeRecord(clone(entry));
+    intel[field][entry.bodyId] = record;
     if (field !== "localSites") continue;
     for (const key of [null, "anchored"]) {
       if (key && !intel[key]) continue;
       const channel = key ? Object.isFrozen(intel[key]) ? { ...intel[key] } : intel[key] : intel;
       if (channel.candidates) channel.candidates = Fleet.storeRecord(channel.candidates.map(candidate =>
-        candidate.bodyId === entry.bodyId ? { ...candidate, status: "no-relic-found", localResult: clone(entry) } : candidate));
+        candidate.bodyId === entry.bodyId ? { ...candidate, status: "no-relic-found", localResult: record } : candidate));
       if (channel.fix?.kind === "body" && channel.fix.bodyId === entry.bodyId) channel.fix = null;
       if (channel.fixes) channel.fixes = Fleet.storeRecord(channel.fixes.filter(fix => fix.bodyId !== entry.bodyId));
       if (key) intel[key] = channel;
@@ -2805,59 +2951,6 @@ function uniqueMobileCapture(objectives, target, mobile, at, range, sought) {
   }
   return matches === 1 && found;
 }
-function translationDriveIds(ship) {
-  const drives = ship.inventory.filter(m => m.type === "drive" && m.hp > 0).sort((a, b) => a.id.localeCompare(b.id));
-  return drives.slice(0, Math.ceil(drives.length / 2)).map(module => module.id);
-}
-function translationPose(before, toLayer) {
-  return { ...Space.mapPosition(before, toLayer), layerSegment: (before.segment ?? before.layerSegment ?? 0) + 1 };
-}
-function damageTranslationDrives(ship) {
-  const lost = translationDriveIds(ship), ids = new Set(lost);
-  for (const m of ship.inventory) if (ids.has(m.id)) { m.hp = 0; m.alive = false; }
-  Topology.geometry(ship);
-  if (!ship.inventory.some(m => m.hp > 0)) ship.alive = false;
-  return lost;
-}
-function normalizeFlight(flight, sourceLayer) {
-  const copy = clone(flight);
-  if (copy.mode === "sequence") {
-    copy.legs = copy.legs.map(leg => {
-      const normalized = normalizeFlight(leg, sourceLayer);
-      if (["translate", "crash-translate"].includes(leg.mode)) sourceLayer = normalized.toLayer;
-      return normalized;
-    });
-  } else if (["translate", "crash-translate"].includes(copy.mode)) {
-    const node = Space.GATEWAYS.find(g => g.id === copy.nodeId);
-    copy.fromLayer = sourceLayer; copy.toLayer ??= Space.destination(node, sourceLayer);
-  }
-  return copy;
-}
-function transitionShip(ship, from, time, bodies, contacts = [], fix = null, crashOnly = false) {
-  const flight = activeFlight(ship, ship.flight, bodies, time, contacts, fix, false);
-  if (crashOnly && flight.mode !== "crash-translate") return null;
-  if (ship.flight.mode !== "sequence" && ["translate", "crash-translate"].includes(flight.mode) &&
-    Space.layer(ship) !== flight.toLayer && !moduleCount(ship, "drive"))
-    ship.translationFailure ||= { code: "PROPULSION_LOST", time, message: "Armed translation cannot execute: no operational drives remain.",
-      recovery: "Coast in the current layer, or route another vessel. There is no automatic crash fallback." };
-  if (!ship.alive || (Array.isArray(ship.cargoModuleIds) ? ship.cargoModuleIds.length > 0 : ship.carryingRelic) || !moduleCount(ship, "drive") ||
-    !["translate", "crash-translate"].includes(flight.mode) || Space.layer(ship) === flight.toLayer ||
-    Math.abs(Space.layer(ship) - flight.toLayer) !== 1) return null;
-  if (flight.mode === "translate") {
-    const node = Space.nodes(bodies).find(g => g.id === flight.nodeId);
-    if (!node || Space.destination(node, Space.layer(ship)) !== flight.toLayer) return null;
-    const target = Space.endpoint(node, Space.layer(ship));
-    if (Combat.sweptCircle(from, ship, target, target, Space.APERTURE) === null) return null;
-  }
-  const before = { x: ship.x, y: ship.y, vx: ship.vx, vy: ship.vy, layer: Space.layer(ship), segment: ship.layerSegment ?? 0 };
-  const lostDrives = flight.mode === "crash-translate" ? damageTranslationDrives(ship) : [];
-  Object.assign(ship, translationPose(before, flight.toLayer));
-  const result = { time, fromLayer: before.layer, toLayer: ship.layer, nodeId: flight.nodeId ?? null,
-    emergency: flight.mode === "crash-translate", lostDrives, before };
-  ship.lastTranslation = result;
-  activeFlight(ship, ship.flight, bodies, time, contacts, fix, false);
-  return result;
-}
 function rememberTranslationDamage(w, ship, transition) {
   if (!transition.lostDrives.length) return;
   // Close old-layer light at the left limit, then record the damaged right limit.
@@ -2867,7 +2960,7 @@ function rememberTranslationDamage(w, ship, transition) {
       history.push({ ...previous, ...transition.before, time: transition.time });
   }
   const { captain, captainReview, ...physical } = Fleet.withoutIntel(ship);
-  const after = { ...clone(physical), ...Space.mapPosition(transition.before, transition.toLayer),
+  const after = { ...physical, ...Space.mapPosition(transition.before, transition.toLayer),
     layerSegment: transition.before.segment + 1 };
   remember({ ...w, time: transition.time }, after);
 }
@@ -2899,40 +2992,37 @@ function burnoutHorizon(w, ship, force) {
   const seed = hazardSeed(w);
   return Math.min(...drives.map(m => Physical.timeToBurnout(m, fraction, Physical.burnoutThreshold(seed, m.serial))));
 }
-function firstSurfaceHit(bodies, from, to, at, dt, radius) {
+function firstSurfaceHit(bodies, from, to, at, dt, radius, poseAt = bodyPose) {
+  const start = poseAt.posesAt?.(at), end = poseAt.posesAt?.(at + dt);
   let hit = null;
-  for (const body of bodies) {
-    const fraction = Combat.sweptCircle(from, to, bodyPose(bodies, body.id, at),
-      bodyPose(bodies, body.id, at + dt), body.radius + radius);
+  for (let i = 0; i < bodies.length; i++) {
+    const body = bodies[i], p = start ? start[i] : poseAt(bodies, body.id, at);
+    const q = end ? end[i] : poseAt(bodies, body.id, at + dt);
+    const fraction = Combat.sweptCircle(from, to, p, q, body.radius + radius);
     if (fraction !== null && (!hit || fraction < hit.fraction)) hit = { body, fraction };
   }
   return hit;
 }
 function validateSurfaceSetting(w, ship, value, path) {
-  if (!SurfaceAvoidance.enabled(storedRulesVersion(w)) || typeof value !== "boolean")
-    throw commandError([{ code: SurfaceAvoidance.enabled(storedRulesVersion(w)) ? "SYSTEMS_SCHEMA" : "IMPACT_SCOPE_DENIED",
-      shipId: ship.id, path, field: "surfaceAvoidance", message: "Collision avoidance requires a boolean in v21.",
-      recovery: "Use true or false in v21, or omit the setting in earlier rules." }]);
+  if ((typeof value !== "boolean"))
+    throw commandError([{ code: "SYSTEMS_SCHEMA",
+      shipId: ship.id, path, field: "surfaceAvoidance", message: "Collision avoidance requires a boolean.",
+      recovery: "Use true or false, or omit the setting to retain the current posture." }]);
 }
 function planMotions(w, dt, excluded = new Set()) {
-  const interceptContext = fusePolicy(w) === FUSE_POLICY ? interceptAPI(w) : systemApi;
+  const interceptContext = interceptAPI(w);
   dockTargets(w);
   const motions = [];
   for (const ship of w.ships) {
     if (!ship.inventory.length) continue;
     if (excluded.has(ship.id)) continue;
-    const crash = transitionShip(ship, ship, w.time, w.bodies,
-      w.intel[ship.side].contacts, captureIntel(w, ship).fix, true);
-    if (crash) {
-      const history = w.history[ship.id] ||= [];
-      history.push({ ...(history.at(-1) || {}), ...crash.before, time: crash.time });
-      rememberTranslationDamage(w, ship, crash);
-      record(w, "translation", { side: ship.side, shipId: ship.id, ...crash, at: crash.time });
-    }
+    const order = ship.flight.mode === "sequence" ? ship.flight.legs[ship.flightProgress?.index ?? 0] : ship.flight;
+    const contacts = order?.mode === "breach-intercept" ? guidanceContacts(w, ship) : w.intel[ship.side].contacts;
+    transitionShip(ship, ship, w.time, w.bodies, contacts, captureIntel(w, ship).fix, true);
     Fleet.refreshFriendlies(w, { receiver: ship });
     const before = { x: ship.x, y: ship.y, vx: ship.vx, vy: ship.vy };
-    const force = gatewayForce(ship, w.bodies, w.time,
-      w.intel[ship.side].contacts, captureIntel(w, ship).fix, interceptContext);
+    const result = gatewayForce(ship, w.bodies, w.time, contacts, captureIntel(w, ship).fix, interceptContext);
+    const force = order?.mode === "breach-intercept" ? { ...result } : result;
     if (ship.flightLayers) MissionLedger.syncFlightProgress(ship);
     const next = integrate(w.bodies, ship, w.time, dt, force, mass(ship));
     const hit = Space.layer(ship) === 0 ? firstSurfaceHit(w.bodies, before, next, w.time, dt,
@@ -2966,7 +3056,8 @@ function moveShips(w, dt, excluded = new Set()) {
       record(w, "surface-impact", { time: w.time + span * hit.fraction, side: ship.side, shipId: ship.id, bodyId: hit.body.id });
     }
     const translated = transitionShip(ship, before, w.time + dt, w.bodies,
-      w.intel[ship.side].contacts, captureIntel(w, ship).fix, false);
+      w.intel[ship.side].contacts, captureIntel(w, ship).fix, false,
+      ship.flightProgress?.breachSpool ? (w.emissionEvents ||= []) : undefined, w.time);
     if (translated) {
       const history = w.history[ship.id] ||= [];
       history.push({ ...(history.at(-1) || {}), ...translated.before, time: translated.time });
@@ -3015,10 +3106,9 @@ function looseCargoImpact(bodies, from, next, time, dt) {
 }
 function settleLooseCargoImpact(w, relic, from, next, time, dt, { body, fraction }) {
   const at = time + dt * fraction;
-  const phased = spectral(w);
-  const history = phased ? w.relics ? relic.history ||= [] : w.relicHistory : null;
+  const history = w.relics ? relic.history ||= [] : w.relicHistory;
   const segment = history?.at(-1)?.segment ?? 0;
-  if (phased) {
+  {
     const left = { time: at, layer: 0, segment, alive: true, anchored: false, bodyId: relic.bodyId,
       phase: "drifting", limit: "left", historyPolicy: ORDINARY_RELIC_HISTORY_POLICY };
     for (const key of ["x", "y", "vx", "vy"]) left[key] = from[key] + (next[key] - from[key]) * fraction;
@@ -3026,7 +3116,7 @@ function settleLooseCargoImpact(w, relic, from, next, time, dt, { body, fraction
     else history.push(left);
   }
   EndConditions.recoverImpact(w, relic, body.id, at);
-  if (phased) history.push({ ...relic.pose, time: at, layer: 0, segment: segment + 1,
+  history.push({ ...relic.pose, time: at, layer: 0, segment: segment + 1,
     alive: true, anchored: true, bodyId: body.id, phase: "body", limit: "right",
     historyPolicy: ORDINARY_RELIC_HISTORY_POLICY });
 }
@@ -3063,13 +3153,16 @@ function threatEvidence(w) {
     const estimate = { ...c, x: c.x + c.vx * age, y: c.y + c.vy * age };
     if (!reachable(ship, estimate, RULES.engagementHorizon, RULES.engagementRange + uncertainty,
       acceleration(ship) + opposingAcceleration)) return [];
-    return [{ side, shipId: ship.id, contactId: c.id, deliveredAt: c.deliveredAt,
+    return [{ side, shipId: ship.id, contactId: c.id, deliveredAt: c.deliveredAt, ranged: true,
+      rangeKm: Math.hypot(estimate.x - ship.x, estimate.y - ship.y),
       ...(c.evidenceId ? { evidenceId: c.evidenceId } : {}) }];
   }));
 }
-function surfaceStepLimit(bodies, pose, at, dt) {
-  for (const body of bodies) {
-    const p = bodyPose(bodies, body.id, at), distance = Math.hypot(pose.x - p.x, pose.y - p.y);
+function surfaceStepLimit(bodies, pose, at, dt, poseAt = bodyPose) {
+  const poses = poseAt.posesAt?.(at);
+  for (let i = 0; i < bodies.length; i++) {
+    const body = bodies[i], p = poses ? poses[i] : poseAt(bodies, body.id, at);
+    const distance = Math.hypot(pose.x - p.x, pose.y - p.y);
     const speed = Math.hypot(pose.vx - p.vx, pose.vy - p.vy);
     dt = Math.min(dt, Math.max(0.25, (distance - body.radius) / Math.max(1, speed) / 8));
   }
@@ -3078,28 +3171,30 @@ function surfaceStepLimit(bodies, pose, at, dt) {
 function strikeAccelerationBound(w, ship) {
   return acceleration(ship, true) + couplingGravityBound(w);
 }
-function stepSize(w, remaining, contactProvider = ship => guidanceContacts(w, ship)) {
-  Fleet.refreshFriendlies(w);
+function stepSize(w, remaining, contactProvider = ship => guidanceContacts(w, ship), projection) {
+  if (!projection || projection.needsFriendlies) Fleet.refreshFriendlies(w);
   const RULES = rulesFor(w);
-  let interceptContext;
-  dockTargets(w);
+  let interceptContext = projection?.interceptContext, preciseApproach = projection?.prescribedGravity;
+  if (!projection || projection.needsDocking) dockTargets(w);
   let dt = Math.min(30, remaining, w.strikes && StrikePlans ? StrikePlans.deadline(w, strikeAccelerationBound) - w.time : Infinity);
+  if (!projection && w.squadrons) dt = Math.min(dt, Squadrons.nextReviewDeadline(w) - w.time);
   for (const ship of w.ships) {
     const applyAt = Math.min(ship.captain?.pending?.applyAt ?? Infinity, MissionLedger.responseDeadline(ship, w.time, w));
     if (applyAt > w.time + 1e-8) dt = Math.min(dt, applyAt - w.time);
     const wakeAt = ship.captain?.coalescedWake && ship.captain.coalescedWake.availableAt;
     if (wakeAt > w.time + 1e-8) dt = Math.min(dt, wakeAt - w.time);
   }
-  for (const ship of w.ships.filter(s => s.alive)) {
+  for (const ship of w.ships) {
+    if (!ship.alive) continue;
     const flight = ship.flight.mode === "sequence" ? ship.flight.legs[ship.flightProgress?.index || 0] : ship.flight;
-    if (!flight || flight.mode !== "strike" &&
-      (flight.mode !== "intercept" || !["least-time", "combat-flyby"].includes(flight.profile))) continue;
-    if (flight.mode === "strike") dt = Math.min(dt, .05);
-    const target = flightTarget(flight, w.bodies, w.time, contactProvider(ship), null, ship);
+    if (flight?.mode !== "intercept" || !["least-time", "combat-flyby"].includes(flight.profile)) continue;
+    const contacts = contactProvider(ship);
+    const target = flightTarget(flight, w.bodies, w.time, contacts, null, ship);
     if (!target) continue;
     const distance = Math.hypot(ship.x - target.x, ship.y - target.y), speed = Math.hypot(ship.vx - target.vx, ship.vy - target.vy);
-    dt = Math.min(dt, Math.max(.05, (distance - (flight.range ?? RULES.engagementRange)) / Math.max(1, speed) / 4));
-    if (distance < (flight.range ?? RULES.engagementRange) + speed * 35) {
+    const range = flight.range ?? RULES.engagementRange;
+    dt = Math.min(dt, Math.max(.05, (distance - range) / Math.max(1, speed) / 4));
+    if (distance < range + speed * 35) {
       const origin = flight.startedAt ?? ship.interceptPlan?.startedAt ?? w.time;
       const tick = origin + (Math.floor((w.time - origin) * 20 + 1e-7) + 1) / 20;
       dt = Math.min(dt, tick - w.time);
@@ -3107,9 +3202,15 @@ function stepSize(w, remaining, contactProvider = ship => guidanceContacts(w, sh
     const endThrust = ship.interceptPlan?.thrustUntil;
     if (endThrust > w.time + 1e-8) dt = Math.min(dt, endThrust - w.time);
   }
-  for (const ship of w.ships.filter(s => s.alive)) {
-    const flight = activeFlight(ship, ship.flight, w.bodies, w.time,
-      w.intel[ship.side].contacts, captureIntel(w, ship).fix, false);
+  for (const ship of w.ships) if (ship.alive) {
+    const flight = activeFlight(ship, ship.flight, w.bodies, w.time, w.intel[ship.side].contacts, captureIntel(w, ship).fix, false, w);
+    if (flight.mode === "strike")
+      dt = Math.min(dt, Intercept.strikeStep(ship, flight, w.time, contactProvider(ship), RULES.engagementRange,
+        interceptContext ?? systemApi, projection?.nextDelivery?.(ship)));
+    if (projection && Space.layer(ship) === 0 && !preciseApproach)
+      preciseApproach = (flight.mode === "orbit" || flight.mode === "rendezvous") &&
+        (ship.flight.mode !== "sequence" || ship.flightProgress?.status === "running") || flight.mode === "capture" ||
+        ship.inventory.some(m => m.hp > 0 && m.captureState?.flight?.mode === "capture");
     const boundary = (flight.startedAt ?? w.time) + (flight.duration ?? flight.timeout ?? Infinity);
     if (boundary > w.time + 1e-8) dt = Math.min(dt, boundary - w.time);
     if (flight.mode === "formation") {
@@ -3136,33 +3237,39 @@ function stepSize(w, remaining, contactProvider = ship => guidanceContacts(w, sh
       for (const edge of [jink.end, jink.next]) if (edge > w.time + 1e-8) dt = Math.min(dt, edge - w.time);
     }
     if (flight.emergencyPower === true && !w.noBurnoutForecast) {
-      interceptContext ??= fusePolicy(w) === FUSE_POLICY ? interceptAPI(w) : systemApi;
-      const force = gatewayForce(ship, w.bodies, w.time, w.intel[ship.side].contacts, captureIntel(w, ship).fix, false, interceptContext);
+      interceptContext ??= interceptAPI(w);
+      const contacts = flight.mode === "breach-intercept" || ship.flightProgress?.breachTerminal ?
+        contactProvider(ship) : w.intel[ship.side].contacts;
+      const force = gatewayForce(ship, w.bodies, w.time, contacts, captureIntel(w, ship).fix, interceptContext);
       const horizon = burnoutHorizon(w, ship, force);
       if (horizon < dt) dt = Math.max(1e-6, horizon);
     }
   }
   for (const ship of w.ships) if (ship.alive && Space.layer(ship) === 0)
-    dt = surfaceStepLimit(w.bodies, ship, w.time, dt);
-  for (const a of w.ships.filter(s => s.alive && s.side === "a")) for (const b of w.ships.filter(s => s.alive && s.side === "b")) {
+    dt = surfaceStepLimit(w.bodies, ship, w.time, dt, projection?.poseAt);
+  // Flight projections only contain the requesting side's hulls.
+  if (!projection) for (const a of w.ships.filter(s => s.alive && s.side === "a")) for (const b of w.ships.filter(s => s.alive && s.side === "b")) {
     if (!Space.sameLayer(a, b)) continue;
     const distance = Math.hypot(a.x - b.x, a.y - b.y), speed = Math.hypot(a.vx - b.vx, a.vy - b.vy);
     dt = Math.min(dt, Math.max(0.25, (distance - 15000) / Math.max(1, speed) / 4));
   }
-  for (const ship of w.ships.filter(s => s.alive)) {
-    const flight = activeFlight(ship, ship.flight, w.bodies, w.time,
-      w.intel[ship.side].contacts, captureIntel(w, ship).fix, false);
-    if (flight.mode === "crash-translate" && Space.layer(ship) !== flight.toLayer) dt = Math.min(dt, 0.05);
+  for (const ship of w.ships) if (ship.alive) {
+    const flight = activeFlight(ship, ship.flight, w.bodies, w.time, w.intel[ship.side].contacts, captureIntel(w, ship).fix, false);
+    const spool = ship.flightProgress?.breachSpool;
+    if (spool) dt = Math.min(dt, spool.startedAt + Physical.BREACH_SPOOL_SECONDS - w.time);
+    else if (flight.mode === "crash-translate" && !ship.translationFailure && Space.layer(ship) !== flight.toLayer)
+      dt = Math.min(dt, Physical.BREACH_SPOOL_SECONDS);
+    else if (flight.mode === "breach-intercept") dt = Math.min(dt, .5);
     if (flight.mode !== "translate" || Space.layer(ship) === flight.toLayer) continue;
     const node = Space.nodes(w).find(g => g.id === flight.nodeId);
     if (!node) continue;
-    interceptContext ??= fusePolicy(w) === FUSE_POLICY ? interceptAPI(w) : systemApi;
+    interceptContext ??= interceptAPI(w);
     const force = w.mode === "tactical" ? navigation(ship, ship.flight, w.bodies, w.time,
       w.intel[ship.side].contacts, captureIntel(w, ship).fix, interceptContext) :
       gatewayForce(ship, w.bodies, w.time, w.intel[ship.side].contacts, captureIntel(w, ship).fix, interceptContext);
     if (w.mode !== "tactical") dt = Math.min(dt, ship.gatewayGuidance.until - w.time);
     const target = Space.endpoint(node, Space.layer(ship));
-    const next = integrate(w.bodies, ship, w.time, dt, force, mass(ship));
+    const next = integrate(w.bodies, ship, w.time, dt, force, mass(ship), undefined, projection?.poseAt);
     const entry = Combat.sweptCircle(ship, next, target, target, Space.APERTURE);
     if (entry !== null) {
       const crossingAt = Math.max((Math.floor(w.time * 20 + 1e-8) + 1) / 20,
@@ -3170,30 +3277,35 @@ function stepSize(w, remaining, contactProvider = ship => guidanceContacts(w, sh
       dt = Math.min(dt, crossingAt - w.time);
     }
   }
-  dt = scoringStep(w, captureStepLimit(w, Math.min(dt, remaining), RULES), RULES);
-  if (RULES.version >= 20) {
-    if (strategicScoutScans(w) && w.ships.some(s => s.alive && moduleCount(s, "sensor"))) {
-      const next = w.nextScoutSense ?? w.nextSense;
-      dt = Math.min(dt, (next > w.time ? next : nextStrategicScoutScan(w.time)) - w.time);
-      if (w.nextSense > w.time) dt = Math.min(dt, w.nextSense - w.time);
-    }
-    dt = Bubbles.settlementStep(w.contactBubbles, w.ships, w.time, dt, RULES.maxSpeed);
-    for (const r of w.pendingReports) if (r.availableAt > w.time) dt = Math.min(dt, r.availableAt - w.time);
-    for (const r of w.fleetRadio?.pending || []) if (r.deliveredAt > w.time) dt = Math.min(dt, r.deliveredAt - w.time);
+  dt = scoringStep(w, captureStepLimit(w, Math.min(dt, remaining), RULES), RULES, interceptContext, projection);
+  if ((projection && !projection.captureClock) && w.mode !== "tactical") {
+    // Fine actuation for body acquisition and prescribed gravity. Else use
+    // the physical step bound, landing on minute marks shared by long plots.
+    const span = preciseApproach ? 2 : 60;
+    return Math.min(dt, (Math.floor(w.time / span) + 1) * span - w.time);
   }
+  // Capture attendance starts at a sampled epoch. Retain its established
+  // initial and recurring step boundaries, without running any scout scans.
+  if ((!projection || projection.captureClock) && strategicScoutScans(w) &&
+    w.ships.some(s => s.alive && moduleCount(s, "sensor"))) {
+    const next = w.nextScoutSense ?? w.nextSense;
+    dt = Math.min(dt, (next > w.time ? next : nextStrategicScoutScan(w.time)) - w.time);
+    if (w.nextSense > w.time) dt = Math.min(dt, w.nextSense - w.time);
+  }
+  if (projection) return dt;
+  dt = Bubbles.settlementStep(w.contactBubbles, w.ships, w.time, dt, RULES.maxSpeed);
+  for (const r of w.pendingReports) if (r.availableAt > w.time) dt = Math.min(dt, r.availableAt - w.time);
+  for (const r of w.fleetRadio?.pending || []) if (r.deliveredAt > w.time) dt = Math.min(dt, r.deliveredAt - w.time);
   return dt;
 }
 function captureStepLimit(w, dt, rules) {
   const at = w.time;
   for (const ship of w.ships) {
     if (!ship.alive || Space.layer(ship) !== 0) continue;
-    let tasked = false;
     for (const module of ship.inventory) {
       if (module.hp <= 0 || !module.captureState?.flight) continue;
-      tasked = true;
       dt = captureDeadlineStep(w, rules, module.captureState, at, dt);
     }
-    if (!tasked && !spectral(w)) dt = captureDeadlineStep(w, rules, ship, at, dt);
   }
   return dt;
 }
@@ -3207,22 +3319,27 @@ function captureDeadlineStep(w, rules, actor, at, dt) {
   }
   return deadline > at + 1e-8 ? Math.min(dt, deadline - at) : dt;
 }
-function scoringStep(w, dt, RULES = rulesFor(w)) {
-  const interceptContext = fusePolicy(w) === FUSE_POLICY ? interceptAPI(w) : systemApi;
+function scoringStep(w, dt, RULES = rulesFor(w), interceptContext, projection) {
   if (RULES.simulatedTimeLimit !== undefined) dt = Math.min(dt, Math.max(0, RULES.simulatedTimeLimit - w.time));
-  dockTargets(w);
-  dt = departureDeadline(w, dt);
-  const gravityBound = couplingGravityBound(w);
-  if (LocalFleet.pairs(w).some(([a, b]) => couplingReachable(a, b, dt,
-    accelerationBound(a) + accelerationBound(b) + (Space.layer(a) === 0 ? 2 * gravityBound : 0))))
-    dt = Math.min(dt, (Math.floor(w.time * 4 + 1e-8) + 1) / 4 - w.time);
+  if (!projection || projection.needsDocking) {
+    dockTargets(w);
+    dt = departureDeadline(w, dt);
+    const gravityBound = couplingGravityBound(w);
+    if (LocalFleet.pairs(w).some(([a, b]) => couplingReachable(a, b, dt,
+      accelerationBound(a) + accelerationBound(b) + (Space.layer(a) === 0 ? 2 * gravityBound : 0))))
+      dt = Math.min(dt, (Math.floor(w.time * 4 + 1e-8) + 1) / 4 - w.time);
+  } else if (w.patterns) dt = departureDeadline(w, dt);
   for (const ship of w.ships.filter(s => s.alive && s.inventory.length && s.docking?.targetPose)) {
     const p = ship.docking.targetPose;
     ship.docking.before = { distance: Math.hypot(ship.x - p.x, ship.y - p.y), speed: Math.hypot(ship.vx - p.vx, ship.vy - p.vy) };
     if (ship.docking.kind === "rendezvous") {
+      interceptContext ??= interceptAPI(w);
       navigation(ship, ship.flight, w.bodies, w.time,
         w.intel[ship.side].contacts, captureIntel(w, ship).fix, interceptContext);
       dt = Math.min(dt, ship.docking.guidance.until - w.time);
+    } else if (projection) {
+      // Only a reachable close approach needs quarter-second guidance and dwell checks.
+      dt = Math.min(dt, dockingCadence(ship));
     } else dt = Math.min(dt, ship.docking.before.distance < 20 ? .25 :
       Math.min(30, Math.sqrt(ship.docking.before.distance / Math.max(.001, accelerationBound(ship))) / 8));
     if (ship.docking.since !== null && ship.docking.since + RULES.dockDwell > w.time)
@@ -3248,19 +3365,6 @@ function scoringStep(w, dt, RULES = rulesFor(w)) {
 function afterStep(w, dt, frame) {
   w.time += dt; dockingStep(w, dt);
   Fleet.refreshFriendlies(w);
-  for (const ship of w.ships.filter(s => s.alive && s.damageResponse && !s.damageResponse.triggeredAt)) {
-    const policy = ship.damageResponse;
-    const loss = ship.inventory.reduce((sum, m) => sum + Math.max(0, (policy.baseline[m.id] ?? m.hp) - m.hp), 0);
-    if (loss < policy.hpLoss) continue;
-    policy.triggeredAt = w.time; policy.actualLoss = loss;
-    for (const m of ship.inventory.filter(m => m.type === "capture")) clearCaptureTask(m);
-    delete ship.docking;
-    applyCommands(w, ship.side, { groups: [{ shipIds: [ship.id],
-      flight: moduleCount(ship, "drive") ? { mode: "escape", heading: policy.heading } : { mode: "coast" } }] },
-    { assess: false, patternStage: false });
-    record(w, "damage-response", { side: ship.side, shipId: ship.id, hpLoss: loss, mode: ship.flight.mode,
-      reason: moduleCount(ship, "drive") ? "Preauthorized withdrawal; capture tasks cancelled." : "Propulsion lost; cannot withdraw. Capture tasks cancelled; coasting." });
-  }
   capture(w, dt);
   if (w.patterns) {
     settlePatternDepartures(w);
@@ -3269,13 +3373,13 @@ function afterStep(w, dt, frame) {
   finishTimeLimit(w);
   for (const ship of w.ships) {
     ship.carryingRelic = !!carriedRelic(w, ship);
-    const current = PatternFlight.waiting(ship) ||
+    const current = PatternFlight.waiting(ship) || ship.flightProgress?.breachTerminal ||
       (ship.flight.mode === "sequence" ? ship.flight.legs[ship.flightProgress?.index || 0] : ship.flight);
     if ((current?.mode === "strike" || current?.mode === "intercept" && current.profile && current.profile !== "rendezvous") &&
       ship.alive)
       Intercept.update(ship, current, w.time, guidanceContacts(w, ship), interceptAPI(w));
     activeFlight(ship, ship.flight, w.bodies, w.time,
-      w.intel[ship.side].contacts, captureIntel(w, ship).fix, false);
+      w.intel[ship.side].contacts, captureIntel(w, ship).fix, false, w);
     if (ship.flightLayers) MissionLedger.syncFlightProgress(ship);
     const p = ship.flightProgress;
     for (const fallback of p?.fallbacks || []) if (!fallback.reported) {
@@ -3300,7 +3404,7 @@ function afterStep(w, dt, frame) {
   if (survey) w.nextSense = w.time + (w.mode === "tactical" ? 1 : RULES.beaconInterval);
   if (scoutDue) w.nextScoutSense = nextStrategicScoutScan(w.time);
   deliver(w);
-  Fleet.advance(w, systemApi, frame);
+  Fleet.advance(w, systemApi, frame, dt, ctx.sweepCoverage);
   PublicRelics.updateCasualties(w, COSTS);
   PublicRelics.adjudicate(w, COSTS);
 }
@@ -3338,6 +3442,7 @@ function decisionState(w) {
       operationEvidence,
       hardware: { modules: {}, hulls: {} },
       failures: [],
+      ...(w.planningSchedule && { completedPlans: [] }),
       cargo: [],
       translationFailures: [],
       translations: [],
@@ -3363,6 +3468,7 @@ function decisionState(w) {
       if (m.burnedOutAt !== undefined) bucket.burnouts.push(m.id);
     }
     if (s.flightProgress?.failure) bucket.failures.push(flightFailureKey(s));
+    if (bucket.completedPlans && s.flightProgress?.status === "complete") bucket.completedPlans.push(s.id);
     const carried = carriedRelics(w, s);
     for (let j = 0; j < carried.length; j++) bucket.cargo.push(carried[j].moduleId);
     if (s.translationFailure?.reported) bucket.translationFailures.push(`${s.id}:${s.translationFailure.time}`);
@@ -3375,10 +3481,22 @@ function decisionState(w) {
   }
   return state;
 }
+function redundantOwnCargoFix(fix, at, ships, cargo) {
+  if (!fix || !cargo.length) return false;
+  const age = at - fix.epoch, centroid = fix.centroidSigma ?? fix.positionSigma;
+  // A resolved own position does not explain an extended formation or a different velocity.
+  if (fix.extentSigma > centroid) return false;
+  const sigma = centroid + Math.abs(age) * (fix.velocitySigma ?? 0);
+  const x = age === 0 ? fix.x : fix.x + age * fix.vx, y = age === 0 ? fix.y : fix.y + age * fix.vy;
+  return ships.some(ship => ship.alive && Space.layer(ship) === 0 &&
+    ship.inventory.some(m => m.type === "capture" && m.hp > 0 && cargo.includes(m.id)) &&
+    Math.hypot(ship.x - x, ship.y - y) <= 3 * sigma &&
+    (!Number.isFinite(fix.velocitySigma) || Math.hypot(ship.vx - fix.vx, ship.vy - fix.vy) <= 3 * fix.velocitySigma));
+}
 function decisionPoints(w, before, ownLossReceipts = [], now = decisionState(w)) {
   const causes = [];
   for (const side of SIDES) {
-    const intel = w.intel[side], ships = w.ships.filter(s => s.side === side);
+    const intel = w.intel[side], ships = w.ships.filter(s => s.side === side), cargo = now[side].cargo;
     const publicSites = new Set(publicRelicSites(w).map(site => site.bodyId));
     physicalDecisionPoints(w, side, ships, before[side], causes);
     for (const cause of causes.filter(c => c.side === side &&
@@ -3403,11 +3521,12 @@ function decisionPoints(w, before, ownLossReceipts = [], now = decisionState(w))
       add("relic-scored", "A relic crossed the extraction boundary. Read objectives.score.");
     add("relic-acquired", "Own cargo acquired; inspect the carrier and plan its departure.", ships.flatMap(ship =>
       carriedRelics(w, ship).filter(r => !(before[side].cargo || []).includes(r.moduleId))
-        .map(r => ({ shipId: ship.id, moduleId: r.moduleId,
-          at: ship.captureReceipts?.findLast(receipt => receipt.moduleId === r.moduleId)?.at ?? w.time }))));
-    add("cargo-fix", "New delivered mobile cargo fix.", now[side].cargoTracks.filter(id => !before[side].cargoTracks.includes(id))
+        .map(r => WakeRules.pickupReference(ship, r.moduleId, w.time))));
+    add("cargo-fix", "New delivered mobile cargo fix.", now[side].cargoTracks.filter(id => !before[side].cargoTracks.includes(id) &&
+      !redundantOwnCargoFix(intel.mobile?.tracks?.find(track => track.id === id)?.fix, w.time, ships, cargo))
       .map(cargoId => ({ cargoId })));
-    if (now[side].fix && now[side].fix !== before[side].fix && !publicSites.has(now[side].fix))
+    if (now[side].fix && now[side].fix !== before[side].fix && !publicSites.has(now[side].fix) &&
+      (intel.fix?.kind === "body" || !redundantOwnCargoFix(intel.fix, w.time, ships, cargo)))
       add("relic-fix", "New delivered relic fix.", [intel.fix?.kind === "body" ? { bodyId: intel.fix.bodyId } : { channel: "mobile" }]);
     for (const bodyId of now[side].bodyFixes.filter(id => !publicSites.has(id) && !(before[side].bodyFixes || []).includes(id)))
       add("relic-fix", "Newly qualified delivered body survey.", [{ bodyId }]);
@@ -3433,6 +3552,8 @@ function decisionPoints(w, before, ownLossReceipts = [], now = decisionState(w))
     }
     for (const ship of ships)
       flightFailureInterrupt(w, ship, causes, before[side].failures);
+    if (now[side].completedPlans) add("flight-plan-complete", "An own queued flight plan completed.",
+      now[side].completedPlans.filter(id => !before[side].completedPlans.includes(id)).map(shipId => ({ shipId })));
     add("drive-burnout", "Own drive burned out; review remaining thrust.", ships.flatMap(s => s.inventory
       .filter(m => m.burnedOutAt !== undefined && !(before[side].burnouts || []).includes(m.id))
       .map(m => ({ shipId: s.id, moduleId: m.id, at: m.burnedOutAt }))));
@@ -3479,6 +3600,7 @@ function flightFailureInterrupt(w, ship, causes, known = []) {
     message: "Own flight sequence stopped; inspect flight failure and replan." });
 }
 function batchOwnInterrupts(w, causes, startTime, seconds, pending) {
+  if (w.planningSchedule) return WakeRules.batch(w, causes, RULES, SIDES);
   for (const cause of causes) {
     if (!pending.some(old => ["side", "shipId", "reason", "at", "moduleId", "bodyId", "cargoId",
       "contactId", "evidenceId", "code", "legIndex"].every(key => old[key] === cause[key]))) pending.push(cause);
@@ -3519,7 +3641,7 @@ function physicalInterrupt(w, side, shipId, eventType, at, causes, details = {})
   const severity = type => type === "combat-kill" ? 2 : type === "combat-module-destroyed" ? 1 : 0;
   if (existing && severity(eventType) > severity(existing.eventType))
     Object.assign(existing, { eventType, at, ...refs, message: "Own hardware or hull lost; review remaining capability." });
-  const boundary = interruptBoundaries.get(w) ?? w.turn;
+  const boundary = w.planningSchedule ? sideTurn(w, side) : interruptBoundaries.get(w) ?? w.turn;
   if (!newlyRelevant || (state.physicalNotified ||= {})[side] === boundary) return;
   state.physicalNotified[side] = boundary;
   causes.push({ side, shipId, reason: "own-physical-change", eventType, at, ...refs,
@@ -3563,8 +3685,7 @@ function shieldDepletionInterrupt(w, side, ship, causes) {
 // capability interrupts; commanded burnout is not a combat-damage tier.
 const MATERIAL_DAMAGE_FRACTION = .2;
 function materialDamageInterrupt(w, side, shipId, eventType, at, causes, previous = {}) {
-  if (!SIDES.includes(side) || !shipId ||
-      w.decisionCadence !== "fixed-planning" && rulesFor(w).version < 18) return;
+  if ((!SIDES.includes(side) || !shipId)) return;
   const ship = w.ships.find(s => s.id === shipId && s.side === side);
   if (!ship?.inventory.length) return;
   const state = w.interruptState ||= {}, samples = state.materialHP ||= {}, episodes = state.material ||= {};
@@ -3589,8 +3710,7 @@ function materialDamageInterrupt(w, side, shipId, eventType, at, causes, previou
     const hardware = ship.inventory.filter(m => m.type === type && m.burnedOutAt === undefined);
     return hardware.some(m => episode.start[m.id] > 0) && hardware.every(m => m.hp <= 0);
   });
-  const severe = rulesFor(w).version >= 18 &&
-    (killed || fraction >= MATERIAL_DAMAGE_FRACTION || criticalCapabilitiesLost.length > 0);
+  const severe = (killed || fraction >= MATERIAL_DAMAGE_FRACTION || criticalCapabilitiesLost.length > 0);
   const criticalModules = ship.inventory.filter(m => criticalCapabilitiesLost.includes(m.type) &&
     m.hp <= 0 && episode.start[m.id] > 0 && m.burnedOutAt === undefined).map(m => m.id);
   const newCritical = criticalModules.some(id => !episode.criticalNotified?.includes(id));
@@ -3643,39 +3763,14 @@ function captureHardwareInterrupt(w, ship, ids, at, causes) {
   causes.push({ side: ship.side, shipId: ship.id, moduleIds: lost.map(m => m.id), reason: "own-capture-hardware-lost", at,
     message: "Own capture hull lost capture/drive hardware; inspect remaining capability and replan." });
 }
-function fixedPlanningDecision(w, cause) {
-  if (["reachable-contact", "relic-scored", "cargo-fix", "relic-fix", "beacon-state-changed",
-    "survey-evidence", "extraction-observed", "translation-failed", "extraction-state-changed"].includes(cause.reason)) return true;
-  if (["own-material-damage", "own-shield-depleting", "own-capture-hardware-lost", "flight-plan-failed", "relic-acquired"].includes(cause.reason)) return true;
-  if (cause.reason !== "drive-burnout") return false;
-  const ship = w.ships.find(s => s.id === cause.shipId && s.side === cause.side);
-  return ship?.inventory.some(m => m.type === "capture");
-}
-function materialStopTime(w, causes, windowEnd) {
-  const first = causes.filter(c => fixedPlanningDecision(w, c)).reduce((at, c) => Math.min(at, c.at), Infinity);
-  const floorAt = commanderWindows.get(w)?.floorAt ?? -Infinity;
-  return Number.isFinite(first) ? Math.min(windowEnd, Math.max(floorAt,
-    first < floorAt ? floorAt : first + INTERRUPTS.ownChangeBatchSeconds)) : null;
-}
-function materialStopCauses(w, causes) {
-  const latest = new Map();
-  for (const cause of causes.filter(c => fixedPlanningDecision(w, c))) {
-    const key = `${cause.side}:${cause.shipId}:${cause.reason}:${cause.moduleId || ""}`;
-    // Summarize the worsening tier; every original notice remains in rollout.notices.
-    latest.set(key, cause);
-  }
-  return [...latest.values()];
-}
-function deferredInterrupts(w, startTime, causes, windowSeconds) {
+function deferredInterrupts(w, startTime, causes) {
   const floorAt = commanderWindows.get(w)?.floorAt ?? startTime + rulesFor(w).minimumCommanderWindow;
-  const causeFloor = c => windowSeconds ? startTime +
-    Math.max(0, Math.ceil((c.at - startTime) / windowSeconds) - 1) * windowSeconds +
-    rulesFor(w).minimumCommanderWindow : floorAt;
-  return causes.filter(c => Number.isFinite(c.at) && c.at < causeFloor(c) &&
+  return causes.filter(c => Number.isFinite(c.at) && c.at < floorAt &&
     c.reason !== "match-complete").map(c => ({ ...c,
       deferredBy: "minimum-commander-window", deliveredAt: w.time }));
 }
 function finishAdvance(w, start, seconds, causes) {
+  if (w.planningSchedule) return w;
   w.lastAdvance = { startTime: start.time, endTime: w.time, requestedDuration: seconds, agreedDuration: seconds, actualDuration: w.time - start.time,
     minimumCommanderWindow: rulesFor(w).minimumCommanderWindow, deferred: deferredInterrupts(w, start.time, causes),
     shortenedByAgreement: false,
@@ -3691,138 +3786,85 @@ function rolloutRequests(w, seconds) {
     return [side, request?.turn === w.turn ? request.duration * request.windows : seconds];
   }));
 }
+function reportStart(w, side) {
+  return { counts: {}, ships: {}, notices: [], omittedNotices: 0, lightReceiptCoverage: "hardware-interception-v1",
+    shieldAtStart: shieldReserves(w, side) };
+}
+const ownHardware = (w, side) => w.ships.filter(s => !side || s.side === side)
+  .flatMap(s => s.inventory.map(m => ({ side: s.side, shipId: s.id, moduleId: m.id, hp: m.hp })));
+function hardwareLoss(initial, finalHP) {
+  return initial.filter(m => finalHP.has(m.moduleId) && finalHP.get(m.moduleId) < m.hp).map(m => ({
+    shipIdAtStart: m.shipId, moduleId: m.moduleId, before: m.hp, after: finalHP.get(m.moduleId),
+    hpLost: m.hp - finalHP.get(m.moduleId), basis: "Own hardware change during execution, including non-combat costs; not enemy damage feedback." }));
+}
+const fixedReports = { ownHardware, hardwareLoss, start: reportStart, beginFireControl: FireControlFeedback.begin };
+async function advanceFixed(w, seconds, captains, captainOptions) {
+  WakeRules.beginRuns(w, seconds, RULES, fixedReports);
+  const turn = w.turn, startTime = w.time;
+  const notifyWindow = captainOptions?.onExecutionWindow;
+  if (notifyWindow) {
+    const endTime = Math.min(nextGridMark(startTime), executionEnd(w, nextPlanningStop(w) - w.time));
+    let window = { turn, index: 0, startTime, endTime };
+    await notifyWindow(window);
+    captains.beforeExecutionReview = async () => {
+      if (w.time <= window.endTime + 1e-8) return;
+      window = { turn, index: window.index + 1, startTime: window.endTime, endTime: nextGridMark(window.endTime) };
+      await notifyWindow(window);
+    };
+  }
+  await Captains.review(w, systemApi, captains);
+  await advanceWindow(w, nextPlanningStop(w) - w.time, captains);
+  if (w.tutorialDrill === FOLD_SPACE_ID) EndConditions.finishFoldDrill(w, COSTS);
+  WakeRules.finishRuns(w, RULES, isSyncMark(w.time, RULES.fixedPlanningWindow), fixedReports, captainOptions);
+  if (w.time <= startTime && w.phase !== "complete") throw new Error("Execution did not advance; restore the last accepted state.");
+  w.turn++;
+}
 async function advance(w, seconds, captainOptions) {
   if (w.phase !== "planning") throw new Error("Cannot roll out this phase.");
   const limits = commandLimits(w);
   if (!Number.isInteger(seconds) || seconds < limits.minDuration || seconds > limits.maxDuration)
     throw new Error(`Invalid rollout length. Commander floor is ${limits.minDuration}s; choose an integer from ${limits.minDuration} to ${limits.maxDuration} seconds.`);
-  const fixed = w.decisionCadence === "fixed-planning";
-  if (fixed && !limits.durations.includes(seconds)) throw new Error(`Fixed planning requires a ${limits.defaultDuration}s window or a validated ${limits.minDuration}s flyby window.`);
-  const windows = fixed && seconds === limits.defaultDuration ? Math.min(w.executionWindows?.a ?? 1, w.executionWindows?.b ?? 1) : 1;
-  const start = { time: w.time, mode: w.mode, requests: rolloutRequests(w, seconds * windows) },
-    turn = w.turn, end = executionEnd(w, seconds * windows);
-  commanderWindows.set(w, { startTime: start.time, floorAt: start.time + rulesFor(w).minimumCommanderWindow });
-  interruptBoundaries.set(w, turn); operatorAlarmSinks.set(w, captainOptions?.onOperatorAlarm);
-  w.turnReport = { startTime: w.time, endTime: w.time, sides: Object.fromEntries(SIDES.map(side =>
-    [side, { counts: {}, ships: {}, notices: [], omittedNotices: 0, lightReceiptCoverage: "hardware-interception-v1",
-      shieldAtStart: shieldReserves(w, side) }])) };
-  FireControlFeedback.begin(w);
+  if (w.planningSchedule && !limits.durations.includes(seconds))
+    throw new Error(`Fixed planning requires a ${limits.defaultDuration}s window or a validated ${limits.minDuration}s flyby window.`);
+  const turn = w.turn;
+  operatorAlarmSinks.set(w, captainOptions?.onOperatorAlarm);
   const captains = Captains.createRuntime(captainOptions);
   captains.turn = turn;
   const notifyWindow = captainOptions?.onExecutionWindow;
   if (notifyWindow !== undefined && typeof notifyWindow !== "function")
     throw Captains.fail("CAPTAIN_CONFIGURATION", "Execution-window notification must be a host callback.");
-  let announcedWindow;
-  async function enterWindow(index, startTime, endTime) {
-    const window = { turn, index, startTime, endTime };
-    await notifyWindow(window); announcedWindow = window;
-  }
-  if (notifyWindow) {
-    await enterWindow(0, start.time, Math.min(end, start.time + Math.min(seconds, 600)));
-    captains.beforeExecutionReview = async () => {
-      if (!fixed) while (w.time > announcedWindow.endTime + 1e-8 && announcedWindow.endTime < end - 1e-8)
-        await enterWindow(announcedWindow.index + 1, announcedWindow.endTime, Math.min(end, announcedWindow.endTime + 600));
-    };
-  }
-  await Captains.review(w, systemApi, captains);
-  const initialHP = w.ships.flatMap(s => s.inventory.map(m => ({ side: s.side, shipId: s.id, moduleId: m.id, hp: m.hp })));
-  const causes = [], significant = new Set(["relic-scored", "cargo-fix", "relic-fix", "beacon-state-changed",
-    "extraction-observed", "flight-plan-failed", "translation-failed", "relic-acquired", "reachable-contact", "drive-burnout", "own-physical-change", "own-material-damage", "own-shield-depleting", "own-capture-hardware-lost"]);
-  const knownEnemies = Object.fromEntries(SIDES.map(side => [side,
-    new Set(contactsFor(w, side).filter(c => c.kind === "track").map(c => `${c.ownerId}:${c.id}`))]));
-  const completedPlans = new Set(w.ships.filter(s => s.flightProgress?.status === "complete").map(s => s.id));
-  let windowEnd = start.time + seconds, completedWindows = 0, materialStopAt = null;
-  do {
-    if (fixed) commanderWindows.set(w, { startTime: windowEnd - seconds,
-      floorAt: windowEnd - seconds + rulesFor(w).minimumCommanderWindow });
-    if (notifyWindow && fixed && completedWindows > 0 && announcedWindow.index !== completedWindows)
-      await enterWindow(completedWindows, windowEnd - seconds, Math.min(end, windowEnd));
-    const previous = w.time;
-    await advanceWindow(w, Math.min(windowEnd, materialStopAt ?? Infinity) - w.time, captains);
-    causes.push(...w.lastAdvance.causes);
-    if (w.time <= previous) throw new Error("Execution did not advance; restore the last accepted state.");
-    if (!fixed) break;
-    const candidateStop = materialStopTime(w, causes, windowEnd);
-    if (candidateStop !== null) materialStopAt = Math.min(materialStopAt ?? Infinity, candidateStop);
-    const materialDue = materialStopAt !== null && w.time >= materialStopAt - 1e-8;
-    if (w.time >= windowEnd - 1e-8 || materialDue) {
-      if (w.time >= windowEnd - 1e-8) completedWindows++;
-      const physicalChange = Object.values(w.turnReport.sides).some(r =>
-        ["combat-damage", "combat-module-destroyed", "combat-kill", "surface-impact", "drive-burnout", "damage-response", "captain-attention"].some(k => r.counts[k]) ||
-        r.notices.some(n => n.type === "extraction-state-changed" && ["contested", "invalidated", "no-relic-found"].includes(n.status)));
-      const flyby = SIDES.some(side => flybyWindows(w, side).length);
-      const newEnemy = SIDES.some(side => contactsFor(w, side).some(c => c.kind === "track" &&
-        !knownEnemies[side].has(`${c.ownerId}:${c.id}`)));
-      const planFinished = w.ships.some(s => s.flightProgress?.status === "complete" && !completedPlans.has(s.id));
-      if (materialDue || causes.some(c => significant.has(c.reason)) || physicalChange || flyby || newEnemy || planFinished) {
-        if (completedWindows < windows && captainOptions?.onContinuationStop) {
-          const reasons = new Map();
-          const add = (side, reason, message, count = 1) => {
-            const key = `${side}:${reason}`, previous = reasons.get(key);
-            if (previous) previous.count += count;
-            else reasons.set(key, { ...(side ? { side } : {}), reason, message, count });
-          };
-          for (const cause of causes.filter(c => significant.has(c.reason)))
-            add(cause.side, cause.reason, cause.message);
-          for (const side of SIDES) {
-            const report = w.turnReport.sides[side];
-            for (const [reason, message] of Object.entries({
-              "combat-damage": "Own hardware took damage.",
-              "combat-module-destroyed": "Own hardware was destroyed.",
-              "combat-kill": "An own vessel was destroyed.",
-              "surface-impact": "An own vessel impacted a surface.",
-              "drive-burnout": "An own drive burned out.",
-              "damage-response": "An own damage response activated.",
-              "captain-attention": "An own captain requested attention.",
-            })) if (report.counts[reason]) add(side, reason, message, report.counts[reason]);
-            for (const notice of report.notices.filter(n => n.type === "extraction-state-changed" &&
-              ["contested", "invalidated", "no-relic-found"].includes(n.status)))
-              add(side, `extraction-${notice.status}`, `An own excavation became ${notice.status}.`);
-            const passes = flybyWindows(w, side).length;
-            if (passes) add(side, "brief-flyby", "Delivered enemy motion qualifies for a brief-flyby decision.", passes);
-            const newContacts = contactsFor(w, side).filter(c => c.kind === "track" &&
-              !knownEnemies[side].has(`${c.ownerId}:${c.id}`)).length;
-            if (newContacts) add(side, "new-contact", "New delivered contacts qualified as enemy.", newContacts);
-            const finished = w.ships.filter(s => s.side === side && s.flightProgress?.status === "complete" &&
-              !completedPlans.has(s.id)).length;
-            if (finished) add(side, "flight-plan-complete", "An own queued flight plan completed.", finished);
-          }
-          captainOptions.onContinuationStop({ turn, time: w.time, causes: [...reasons.values()] });
+  if (w.planningSchedule) await advanceFixed(w, seconds, captains, captainOptions);
+  else {
+    const start = { time: w.time, mode: w.mode, requests: rolloutRequests(w, seconds) }, end = executionEnd(w, seconds);
+    commanderWindows.set(w, { startTime: start.time, floorAt: start.time + rulesFor(w).minimumCommanderWindow });
+    interruptBoundaries.set(w, turn);
+    w.turnReport = { startTime: w.time, endTime: w.time,
+      sides: Object.fromEntries(SIDES.map(side => [side, reportStart(w, side)])) };
+    FireControlFeedback.begin(w);
+    if (notifyWindow) {
+      let window = { turn, index: 0, startTime: start.time, endTime: Math.min(end, start.time + Math.min(seconds, 600)) };
+      await notifyWindow(window);
+      captains.beforeExecutionReview = async () => {
+        while (w.time > window.endTime + 1e-8 && window.endTime < end - 1e-8) {
+          window = { turn, index: window.index + 1, startTime: window.endTime, endTime: Math.min(end, window.endTime + 600) };
+          await notifyWindow(window);
         }
-        break;
-      }
-      windowEnd = Math.min(start.time + seconds * windows, windowEnd + seconds);
+      };
     }
-  } while (w.time < end - 1e-8 && w.phase !== "complete");
-  w.turnReport.endTime = w.time;
-  const finalHP = new Map(w.ships.flatMap(s => s.inventory.map(m => [m.id, m.hp])));
-  for (const side of SIDES) w.turnReport.sides[side].hardwareLoss = initialHP.filter(m => m.side === side &&
-    finalHP.has(m.moduleId) && finalHP.get(m.moduleId) < m.hp).map(m => ({
-      shipIdAtStart: m.shipId, moduleId: m.moduleId, before: m.hp, after: finalHP.get(m.moduleId),
-      hpLost: m.hp - finalHP.get(m.moduleId), basis: "Own hardware change during execution, including non-combat costs; not enemy damage feedback." }));
-  if (fixed) {
-    delete w.executionWindows;
-    w.turn = turn;
-    const materialStop = w.phase !== "complete" && materialStopAt !== null && w.time < windowEnd - 1e-8;
-    finishAdvance(w, start, seconds * windows, w.phase === "complete" ?
-      [{ reason: "match-complete", message: "The match reached a terminal outcome." }] :
-      materialStop ? materialStopCauses(w, causes) :
-      [{ reason: "planning-boundary", message: "Execution reached a planning boundary. Review delivered evidence and standing plans." }]);
-    w.lastAdvance.windowDuration = seconds;
-    w.lastAdvance.windowsExecuted = completedWindows + (w.time < windowEnd - 1e-8 ? 1 : 0);
-    w.lastAdvance.windowsCompleted = completedWindows;
-    w.lastAdvance.authorizedWindows = windows;
-    // Decision-relevant evidence can end a window after its commander floor.
-    w.lastAdvance.interrupted = (materialStop || w.phase === "complete") && w.time < start.time + seconds * windows - 1e-8;
-    const notices = [];
-    for (const c of causes) if (c.reason !== "agreed-window" && !notices.some(n => deepEqual(n, c))) notices.push(c);
-    w.lastAdvance.notices = notices;
-    w.lastAdvance.deferred = deferredInterrupts(w, start.time, w.lastAdvance.notices, seconds);
+    await Captains.review(w, systemApi, captains);
+    const initialHP = ownHardware(w);
+    await advanceWindow(w, seconds, captains);
+    if (w.time <= start.time) throw new Error("Execution did not advance; restore the last accepted state.");
+    if (w.tutorialDrill === FOLD_SPACE_ID && EndConditions.finishFoldDrill(w, COSTS))
+      w.lastAdvance.causes.push({ reason: "match-complete", message: "Fold space drill complete." });
+    w.turnReport.endTime = w.time;
+    const finalHP = new Map(w.ships.flatMap(s => s.inventory.map(m => [m.id, m.hp])));
+    for (const side of SIDES) w.turnReport.sides[side].hardwareLoss = hardwareLoss(initialHP.filter(m => m.side === side), finalHP);
+    w.lastAdvance.requests = start.requests;
+    delete w.rolloutRequests;
+    commanderWindows.delete(w);
+    interruptBoundaries.delete(w);
   }
-  w.lastAdvance.requests = start.requests;
-  delete w.rolloutRequests;
-  commanderWindows.delete(w);
-  interruptBoundaries.delete(w);
   if (captains.replay && captains.entries.some(e => e.turn === turn && !captains.consumed.has(e)))
     throw Captains.fail("CAPTAIN_REPLAY", "Recorded captain decisions remained unused after replay.");
   if (w.strikes) StrikePlans.retainTerminalEntries(w);
@@ -3849,9 +3891,10 @@ async function advanceWindow(w, seconds, captains) {
   let causes = [];
   const pendingInterrupts = [];
   let lastYield = Date.now();
-  while (w.time < end - (terminalWindow ? 0 : 1e-8) && w.phase !== "complete") {
+  while (w.time < end - (terminalWindow ? 0 : 1e-8) && w.time < nextPlanningStop(w) - 1e-8 && w.phase !== "complete") {
     const floorAt = commanderWindows.get(w)?.floorAt ?? start.time + rulesFor(w).minimumCommanderWindow;
-    const remaining = pendingInterrupts.length && w.time < floorAt ?
+    const remaining = w.planningSchedule ? Math.min(end, nextPlanningStop(w), nextPlanningTick(w)) - w.time :
+      pendingInterrupts.length && w.time < floorAt ?
       Math.min(end - w.time, floorAt - w.time) : end - w.time;
     const dt = physicalStep(w, stepSize(w, remaining)); moveShips(w, dt); afterStep(w, dt);
     if (!w.strikes) liveReplay(w, "sample", w);
@@ -3861,7 +3904,7 @@ async function advanceWindow(w, seconds, captains) {
     causes = decisionPoints(w, before);
     before = decisionState(w);
     const pairs = threatPairs(w);
-    if (!pairs.length && matchLaw(w).warheadProximityPolicy === "physical-hull-v1")
+    if (!pairs.length)
       for (const ship of strikePhysicsShips(w)) pairs.push([ship.id]);
     if (pairs.length && w.phase !== "complete") {
       await Battle.enter(w, systemApi, pairs);
@@ -3882,7 +3925,7 @@ function validateConcession(w, side, input) {
   if (!input || Object.keys(input).some(key => !["phase", "turn"].includes(key)) ||
       !["deployment", "planning"].includes(input.phase) || !Number.isSafeInteger(input.turn) || input.turn < 0)
     reject("INVALID_CONCESSION", "Concession requires exactly {phase,turn} from your current observation.", "Observe, then explicitly submit concede with that phase and turn.");
-  if (input.phase !== w.phase || input.turn !== w.turn)
+  if (input.phase !== w.phase || input.turn !== sideTurn(w, side))
     reject("STALE_CONCESSION", "The concession addresses a different accepted boundary.", "Observe the current boundary and reconsider before issuing a new concession.");
 }
 function concede(w, side, input) {
@@ -3896,13 +3939,34 @@ function terminalOutcome(w) {
   const terminal = w.events.findLast(event => TERMINAL_EVENTS.includes(event.type));
   return { winner: w.winner, reason: terminal?.type || "unknown-terminal-reason", time: terminal?.time ?? w.time,
     ...(terminal?.message ? { message: terminal.message } : {}),
-    ...(w.rules?.version >= 13 ? { materialScore: PublicRelics.materialScore(w),
-      materielDestroyed: materielDestroyed(w), score: clone(w.objectives.score),
+    ...(({ materialScore: PublicRelics.materialScore(w),
+      materielDestroyed: materielDestroyed(w), score: { ...w.objectives.score },
       opposingMaterielDestroyedBy: materielDestroyed(w),
       lossCauseDisclosure: "post-match",
       lossesBySide: Object.fromEntries(SIDES.map(side => [side, PublicRelics.lossSummary(w, side)])),
-      ...(terminal?.ranking ? { ranking: terminal.ranking } : {}) } : {}),
+      ...(terminal?.ranking ? { ranking: terminal.ranking } : {}) })),
     ...(terminal?.type === "concession" ? { concededBy: terminal.concededBy } : {}) };
+}
+function standingCueOrders(ship) {
+  let rows;
+  for (const module of ship.inventory) {
+    const type = module.type;
+    if (module.hp <= 0 || module.payloadId || type !== "sensor" && type !== "laser") continue;
+    const hull = ship.systems[type];
+    const group = type === "sensor" && (hull.groups?.find(g => g.moduleIds?.includes(module.id)) ||
+      hull.groups?.find(g => !g.moduleIds));
+    const current = group || (type === "laser" && module.mission) || hull;
+    const layers = type === "sensor" ? (group?.moduleIds ? module.taskLayers : ship.missionLayers?.sensor) :
+      module.mission ? module.missionLayers : ship.missionLayers?.laser;
+    if (!layers) continue;
+    const standing = {};
+    for (const field of ["mode", "targetId", "width", type === "sensor" ? "active" : "enabled", "pinExpiresAt"]) {
+      const value = layers[field] ? layers[field].base.value : current[field];
+      if (value !== undefined) standing[field] = value;
+    }
+    (rows ||= {})[module.id] = standing;
+  }
+  return rows;
 }
 function observedOwnShip(w, ship, contactCopies) {
   const projected = { ...ship, layerSegment: ship.layerSegment ?? 0,
@@ -3913,6 +3977,8 @@ function observedOwnShip(w, ship, contactCopies) {
   delete projected.missionLayers;
   delete projected.flightLayers;
   delete projected.patternDeparture;
+  const standingCues = standingCueOrders(ship);
+  if (standingCues) projected.standingCues = standingCues;
   if (ship.patternDeparture) projected.departureGate = PatternFlight.goal(ship.patternDeparture);
   if (ship.patternSlot) {
     delete projected.patternSlot;
@@ -3927,21 +3993,12 @@ function observedOwnShip(w, ship, contactCopies) {
   projected.fireControl = FireControlFeedback.playerReport(w, ship);
   const picture = Fleet.receiverPicture(ship);
   let intel = picture ? Object.fromEntries(Object.keys(picture)
-    .filter(key => !["seen", "surveyDirty", "numericSeen", "tacticalStore", "originContacts", "evidenceRevision"].includes(key))
+    .filter(key => !["seen", "surveyDirty", "numericSeen", "tacticalStore", "tacticalSweeps", "originContacts", "evidenceRevision"].includes(key))
     .map(key => [key, picture[key]])) : null;
-  if (storedRulesVersion(w) >= 19) intel = { ...intel,
+  intel = { ...intel,
     friendly: Object.fromEntries(Fleet.friendlyFrame(w, ship).map(fix => [fix.id, fix])) };
-  const contacts = intel?.contacts;
-  if (contactCopies && contacts) {
-    if (!contactCopies.has(contacts)) {
-      contactCopies.set(contacts, clone(Object.fromEntries(Object.entries(contacts)
-        .map(([id, c]) => [id, Fleet.playerContact(Fleet.deliveredContact(ship, c), w.time)]))));
-    }
-    intel = { ...intel, contacts: null };
-  } else if (contacts) {
-    intel = { ...intel, contacts: Object.fromEntries(Object.entries(contacts)
-      .map(([id, c]) => [id, Fleet.playerContact(c, w.time)])) };
-  }
+  const contacts = intel.contacts && Fleet.observationContacts(ship, intel.contacts, w.time, contactCopies);
+  if (contacts) intel = { ...intel, contacts: contactCopies ? null : contacts };
   if (intel?.retiredContacts) intel = { ...intel, retiredContacts:
     Object.fromEntries(Object.entries(intel.retiredContacts)
       .map(([id, c]) => [id, Fleet.playerContact(c, w.time)])) };
@@ -3950,7 +4007,7 @@ function observedOwnShip(w, ship, contactCopies) {
   if (result.flight?._group) delete result.flight._group;
   if (result.interceptPlan?.execution?.arming?.pendingEvidence)
     delete result.interceptPlan.execution.arming.pendingEvidence;
-  if (contactCopies && contacts) Fleet.setProjectedContacts(result, contactCopies.get(contacts));
+  if (contactCopies && contacts) Fleet.setProjectedContacts(result, contacts);
   return result;
 }
 function observedTrail(w, ship) {
@@ -3964,10 +4021,13 @@ function observedTrail(w, ship) {
   return points;
 }
 function observe(w, side) {
+  const schedule = w.planningSchedule?.[side];
+  const publishedReport = schedule ? schedule.turnReport : w.turnReport ?
+    { ...w.turnReport.sides?.[side], startTime: w.turnReport.startTime, endTime: w.turnReport.endTime } : null;
   sideCheck(side);
   const planning = publicPlanningState(w, side);
   const RULES = planning.rules;
-  const contactCopies = storedRulesVersion(w) >= 20 ? new Map() : null;
+  const contactCopies = new Map();
   const ownSources = w.ships.filter(s => s.side === side);
   const own = ownSources.map(s => {
     const cargoSlots = ownCargoSlots(w, s);
@@ -3989,6 +4049,7 @@ function observe(w, side) {
       layer: Space.layer(s), normalAlignment: { x: s.x / Space.scale(Space.layer(s)), y: s.y / Space.scale(Space.layer(s)) },
       trail: observedTrail(w, s),
       effectiveSensors: clone(Combat.taskGroups(modelBody(s), "sensor")),
+      sensorHealth: Fleet.sensorHealth(s, w.time),
       ...(w.incomingLight?.[s.id]?.some(r => r.at > w.time - Reactions.LIGHT_RETENTION.seconds) ?
         { incomingBeams: Reactions.incomingBeams(w, s, { from: w.time - Reactions.LIGHT_RETENTION.seconds }) } : {}),
       editable: s.alive && s.inventory.length > 0,
@@ -3998,7 +4059,7 @@ function observe(w, side) {
   for (const [i, ship] of own.entries()) {
     if (ship.captain) {
       ship.captain.damage = CaptainOrders.damageReport(ship,
-        w.turnReport ? { ...w.turnReport.sides?.[side], startTime: w.turnReport.startTime, endTime: w.turnReport.endTime } : null);
+        publishedReport);
       const activeWarning = ownSources[i].flightLayers && Captains.flightRecoveryStatus(ownSources[i]);
       if (activeWarning) ship.captain.flightRecovery = clone(activeWarning);
     }
@@ -4009,6 +4070,11 @@ function observe(w, side) {
     if (ship.captain?.pending) ship.captain.pending.state = Captains.pendingStatus(ship, ship.captain.pending, w.phase);
     if (ship.captain?.wakeLedger) ship.captain.wakeBudget = Captains.wakeBudget(ship, w.time,
       ship.captain.wakePolicy.windowSeconds, ship.captain.wakePolicy.limits);
+    if (ship.captain?.md1Ledger) {
+      ship.captain.md1Budget = Captains.retainedMd1Budget(ship);
+      delete ship.captain.md1Ledger;
+      delete ship.captain.md1Policy;
+    }
     delete ship.captainReview;
     ship.officerRouting = Captains.routingStatus(ship);
   }
@@ -4017,9 +4083,11 @@ function observe(w, side) {
       age: Number.isFinite(ship.interceptPlan.startedAt) ? w.time - ship.interceptPlan.startedAt : null,
       meaning: "Entry/exit and opportunity times are the accepted plan, not a newly solved intercept. Current weapon evidence is refreshed separately. Preview a replacement to replan." };
     const targetId = ship.interceptPlan.target?.id;
-    const target = contactsFor(w, side).find(c => contactMatches(c, targetId) && c.ownerId === ship.id && Space.sameLayer(ship, c));
+    const localContacts = receiverCombatContacts(ship, contactsFor(w, side), w.time);
+    const target = ship.interceptPlan.target?.kind === "cargo" ? receiverCargoFix(ship, targetId, w.time) :
+      ContactTargeting.resolve(ship, targetId, localContacts, w.time, ["track", "cargo"]);
     ship.interceptPlan.engagement.current = Intercept.engagement(ship, target, w.time, interceptAPI(w),
-      { bodies: w.bodies, contacts: contactsFor(w, side).filter(c => c.ownerId === ship.id),
+      { bodies: w.bodies, contacts: localContacts,
         // Own hull losses are own telemetry; a destroyed hull is not a beam obstruction.
         friendlies: Object.values(Fleet.friendliesOf(ship) || {})
           .filter(fix => !fix.ended && w.ships.find(s => s.id === fix.id && s.side === side)?.alive !== false) });
@@ -4031,20 +4099,22 @@ function observe(w, side) {
     identification: intel.fix?.kind === kind ? intel.identification : null,
   };
   const outcome = terminalOutcome(w);
-  const rollout = w.lastAdvance ? clone(w.lastAdvance) : null;
+  const lastAdvance = schedule ? schedule.lastAdvance : w.lastAdvance;
+  const rollout = lastAdvance ? clone(lastAdvance) : null;
   if (rollout) {
     rollout.requestedDuration = rollout.requests?.[side] ?? rollout.requestedDuration ?? rollout.agreedDuration;
-    rollout.shortenedByAgreement = rollout.requestedDuration - rollout.agreedDuration > 1e-8;
+    if (!schedule) rollout.shortenedByAgreement = rollout.requestedDuration - rollout.agreedDuration > 1e-8;
     delete rollout.requests;
     rollout.causes = rollout.causes.filter(c => !c.side || c.side === side).map(({ side: owner, ...cause }) => cause);
-    if (!rollout.causes.length) rollout.causes = [{ reason: "other-side-decision", message: "The other side reached a decision point; its observations remain private." }];
+    if (!schedule && !rollout.causes.length)
+      rollout.causes = [{ reason: "other-side-decision", message: "The other side reached a decision point; its observations remain private." }];
     if (rollout.notices) rollout.notices = rollout.notices.filter(c => !c.side || c.side === side)
       .map(({ side: owner, ...notice }) => notice);
-    rollout.deferred = (rollout.deferred || []).filter(c => c.side === side)
+    rollout.deferred = (rollout.deferred || []).filter(c => schedule || c.side === side)
       .map(({ side: owner, ...notice }) => notice);
   }
   const observedContacts = observedContactsFor(w, side);
-  if (RULES.version >= 20 && w.contactBubbles) {
+  if (w.contactBubbles) {
     const pictures = new Map(own.map(ship => [ship.id, ship]));
     const { ids, groups } = w.contactBubbles;
     for (const group of groups) if (group.side === side) for (const index of group.members)
@@ -4056,7 +4126,7 @@ function observe(w, side) {
     ship.payloadReadiness = Intercept.strikeReadiness(subject, flight, w.time,
       observedContacts.filter(c => c.ownerId === ship.id), interceptAPI(w));
   }
-  const turnReport = w.turnReport && clone(w.turnReport.sides[side]);
+  const turnReport = publishedReport && clone(publishedReport);
   if (turnReport) {
     const Play = PlayState, view = Play.commander({
       time: w.time, own, contacts: observedContacts, bodies: w.bodies, rules: RULES,
@@ -4064,28 +4134,31 @@ function observe(w, side) {
     delete turnReport.counts["combat-fire-withheld"];
     turnReport.notices = turnReport.notices.filter(e => e.type !== "combat-fire-withheld");
     for (const ship of own) {
-      const row = turnReport.ships[ship.id] ||= { counts: {}, firstAt: w.turnReport.startTime, lastAt: w.time };
+      const row = turnReport.ships[ship.id] ||= { counts: {}, firstAt: turnReport.startTime, lastAt: w.time };
       delete row.counts["combat-fire-withheld"];
       row.fireControl = Play.fireControl(view, ship, true);
     }
   }
   const patternInstances = PatternInstances.ownView(w, side);
-  return { version: 2, side, time: w.time, turn: w.turn, phase: w.phase, winner: w.winner,
+  const squadrons = w.squadrons && Squadrons.ownView(w, side, { includeSource: !w.__replayRender });
+  return { version: 2, side, time: w.time, turn: sideTurn(w, side), phase: w.phase, winner: w.winner,
     ...(patternInstances?.length ? { patternInstances } : {}),
-    ...(StrikePlans.enabled(w) ? { strikePlans: StrikePlans.ownView(w, side, !w.__replayRender), strikePresets: Commands.strikePresets } : {}),
+    ...(squadrons?.length ? { squadrons } : {}),
+    strikePlans: StrikePlans.ownView(w, side, !w.__replayRender), strikePresets: Commands.strikePresets,
     ...(planning.timeLimit === null ? {} : { timeLimit: planning.timeLimit, timeRemaining: Math.max(0, planning.timeLimit - w.time) }),
     ...(w.signalPropagation ? { signalPropagation: w.signalPropagation, experiment: INSTANT_INFORMATION } : {}),
     ...(w.signalStrategy ? { signalStrategy: w.signalStrategy } : {}),
     decisionCadence: w.decisionCadence ?? "standard", commandLimits: commandLimits(w, side),
+    ...(schedule ? { wakeRules: clone(schedule.wakeRules ??= WakeRules.defaultRules()) } : {}),
     ...(w.decisionCadence === "fixed-planning" ? { flybyWindows: flybyWindows(w, side) } : {}),
     outcome: outcome && { ...outcome, score: clone(w.objectives?.score || {}),
       ...(planning.timeLimit === null ? {} : { materielDestroyed: materielDestroyed(w) }) }, rollout,
-    turnReport: w.turnReport ? { startTime: w.turnReport.startTime, endTime: w.turnReport.endTime,
-      ...turnReport, rollout,
+    turnReport: turnReport ? { ...turnReport, rollout,
       ...(patternInstances?.length ? { patternInstances } : {}),
       ...(outcome ? { outcome: clone(outcome) } : {}),
       nextDecision: w.phase === "planning" ? { cadence: w.decisionCadence ?? "standard", limits: commandLimits(w, side) } : null } : null,
     objectives: planning.objectives, rolloutWindow: planning.rolloutWindow,
+    ...(side === "a" && w.foldTransitMilestones ? { foldTransitMilestones: [...w.foldTransitMilestones] } : {}),
     ...(planning.publicRelicSites.length ? { publicRelicSites: planning.publicRelicSites,
       ownLosses: PublicRelics.losses(w, side), ...(planning.timeLimit === null ? {} : { clock: { simulatedTimeLimit: planning.timeLimit,
         remaining: Math.max(0, planning.timeLimit - w.time) } }) } : {}),
@@ -4099,7 +4172,6 @@ function observe(w, side) {
     arrival: { ...Skirmish.arrival(w, side, bodyPose), bearing: w.entryBearings[side], halfWidth: RULES.arrivalHalfWidth, legacyHalfWidth: RULES.arrivalHalfWidth },
     plan: clone(w.plans[side] || initialPlan(side, w.entryBearings[side], w.arrival, w)),
     own, contacts: plainCopy(observedContacts),
-    ...(RULES.version < 20 ? { planningSurvey: sidePlanningSurvey(w, side) } : {}),
     relic: { bearings: clone(intel.bearings.slice(-64)), fix: observedFix(intel.fix, w.time),
       anchored: { ...observedChannel(channel("anchored", "body", true), w.time, w), candidates: clone(intel.anchored?.candidates || intel.candidates || []),
         fixes: clone(intel.anchored?.fixes || []).map(f => observedFix(f, w.time)), bodyEvidence: clone(intel.bodyEvidence || {}) },
@@ -4133,36 +4205,22 @@ function observe(w, side) {
         "All surviving own ships can be retasked at a planning boundary, including distant ships. This is fleet-wide command abstraction, not instantaneous sensor or weapon evidence."] };
 }
 const surveyContainers = new Set(["anchored", "mobile", "bodyEvidence", "localSites", "securedSites"]);
-function cargoFixUsable(fix, epoch, deliveredAt, at, settledAt) {
-  return fix && !fix.mergedInto && !fix.supersededBy && (fix.layer ?? 0) === 0 &&
-    Number.isFinite(fix.x) && Number.isFinite(fix.y) && Number.isFinite(fix.vx) && Number.isFinite(fix.vy) &&
-    Number.isFinite(fix.epoch) && fix.epoch <= at && Number.isFinite(deliveredAt) && deliveredAt <= at &&
-    epoch <= at && epoch > settledAt && Number.isFinite(fix.positionSigma ?? 0) && (fix.positionSigma ?? 0) >= 0 &&
-    Number.isFinite(fix.velocitySigma ?? 0) && (fix.velocitySigma ?? 0) >= 0;
-}
+const { cargoFixUsable } = ContactTargeting;
 function receiverCargoFix(ship, id, at) {
+  if (!ship || typeof id !== "string") return;
+  const picture = Fleet.receiverPicture(ship);
+  if (ContactTargeting.referenceScope(id) !== "local")
+    return ContactTargeting.resolveReference(id, { at, receivers: [ship], receiverId: ship.id, kind: "cargo",
+      contactsFor: () => ContactTargeting.cargoContacts(Object.values(picture?.contacts ?? {}), picture?.survey, at, ship.id),
+      aliasesFor: () => Fleet.contactAliasesOf(ship) }).contact;
   if (Fleet.contactAliasesOf(ship)?.[id] !== undefined) id = Fleet.resolveContactId(ship, id);
   if (id == null) return;
-  const picture = ship && Fleet.receiverPicture(ship);
-  const tracks = picture?.survey?.mobile?.tracks;
-  let track;
+  const layer = Space.layer(ship), tracks = layer === 0 ? picture?.survey?.mobile?.tracks : undefined;
+  let track, handoff;
   for (let i = 0; i < (tracks?.length ?? 0); i++) if (tracks[i].id === id) { track = tracks[i]; break; }
-  const settledAt = track?.settlement?.confirmedAt <= at ? track.settlement.confirmedAt : -Infinity;
-  const fix = track?.fix, fitAt = track?.lastReceivedAt ?? fix?.epoch;
-  const survey = fix?.kind === "mobile" && cargoFixUsable(fix, fitAt,
-    track.deliveredAt ?? fix.deliveredAt ?? fitAt, at, settledAt) ? fix : null;
-  const contact = picture?.contacts?.[id], measuredAt = contact?.measurementEpoch ?? contact?.epoch;
-  if (contact?.kind === "cargo" && cargoFixUsable(contact, measuredAt, contact.deliveredAt ?? measuredAt, at, settledAt) &&
-      (!survey || measuredAt > fitAt)) return contact;
-  if (survey) return survey;
-  // Only paused SYSTEM guidance can furnish a detached, already-resolved cargo
-  // fix to the tactical controller. Ordinary combat/side contacts are not cargo authority.
-  const handoff = ship?.cargoGuidance;
-  for (let i = 0; i < (handoff?.length ?? 0); i++) {
-    const c = handoff[i];
-    if (c.id === id &&
-        cargoFixUsable(c, c.measurementEpoch ?? c.epoch, c.deliveredAt, at, settledAt)) return c;
-  }
+  for (let i = 0; i < (ship.cargoGuidance?.length ?? 0); i++)
+    if (ship.cargoGuidance[i].id === id) { handoff = ship.cargoGuidance[i]; break; }
+  return ContactTargeting.cargoFix(track, picture?.contacts?.[id], at, handoff, layer);
 }
 const cargoGuidanceSources = new WeakMap();
 function cargoGuidance(ship, at, previous) {
@@ -4170,7 +4228,7 @@ function cargoGuidance(ship, at, previous) {
   let result, count = 0;
   for (let i = 0; i < (legs?.length ?? 1); i++) {
     const flight = legs ? legs[i] : ship.flight;
-    if (flight.mode !== "capture" || !flight.cargoId) continue;
+    if (!flight.cargoId) continue;
     const fix = receiverCargoFix(ship, flight.cargoId, at);
     if (!fix) continue;
     const prior = previous?.[count];
@@ -4216,20 +4274,23 @@ function causalSample(w, history, receiver, at, sourceId) {
       { code: "INSTANT_NEED_HISTORY", result, sourceId });
   return null;
 }
-  const systemApi = { attachSensingSources, ownCargoSlots, expandCommandShieldStagger, normalizeCaptainBriefings: Commands.normalizeCaptainBriefings,
+  const systemApi = { attachSensingSources, ownCargoSlots, standingCueOrders, expandCommandShieldStagger, normalizeCaptainBriefings: Commands.normalizeCaptainBriefings,
   planDoctrineMissions, doctrineOperation, retireDoctrineMissions, planMissionFlight, commitMissionFlight, commitRetirementRecovery,
   validateRestoredMissionFlights, repairMissionReferences, reconcileFlightCapture,
-  authoredFlight, validateMissionContinuation, continuingGuidance, resumedInterceptPlan, publicPlanningState, sidePlanningSurvey, planningProjection, planningEndpoint, rolloutHazard, rehearseClearance,
-  spectral, fusePolicy, deceptionOcclusion, DECEPTION_OCCLUSION_POLICY, commandedFuse, interceptAPI, storedRulesVersion, matchLaw, surfaceWaived, releaseWaivedSurfaceProtection, firstSurfaceHit, Spectral, spectralField, spectralRay, runtimeCacheVersion: 1, executionWindowVersion: 1, attachTruthLedger, truthObserver,
+  authoredFlight, validateMissionContinuation, continuingGuidance, resumedInterceptPlan, publicPlanningState, planningProjection, planningEndpoint, rolloutHazard, rehearseClearance,
+  DECEPTION_OCCLUSION_POLICY, commandedFuse, interceptAPI, matchLaw, surfaceWaived, releaseWaivedSurfaceProtection, firstSurfaceHit, Spectral, spectralField, spectralRay, runtimeCacheVersion: 1, executionWindowVersion: 1, attachTruthLedger, truthObserver,
   exportRuntime: w => Battle.exportRuntime(w, systemApi),
   exportRuntimeIdle: (w, options) => Battle.exportRuntimeIdle(w, systemApi, options),
   restoreRuntime: (w, checkpoint) => Battle.restoreRuntime(w, systemApi, checkpoint),
   restoreStrikePlans: StrikePlans?.restore,
   trimSystemHistories,
-  RULES, rulesFor, observationRules, hazardSeed, timeLimitFor, executionEnd, COSTS, SENSOR, Captains, publicRelicSites, flightFields: FLIGHT_FIELDS, ORDINARY_RELIC_HISTORY_POLICY, create, commandLimits, catalog, bodyOrbitDiagnostics, validateBodyOrbits, bodyPose, publicEphemeris, gravity, integrate, initialPlan, validateDeployment, prepareDeployment, deploy,
+  warmTutorialDrill: w => Battle.warmup(w, systemApi, 8),
+  RULES, rulesFor, observationRules, hazardSeed, timeLimitFor, executionEnd, nextPlanningStop, nextPlanningTick, COSTS, SENSOR, Captains, publicRelicSites, flightFields: FLIGHT_FIELDS, ORDINARY_RELIC_HISTORY_POLICY, create, commandLimits, catalog, bodyOrbitDiagnostics, validateBodyOrbits, bodyPose, publicEphemeris, gravity, integrate, initialPlan, validateDeployment, prepareDeployment, deploy,
   moduleCount, mass, driveForce, acceleration, modules, modelBody, navigationUsesContacts, navigation, friendlyStationForce, validateCommands, validateSubmission, validateCommandsAsync, validateSubmissionAsync, applyCommands, applyCommandsAsync, validateReflexSystems, applySystemPatch, validateConcession, concede, observe, preview, previewAsync, ballisticAim, ballisticAimAsync, ballisticAimWork, strikeRouteWork, solveStrikeAsync, advance, projectPatternDraft, previewPatternSlot,
+  coordinateSalvo, coordinateSalvoAsync, salvoCoordinateWork, coordinateSquadronSalvo, Squadrons, SquadronSchema: Squadrons.Schema,
+  squadronFlightComplete: standingInstanceTerminal, installSquadronFlight,
   record, remember, relicPose, relics, cargoOwner, carriedRelics, carriedRelic, captureSlot, forecastOwnCargo, forecastReceiverEvidence,
-  cargoGuidance, assessClearance, scoringStep, capture, moveShips, afterStep, settleStrikePlans, threatPairs, reachable, triangulate, copySurveyState, sense, senseReceiver, deliver, clone,
+  cargoGuidance, receiverCargoFix, assessClearance, scoringStep, capture, moveShips, afterStep, settleStrikePlans, threatPairs, reachable, triangulate, copySurveyState, sense, senseReceiver, deliver, clone,
   reconfigure, dockTargets, dockingStep, acceptPatternRecall, Physical, Topology: boundTopology, topologyHooks,
   activeFlight, flightGoal, flightTarget, strikeContactId, decisionState, decisionPoints, flightFailureKey, sameFlightFailure, batchOwnInterrupts, finishAdvance,
   Space, transitionShip, rememberTranslationDamage, normalizeFlight, stepSize, gatewayForce, publicBodyTarget, publicBeamObstacles, contactClock, frameContactClock, guidanceContacts, strikePhysicsShips,
@@ -4243,24 +4304,24 @@ function causalSample(w, history, receiver, at, sourceId) {
     CaptainOrders, Captains, INSTANT_INFORMATION, MutualAid, PlayState, Skirmish, StrikePlans,
     applySystemPatch, armCaptureApproach, beginCapture, captureApproachWarnings, captureCancelled,
     capturePickupReceipt, captureResetWarnings, captureSlot, captureTaskWarnings, cargoFixUsable,
-    carriedRelic, carriedRelics, causalSample, commitMissionFlight, create, damageTranslationDrives,
+    carriedRelic, carriedRelics, causalSample, commitMissionFlight, create, damageTranslationDrives, detachLegacyPlanningWorld,
     estimatedPass, explicitCaptureState, extractionResult, finishCapture, firstSurfaceHit,
-    forecastReceiverEvidence, friendlyBeamWarnings, gaussianSensing, gravity, groupModuleMission,
-    installedCaptureOrder, integrate, interceptAPI, isObject, knownCombatTarget,
+    forecastReceiverEvidence, friendlyBeamWarnings, gravity, groupModuleMission,
+    installedCaptureModule, installedCaptureOrder, integrate, interceptAPI, isObject, knownCombatTarget,
     laneClearanceSummary, looseCargoImpact, matchesExplicitCapture, moveLooseCargo,
-    movingWaypointWarnings, normalizeFlight, observationRules, observedFireControl,
+    movingWaypointWarnings, normalizeFlight, observationRules, observedFireControl, resolveFlightManeuver,
     operationReadiness, ownCargoSlots, patchSystemOrder, planDoctrineMissions, planMissionFlight,
     prepareCapturePhysical, receiverCargoFix, receiverCombatContacts, reconcileCaptureWarnings,
     record, releaseWaivedSurfaceProtection, relicPose, relics, requireEliminateTarget,
     resumedInterceptPlan, retireFlightResponseMissions, rulesFor, sameCaptureMission, sameMission,
-    setEffectiveFlight, sideCheck, siteReadings, sourceAllocations, stepSize, surfaceStepLimit,
+    receiverCaches, setEffectiveFlight, sideCheck, siteReadings, sourceAllocations, stepSize, surfaceStepLimit,
     surfaceWaived, systemApi, targetSource, temporaryCaptureIssue, timeLimitFor, topologyCueNotice,
-    topologyHooks, transitionShip, v20ReceiverCaches, validateEliminateTarget,
+    topologyHooks, transitionShip, validateEliminateTarget,
     validateStandingMissionPatch, validateSurfaceSetting, validateSystems, validationError,
     weaponEvidence, wrap,
   });
 const replayRead = Object.freeze({ contactsFor, observedFix, observedChannel, terminalOutcome, mobileActive, groups, Combat,
-  observedContactsFor });
+  observedContactsFor, contactsOf: Fleet.contactsOf });
 Object.defineProperty(systemApi, "__replayRead", { enumerable: true, configurable: true,
   get: () => (hooks.exposeReplayRead || globalThis[Symbol.for("cbeams.liveReplayHooks")]) ? replayRead : undefined,
   // Reconstruction's in-memory instrumentation assigns its own reader.

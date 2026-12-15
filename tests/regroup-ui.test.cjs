@@ -1,5 +1,5 @@
 "use strict";
-const { launch } = require("./helpers/browser.cjs");
+const { launch, findMapObject, clearMapSelection } = require("./helpers/browser.cjs");
 const test = require("node:test"), assert = require("node:assert/strict");
 const fs = require("node:fs/promises"), path = require("node:path"), S = require("../system-model.js");
 let chromium;
@@ -45,7 +45,8 @@ async function fixture(browser, coupledFleet = false) {
   await page.waitForFunction(() => window.__systemUI?.state.view?.phase === "planning" && !window.__systemUI.state.busy);
   assert.equal(await page.textContent("#error"), "", "initial rendering succeeds");
   await page.locator("#map").focus(); await page.keyboard.press("0");
-  await page.selectOption("#mapObject", "a-1");
+  await findMapObject(page, "a-1");
+  await page.locator("#map").press("g");
   return { page, submissions, errors, world };
 }
 const draft = page => page.evaluate(() => window.__systemUI.state.reconfigure);
@@ -75,11 +76,10 @@ async function presentation(page) {
       const prior = points[i];
       return (p.layer ?? 0) === s.layer && (prior.layer ?? 0) === s.layer && (p.segment ?? 0) === (prior.segment ?? 0) ? [[point(prior), point(p)]] : [];
     }));
-    const banner = document.querySelector("#regroupDraft"), clock = document.querySelector("#status").getBoundingClientRect();
+    const banner = document.querySelector("#shipCommandStrip"), clock = document.querySelector("#status").getBoundingClientRect();
     const readout = document.querySelector('#regroupClusters [data-regroup-link="a-2"]');
     const split = document.querySelector("#regroupClusters .new-cluster").getBoundingClientRect();
     const hull = point(s.view.own.find(ship => ship.id === "a-1"));
-    const source = document.querySelector('#regroupClusters [data-cluster="a-1"]').getBoundingClientRect(), status = banner.getBoundingClientRect();
     return {
       clock: !banner.hidden && overlap(banner.getBoundingClientRect(), clock, 4),
       ids: !banner.hidden && /a-(?:1|2|ui-detached)/.test(banner.textContent),
@@ -87,7 +87,7 @@ async function presentation(page) {
       detachedReadout: !!readout && !readout.closest('[data-cluster="a-2"]'),
       trajectory: clusters.some(r => segments.some(([a, b]) => crosses(a, b, r))),
       forward: clusters.slice(0, 2).some(r => r.right > hull.x),
-      remoteStatus: !banner.hidden && !banner.closest(".planner"),
+      remoteStatus: !banner.hidden && !banner.contains(document.querySelector("#shipCommandState")),
       splitLabel: s.labelBounds.filter(l => / · L\d/.test(l.text)).some(l => overlap(split, { left: map.left + l.x, right: map.left + l.x + l.w, top: map.top + l.y, bottom: map.top + l.y + l.h }, 6))
     };
   });
@@ -113,8 +113,8 @@ test("regroup links, exact-ID drag transfer, split, merge, undo and normal seal"
     const source = '#regroupClusters [data-source="a-1"]', target = '#regroupClusters [data-cluster="a-2"]';
     const id = await page.locator(source).first().getAttribute("data-physical-id");
     await drag(page, source, target);
-    assert.deepEqual(await draft(page), [{ kind: "transfer", shipId: "a-1", targetId: "a-2", moduleIds: [id] }]);
-    assert.match(await page.textContent("#regroupSummary"), /transfer Relic courier → Escort/);
+    assert.deepEqual(await draft(page), [{ kind: "dock", shipId: "a-1", targetId: "a-2", moduleIds: [id] }]);
+    assert.match(await page.textContent("#commitRegroupSummary"), /Transfer modules: Relic courier → Escort/);
     await presentation(page);
     assert.equal(await page.locator(`#regroupClusters [data-source="a-2"][data-physical-id="${id}"]`).count(), 1);
     assert.equal(await page.locator(".regroup-draft").count(), 2);
@@ -122,7 +122,7 @@ test("regroup links, exact-ID drag transfer, split, merge, undo and normal seal"
     await drag(page, source, "#regroupClusters .new-cluster");
     const split = (await draft(page))[0];
     assert.equal(split.kind, "separate"); assert.deepEqual(split.moduleIds, [id]); assert.match(split.childId, /^a-ui-detached-/);
-    assert.match(await page.textContent("#regroupClusters"), /New hull · coasts after seal/);
+    assert.match(await page.textContent("#regroupClusters"), /New hull · drop modules or click to order/);
     assert.equal(world.ships.find(s => s.id === "a-1").inventory.some(m => m.id === id), true, "draft never changes physical world");
     await page.click("#undoRegroup"); await ready(page);
     await drag(page, '#regroupClusters [data-vessel="a-1"]', target);
@@ -131,7 +131,7 @@ test("regroup links, exact-ID drag transfer, split, merge, undo and normal seal"
     await drag(page, source, target);
     await page.click("#continueRemaining");
     await page.click("#roll"); await page.waitForFunction(() => window.__systemUI.state.view.submitted);
-    assert.deepEqual(submissions[0].reconfigure, [{ kind: "transfer", shipId: "a-1", targetId: "a-2", moduleIds: [id] }]);
+    assert.deepEqual(submissions[0].reconfigure, [{ kind: "dock", shipId: "a-1", targetId: "a-2", moduleIds: [id] }]);
     assert.equal(await page.isDisabled("#undoRegroup"), true);
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
@@ -141,14 +141,18 @@ test("regroup keyboard pickup, target cycling, cancellation, split and docking s
   const browser = await launch({ chromium });
   try {
     const { page, errors, submissions } = await fixture(browser);
+    await page.click("#closeSocket");
     await page.locator("#map").focus(); await page.keyboard.press("g");
+    assert.equal(await page.locator("#planning").getAttribute("data-task"), "regroup");
+    for (let i = 0; i < 10 && !await page.locator('#regroupClusters [data-source="a-1"]:focus').count(); i++)
+      await page.keyboard.press("Tab");
     assert.equal(await page.evaluate(() => document.activeElement.dataset.source), "a-1");
     await page.keyboard.press("Space"); await page.keyboard.press("Escape");
     assert.deepEqual(await draft(page), []);
     await page.keyboard.press("Space"); await page.keyboard.press("ArrowRight");
     assert.equal(await page.evaluate(() => document.activeElement.dataset.vessel), "a-1");
     await page.keyboard.press("ArrowRight"); await page.keyboard.press("Enter"); await ready(page);
-    assert.equal((await draft(page))[0].kind, "transfer");
+    assert.equal((await draft(page))[0].kind, "dock");
     await presentation(page);
     await page.click("#undoRegroup"); await ready(page);
     await page.locator('#regroupClusters [data-source="a-1"]').first().focus();
@@ -162,7 +166,7 @@ test("regroup keyboard pickup, target cycling, cancellation, split and docking s
     await page.click("#continueRemaining");
     await page.click("#roll"); await page.waitForFunction(() => window.__systemUI.state.view.submitted);
     assert.deepEqual(submissions[0].reconfigure, [{ kind: "dock", shipId: "a-1", targetId: "a-2" }]);
-    assert.match(await page.textContent("#regroupSummary"), /SEALED · dock Relic courier → Escort/);
+    assert.match(await page.textContent("#commitRegroupSummary"), /SEALED · Dock & merge Relic courier into Escort/);
     await presentation(page);
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
@@ -180,13 +184,16 @@ test("own-ship context merge/transfer report ineligible geometry and unknown cou
     await page.evaluate(() => { Object.assign(window.__systemUI.state.camera, { x: 900002, y: 0, radius: 12 }); window.__systemUI.draw(); });
     await open("a-3");
     assert.equal(await page.locator('[role="menu"]').isVisible(), true, await page.evaluate(() => ({ picked: window.__systemUI.state.picked, markers: window.__systemUI.state.markers.filter(m => m.kind === "ship"), error: document.querySelector("#error").textContent })));
-    assert.equal(await page.getAttribute('[data-context-action="merge-into"]', "aria-disabled"), "true");
+    assert.match(await page.locator('[data-context-action="dock-merge"]').innerText(), /Dock & merge into/);
+    assert.equal(await page.getAttribute('[data-context-action="transfer-modules"]', "aria-disabled"), "true");
     await page.locator('[data-context-action="transfer-modules"]').focus();
     assert.match(await page.textContent('[role="menu"] small'), /Range > 1 km/);
     await page.keyboard.press("Escape");
     await open("a-2");
-    assert.equal(await page.getAttribute('[data-context-action="merge-into"]', "aria-disabled"), null);
+    assert.equal(await page.getAttribute('[data-context-action="dock-merge"]', "aria-disabled"), null);
     await page.click('[data-context-action="transfer-modules"]');
+    assert.equal(await page.locator("#planning").getAttribute("data-task"), "regroup");
+    assert.equal(await page.locator("#regroupClusters").isVisible(), true);
     const geometry = await page.evaluate(() => {
       const s = window.__systemUI.state, r = document.querySelector("#map").getBoundingClientRect();
       return [...document.querySelectorAll("#regroupClusters [data-cluster]")].map(el => { const b = el.getBoundingClientRect(); return { inside: b.left >= 0 && b.right <= innerWidth && b.top >= 0 && b.bottom <= innerHeight,
@@ -206,12 +213,15 @@ test("split seals exact physical IDs; selection clearing leaves its warning and 
     const { page, submissions, errors } = await fixture(browser);
     await drag(page, '#regroupClusters [data-source="a-1"]', "#regroupClusters .new-cluster");
     const expected = await draft(page);
-    await page.click("#clearSelection");
+    await clearMapSelection(page);
     assert.equal(await page.isVisible("#regroupClusters"), false);
-    assert.equal(await page.isVisible("#regroupDraft"), true);
-    await page.click("#undoRegroup"); await ready(page);
+    assert.equal(await page.isVisible("#shipCommandStrip"), false);
+    await page.click("#commitPhase");
+    await page.locator("#commitRegroup").waitFor();
+    await page.click("#commitUndoRegroup"); await ready(page);
     assert.deepEqual(await draft(page), []);
-    await page.selectOption("#mapObject", "a-1");
+    await findMapObject(page, "a-1");
+    await page.locator("#map").press("g");
     await drag(page, '#regroupClusters [data-source="a-1"]', "#regroupClusters .new-cluster");
     assert.deepEqual(await draft(page), expected);
     await page.click("#continueRemaining");

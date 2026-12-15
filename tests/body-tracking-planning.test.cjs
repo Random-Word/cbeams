@@ -1,14 +1,17 @@
 "use strict";
 const test = require("node:test"), assert = require("node:assert/strict");
 const S = require("../system-model.js"), B = require("../system-battle.js");
+const { deliverContact } = require("./helpers/delivered-contact.cjs");
+const Fleet = require("../fleet-intelligence.js");
 function world() {
-  const w = S.create(1573, 12, { rulesVersion: 19, relicCount: 1, victoryTarget: 1 });
+  const w = S.create(1573, 12, { rulesVersion: 21, relicCount: 1, victoryTarget: 1 });
   for (const side of ["a", "b"]) {
     const plan = S.observe(w, side).plan;
     plan.ships = [plan.ships[0]];
     plan.ships[0].modules = { drive: 2, sensor: 2, deceiver: 1, shield: 1, capture: 1 };
     S.deploy(w, side, plan);
   }
+  for (const ship of w.ships) ship.layer = 0;
   return w;
 }
 test("public body pointing tracks moving ephemerides without contacts or changing the deception effect", () => {
@@ -78,7 +81,8 @@ test("survey and capture readiness distinguish approach from operating without i
   assert.equal(r.speedLimit, 8); assert.equal(r.altitudeLimit, 160);
   assert.match(r.message, /Outside capture geometry.*not an ETA/);
   assert.equal(r.eta, undefined);
-  w.intel.a.fix = { kind: "body", bodyId };
+  Fleet.ensureSurvey(ship).bodyEvidence = { [bodyId]: { bodyId, status: "surveyed", epoch: 0 } };
+  S.applyCommands(w, "a", { groups: [{ shipIds: [ship.id], flight: { mode: "capture", bodyId } }] }, { assess: false });
   S.capture(w, 0);
   assert.equal(ship.extraction.status, "paused");
   assert.match(ship.extraction.action, /hardware is intact.*Approaching/);
@@ -93,7 +97,7 @@ test("navigation estimates explain missing weapon evidence; eligible designation
   const contact = { id: "navigation-track", ownerId: ship.id, kind: "track", layer: 0,
     x: ship.x + 1000, y: ship.y, vx: 0, vy: 0, epoch: 0, deliveredAt: 0,
     positionSigma: 10, velocitySigma: 1, sourceKey: "private-source" };
-  w.intel.a.contacts = [contact];
+  deliverContact(w, contact);
   let observed = S.observe(w, "a").contacts[0];
   assert.equal(observed.weaponEvidence.designationEligible, false);
   assert.deepEqual(observed.weaponEvidence.missing, ["two-weapon-ranging-observations-required"]);
@@ -103,9 +107,11 @@ test("navigation estimates explain missing weapon evidence; eligible designation
     laser: { mode: "track", targetId: contact.id, firePolicy: "eliminate", enabled: true } } }] };
   assert.equal(S.validateCommands(w, "a", command).targetSources[0].warning, "STANDING_TARGET_PENDING");
   Object.assign(contact, { observations: 3 });
+  deliverContact(w, contact);
   observed = S.observe(w, "a").contacts[0];
   assert.equal(observed.weaponEvidence.designationEligible, true);
   assert.ok(S.validateCommands(w, "a", command).valid);
   delete contact.observations;
+  deliverContact(w, contact);
   assert.equal(S.validateCommands(w, "a", command).targetSources[0].warning, "STANDING_TARGET_PENDING");
 });

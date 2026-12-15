@@ -1,5 +1,5 @@
 "use strict";
-const { launch } = require("./helpers/browser.cjs");
+const { launch, clearMapSelection } = require("./helpers/browser.cjs");
 const test = require("node:test"), assert = require("node:assert/strict");
 const fs = require("node:fs/promises"), path = require("node:path");
 const { createGameServer } = require("../game-server.cjs"), Catalogue = require("../fleet-catalogue.js");
@@ -11,7 +11,7 @@ let chromium;
 try { ({ chromium } = require(process.env.PLAYWRIGHT || "playwright")); }
 catch (error) { if (error.code !== "MODULE_NOT_FOUND") throw error; }
 
-test("1920x1080 public examples require explicit pointer/keyboard load, undo and edit normally, then disappear at deployment",
+test("1920x1080 doctrines load on explicit pointer or keyboard selection and remain editable until deployment",
   { skip: !chromium, timeout: 60000 }, async () => {
     const root = path.resolve(".test-work", "fleet-catalogue-125");
     await fs.mkdir(root, { recursive: true });
@@ -48,11 +48,13 @@ test("1920x1080 public examples require explicit pointer/keyboard load, undo and
       const capture = async name => {
         const geometry = await page.evaluate(() => {
           const rect = selector => {
-            const element = document.querySelector(selector), r = element.getBoundingClientRect();
+            const element = document.querySelector(selector);
+            if (!element) return null;
+            const r = element.getBoundingClientRect();
             return element.checkVisibility() ? { x: r.x, y: r.y, width: r.width, height: r.height, right: r.right, bottom: r.bottom } : null;
           };
-          return { planner: rect(".planner"), catalogue: rect("#fleetExamples"), budget: rect("#budget"), deploy: rect("#deploy"),
-            load: rect("#loadFleetExample"), viewport: { width: innerWidth, height: innerHeight },
+          return { planner: rect(".planner"), catalogue: rect("#assemblyDoctrine-combobox"), budget: rect("#budget"), deploy: rect("#deploy"),
+            viewport: { width: innerWidth, height: innerHeight },
             overflow: document.documentElement.scrollWidth > innerWidth, toolbarRows: document.querySelectorAll('[role="toolbar"]').length };
         });
         assert.equal(geometry.overflow, false);
@@ -66,26 +68,20 @@ test("1920x1080 public examples require explicit pointer/keyboard load, undo and
       assert.match(await page.textContent("#budget"), /125 \/ 125 pts.*0 left/);
       await page.locator('#deploy[aria-disabled="false"]').waitFor();
       await capture("assembly-125-starter");
-      await page.click("#setupOptions > summary"); await page.click('[data-open-dialog="scenarioDialog"]');
-      await page.click("#fleetExamples > summary");
-      await page.locator("#fleetExample").focus();
-      assert.equal(await ships(), starter, "Opening/focusing never chooses hardware.");
-      await page.selectOption("#fleetExample", Catalogue.examples[0].id);
-      assert.equal(await ships(), starter, "Choosing a reference is not loading or ordering.");
+      const chooser = page.locator("#assemblyDoctrine-combobox");
+      const entries = Catalogue.index(require("../system-model.js").COSTS, 125);
+      const pointerExample = Catalogue.get(entries.find(row => row.id !== keyboardExample.id).id);
+      await chooser.click();
+      await chooser.press("ArrowDown");
+      assert.equal(await ships(), starter, "Opening and browsing never choose hardware.");
       assert.deepEqual(mutations, []);
-      await page.click("#loadFleetExample");
+      await page.getByRole("option", { name: new RegExp(pointerExample.name) }).click();
       assert.match(await page.textContent("#budget"), /125 \/ 125 pts.*0 left/);
-      assert.equal((await JSON.parse(await ships())).length, shipCount(Catalogue.examples[0]));
+      assert.equal(JSON.parse(await ships()).length, shipCount(pointerExample));
       assert.deepEqual(mutations, [], "Loading is a local editable proposal, not deployment.");
       await page.click("#undoFleet"); assert.equal(await ships(), starter);
-      await page.click("#setupOptions > summary"); await page.click('[data-open-dialog="scenarioDialog"]');
-      await page.click("#fleetExamples > summary");
-      const select = page.locator("#fleetExample-combobox");
-      await select.focus(); await page.keyboard.type(keyboardExample.name.split(" ")[0]); await page.keyboard.press("Enter");
-      await page.waitForFunction(id => document.getElementById("fleetExample").value === id, keyboardExample.id);
-      const beforeKeyboardLoad = await ships();
-      await page.locator("#loadFleetExample").focus();
-      assert.equal(await ships(), beforeKeyboardLoad, "Focus never loads.");
+      await chooser.focus(); await page.keyboard.type(keyboardExample.name.split(" ")[0]);
+      assert.equal(await ships(), starter, "Typeahead only browses.");
       await page.keyboard.press("Enter");
       assert.equal(JSON.parse(await ships()).length, shipCount(keyboardExample));
       assert.deepEqual(JSON.parse(await ships()).map(ship => ship.modules), keyboardExample.ships.flatMap(ship =>
@@ -105,7 +101,7 @@ test("1920x1080 public examples require explicit pointer/keyboard load, undo and
       assert.equal(await page.locator("#deploy").isDisabled(), true);
       assert.equal(await page.locator("#deploymentIssues").isVisible(), true);
       assert.match(await page.locator("#deploy").getAttribute("aria-description"), /Spend 1 remaining point/);
-      assert.equal(await page.locator("#fleetExamples").getAttribute("open"), null, "Warning is not inside the closed examples disclosure.");
+      assert.equal(await chooser.getAttribute("aria-expanded"), "false", "Warning is not inside the closed doctrine picker.");
       assert.equal(await page.locator('[data-cluster="a-1"]').evaluate(element => element.classList.contains("chosen")), true);
       assert.deepEqual(mutations, []);
       await capture("assembly-125-custom-edit");
@@ -117,13 +113,13 @@ test("1920x1080 public examples require explicit pointer/keyboard load, undo and
       const opponent = await call("b"); await call("b", "deploy", { plan: opponent.plan });
       await page.click("#deploy");
       await page.waitForFunction(() => window.__systemUI.state.view?.phase === "planning" && !window.__systemUI.state.busy);
-      assert.equal(await page.locator("#fleetExamples").isVisible(), false);
+      assert.equal(await chooser.isVisible(), false);
       assert.equal(await page.locator("#deployment").isVisible(), false);
       const own = await call("a");
       assert.equal(own.own.length, shipCount(keyboardExample));
       assert.equal(own.own[0].modules.drive, keyboardExample.ships[0].modules.drive);
       assert.ok(own.own.every(ship => ship.flight.mode === "coast"));
-      if (await page.locator("#clearSelection").isVisible()) await page.click("#clearSelection");
+      await clearMapSelection(page);
       assert.equal(await page.locator(".planner").isVisible(), false);
       await capture("planning-no-catalogue");
       assert.deepEqual(mutations.filter(action => action !== "preview"), ["deploy"]);
@@ -131,7 +127,7 @@ test("1920x1080 public examples require explicit pointer/keyboard load, undo and
       await fs.writeFile(path.join(root, "browser-acceptance.json"), JSON.stringify({
         viewport: { width: 1920, height: 1080 }, profileBudget: own.rules.budget,
         buildId: own.buildId, matchId: made.matchId, runtimeSourceId: made.runtimeSourceId,
-        pointerLoad: Catalogue.examples[0].id, keyboardLoad: keyboardExample.id,
+        pointerLoad: pointerExample.id, keyboardLoad: keyboardExample.id,
         rejectedCustomFleetCost: 124, deployedFleetCost: 125, postCalls: mutations, explicitMutations: mutations.filter(action => action !== "preview"), errors, measurements,
       }, null, 2));
     } finally {
@@ -228,38 +224,33 @@ test("assembly-local doctrine picker filters budgets, explicitly loads by pointe
         try {
           await page.addInitScript(player => {
             localStorage.setItem("cbeams-system-player", JSON.stringify(player));
-            localStorage.setItem("cbeams-new-game", JSON.stringify({ pointsBudget: 200, fleetExample: "mirage-200" }));
           }, { ...made.players.a, matchId: made.matchId, url });
           await page.goto(url + "/system.html");
           await page.waitForFunction(() => window.__systemUI?.state.view?.phase === "deployment" && !window.__systemUI.state.busy);
           const before = await page.evaluate(() => JSON.stringify(window.__systemUI.state.plan.ships));
           const entries = Catalogue.index(require("../system-model.js").COSTS, budget);
-          assert.equal(await page.inputValue("#fleetExample"), "mirage-200",
-            "Saved setup doctrine restores after its budget-specific options exist.");
+          assert.equal(await page.locator("#scenarioDialog #fleetExamples").count(), 0);
           assert.deepEqual(await page.locator("#assemblyDoctrine option").evaluateAll(options => options.map(o => o.value).filter(Boolean)),
             entries.map(row => row.id));
           const chooser = page.locator("#assemblyDoctrine-combobox");
           if (!entries.length) {
             assert.match(await chooser.textContent(), /Fitted proposal/);
-            assert.equal(await page.locator("#loadAssemblyDoctrine").getAttribute("aria-disabled"), "true");
-            await page.locator("#loadAssemblyDoctrine").focus(); await page.keyboard.press("Enter");
+            assert.equal(await chooser.getAttribute("aria-disabled"), "true");
+            await chooser.press("Enter");
             assert.equal(await page.evaluate(() => JSON.stringify(window.__systemUI.state.plan.ships)), before);
           } else {
             const id = budget === 300 ? "mirage-300" : budget === 125 ? "whisper-125" : `mirage-${budget}`;
             const design = Catalogue.get(id);
             await chooser.click();
             await page.screenshot({ path: path.join(root, `assembly-${budget}-picker.png`) });
+            const option = page.locator('[role="listbox"]:visible [role="option"]').filter({ hasText: design.name });
+            await option.hover();
+            assert.notEqual(await option.getAttribute("data-tip"), null);
+            assert.equal(await page.evaluate(() => JSON.stringify(window.__systemUI.state.plan.ships)), before, "Browsing does not replace the draft.");
             if (budget === 200) {
               await page.keyboard.type(design.name.split(" ")[0]); await page.keyboard.press("Enter");
-            } else await page.locator('[role="listbox"]:visible [role="option"]').filter({ hasText: design.name }).click();
-            assert.equal(await page.evaluate(() => JSON.stringify(window.__systemUI.state.plan.ships)), before, "Choosing never replaces the draft.");
-            await page.locator("#doctrineHelp").focus();
-            assert.match(await page.locator("#doctrineHelp").getAttribute("aria-description"), new RegExp(design.role.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+            } else await option.click();
             assert.ok(!(await page.textContent("#deployment")).includes(design.purpose), "Tactical prose is help, never a subtitle.");
-            await page.screenshot({ path: path.join(root, `assembly-${budget}-help.png`) });
-            if (budget === 200) {
-              await page.locator("#loadAssemblyDoctrine").focus(); await page.keyboard.press("Enter");
-            } else await page.click("#loadAssemblyDoctrine");
             assert.deepEqual(await page.evaluate(() => window.__systemUI.state.plan.ships.map(s => s.modules)),
               design.ships.flatMap(s => Array.from({ length: s.count }, () => s.modules)));
             assert.match(await page.textContent("#budget"), new RegExp(`${budget} / ${budget} pts.*0 left`));
@@ -270,14 +261,12 @@ test("assembly-local doctrine picker filters budgets, explicitly loads by pointe
           }
           const geometry = await page.evaluate(() => {
             const rect = id => { const r = document.querySelector(id).getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; };
-            return { panel: rect(".planner"), picker: rect(".fleet-doctrine-picker"),
-              load: rect("#loadAssemblyDoctrine"), help: rect("#doctrineHelp"),
+            return { panel: rect(".planner"), picker: rect("#assemblyDoctrine-combobox"),
               overflow: document.documentElement.scrollWidth > innerWidth };
           });
           assert.equal(geometry.overflow, false);
           assert.ok(geometry.panel.height <= 160 && geometry.panel.width === 340);
-          assert.ok(geometry.load.width >= 28 && geometry.load.height >= 28);
-          assert.ok(geometry.help.width >= 28 && geometry.help.height >= 28);
+          assert.ok(geometry.picker.width >= 28 && geometry.picker.height >= 28);
           measurements.push({ budget, ...geometry });
           if (!entries.length) await page.screenshot({ path: path.join(root, `assembly-${budget}-fitted.png`) });
           assert.deepEqual(mutations, [], "Reference, load and undo do not mutate the match.");

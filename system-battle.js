@@ -10,8 +10,7 @@ const Fleet = require("./fleet-intelligence.js");
 const EndConditions = require("./end-conditions.js");
 const FireControlFeedback = require("./fire-control-feedback.js");
 const battles = new WeakMap();
-const legacyReceiptTypes = new Set(["kill", "blast", "module-destroyed", "surface-absorbed", "fire", "fire-withheld", "target-unresolved", "engaged-interposer", "shield", "damage", "light-received", "drive-burnout"]);
-const strikeReceiptTypes = new Set([...legacyReceiptTypes, "warhead-armed", "warhead-fuse-miss"]);
+const strikeReceiptTypes = new Set(["kill", "blast", "module-destroyed", "surface-absorbed", "fire", "fire-withheld", "target-unresolved", "engaged-interposer", "shield", "damage", "light-received", "drive-burnout", "warhead-armed", "warhead-fuse-miss"]);
 // Read-only live replay observer (replay-live-hooks.cjs); see system-model.js.
 const liveReplay = (w, method, ...args) => globalThis[Symbol.for("cbeams.liveReplayHooks")]?.dispatch(w, method, ...args);
 function guidanceShip(ship, S, detach = true) {
@@ -67,7 +66,7 @@ function groupSpec(ship, S, templates, origin) {
   const team = ship.side === "a" ? "friendly" : "enemy";
   const body = S.clone(templates.find(body => body.team === team));
   Object.assign(body, { id: ship.id, hullMass: ship.hullMass, signature: ship.signature, radius: ship.radius,
-    layer: S.Space.layer(ship), layerSegment: ship.layerSegment ?? 0, x: ship.x, y: ship.y, vx: ship.vx, vy: ship.vy,
+    layer: S.Space.layer(ship), layerSegment: ship.layerSegment ?? 0, x: ship.x, y: ship.y, vx: ship.vx, vy: ship.vy, heading: ship.heading ?? 0,
     alive: ship.alive !== false, modules: ship.inventory.map(physicalModule),
     receiverIdentityCounters: S.clone(ship.receiverIdentityCounters ?? { contacts: 0, observations: 0, scans: 0 }),
     orders: S.clone(ship.systems), controller: { type: "coast", cadence: 0.05, parameters: {} },
@@ -96,21 +95,20 @@ function makeConfig(w, S, { seedModuleHistories = true } = {}) {
   Object.assign(config, S.SENSOR, {
     seed: w.seed, hazardSeed: S.hazardSeed(w), duration: 300, dt: 0.05, sampleInterval: 0.5,
     weaponsFreeAt: 0, ownShieldBlocksFire: true, moduleGroups: true });
-  if (S.rulesFor(w).version >= 15) config.bearingAssociation = "scan-rate-v1";
+  config.bearingAssociation = "scan-rate-v1";
   const rulesVersion = w.rules?.version ?? w.rulesVersion;
   const radio = w.fleetRadio ||= { pending: [], published: {} };
   radio.originIds ||= [];
   for (const id of w.ships.map(h => h.id).sort()) if (!radio.originIds.includes(id)) radio.originIds.push(id);
   config.observationOriginIds = radio.originIds;
-  if (rulesVersion >= 19) config.rulesVersion = rulesVersion;
-  if (rulesVersion >= 20) {
+  config.rulesVersion = rulesVersion;
+  {
     Fleet.settleBubbles(w);
     config.contactBubbles = Bubbles.copy({ ...w.contactBubbles, groups: [] });
     config.bubbleEpoch = 0;
   }
-  // Rules v18 spectral signatures switch on the world's stored rules version only.
-  if (S.spectral?.(w)) config.spectralLaw = S.matchLaw(w).spectralLaw.id;
-  if (S.fusePolicy?.(w)) config.fusePolicy = S.fusePolicy(w);
+  config.spectralLaw = S.matchLaw().spectralLaw.id;
+  config.fusePolicy = S.matchLaw().defaultFusePolicy;
   const templates = S.clone(config.bodies); config.bodies = [];
   const pictures = new Set();
   config.contactSeeds = [];
@@ -141,8 +139,6 @@ function makeConfig(w, S, { seedModuleHistories = true } = {}) {
   }
   config.emissionEvents = (w.emissionEvents || []).map(e => ({ ...S.clone(e),
     team: e.side === "a" ? "friendly" : "enemy" }));
-  for (const team of ["friendly", "enemy"]) config.friendlyKnowledgeByTeam[team] = config.bodies.filter(b => b.team === team)
-    .map(b => ({ id: b.id, layer: b.layer, x: b.x, y: b.y, vx: b.vx, vy: b.vy, radius: b.radius, epoch: w.time }));
   config.engagementOrders = {};
   const detached = S.clone(config);
   if (seedModuleHistories) detached.moduleHistories = entryModuleHistories(w, S);
@@ -159,38 +155,42 @@ async function buildRunner(w, S, runnerCheckpoint = w.engagement.runnerCheckpoin
       { code: "SAVE_RUNNER_MISSING" });
   const engagement = w.engagement, control = {
     flights: runnerCheckpoint?.control?.flights || flights(w, S), trace: {} };
-  if (S.matchLaw(w).spectralLaw.automaticAllocation) {
-    const working = new Map();
-    control.captureEmission = id => working.get(id) || 0;
-    control.refreshCapture = () => {
-      working.clear();
-      for (const ship of w.ships) {
-        let n = 0;
-        for (const m of ship.inventory) if (m.type === "capture" && m.hp > 0 && m.captureState?.extraction?.active) n++;
-        if (n) for (const m of ship.inventory)
-          if (m.type === "capture" && m.hp > 0 && m.captureState?.extraction?.active)
-            working.set(m.id, S.RULES.extractionStrength / n);
-      }
-    };
-    control.refreshCapture();
-  }
+  const working = new Map();
+  control.captureEmission = id => working.get(id) || 0;
+  control.refreshCapture = () => {
+    working.clear();
+    for (const ship of w.ships) {
+      let n = 0;
+      for (const m of ship.inventory) if (m.type === "capture" && m.hp > 0 && m.captureState?.extraction?.active) n++;
+      if (n) for (const m of ship.inventory)
+        if (m.type === "capture" && m.hp > 0 && m.captureState?.extraction?.active)
+          working.set(m.id, S.RULES.extractionStrength / n);
+    }
+  };
+  control.refreshCapture();
   const origin = engagement.originTime;
-  function transition(body, from, localTime, crashOnly = false) {
+  function transition(body, from, localTime, crashOnly = false, emissions, fromTime) {
     const policy = control.flights[body.id], time = engagement.originTime + localTime;
-    if (policy.flight.mode !== "translate" && policy.flight.mode !== "crash-translate") delete body.translationFailure;
     if (policy.hold || policy.station) return null;
+    const spool = policy.progress?.breachSpool;
     const ship = { ...body, inventory: body.modules, flight: policy.flight,
       friendlyArrival: policy.ship?.friendlyArrival, cargoGuidance: policy.cargoGuidance,
       flightProgress: policy.progress, interceptPlan: policy.interceptPlan, carryingRelic: policy.carryingRelic,
+      translationFailure: policy.translationFailure,
       captureReceipts: policy.captureReceipts, captureLegCompletion: policy.captureLegCompletion, flightRevision: policy.flightRevision };
-    const result = S.transitionShip(ship, from, time, w.bodies, policy.contacts, policy.fix, crashOnly);
+    const result = S.transitionShip(ship, from, time, w.bodies, policy.contacts, policy.fix, crashOnly,
+      emissions, fromTime + origin, origin);
     policy.progress = ship.flightProgress;
-    if (ship.translationFailure) body.translationFailure = ship.translationFailure;
+    policy.interceptPlan = ship.interceptPlan;
+    body.translationFailure = policy.translationFailure = ship.translationFailure;
+    if (policy.progress && (result || spool !== policy.progress.breachSpool)) {
+      body.nextGuidance = localTime;
+      (control.trace[body.id] ||= []).push({ time, progress: S.clone(policy.progress) });
+    }
     if (!result) return null;
     Object.assign(body, { x: ship.x, y: ship.y, vx: ship.vx, vy: ship.vy,
       alive: ship.alive, hullMass: ship.hullMass, signature: ship.signature, radius: ship.radius,
       layer: ship.layer, layerSegment: ship.layerSegment, lastTranslation: result });
-    if (policy.progress) (control.trace[body.id] ||= []).push({ time, progress: S.clone(policy.progress) });
     return result;
   }
   const poseAt = S.publicEphemeris(w.bodies), obstacleEpochs = new Map();
@@ -211,11 +211,11 @@ async function buildRunner(w, S, runnerCheckpoint = w.engagement.runnerCheckpoin
     return epoch.get(end);
   };
   const guidanceContext = { ...S,
-    law: S.matchLaw(w),
+    law: S.matchLaw(),
     receiverLocalContacts: true,
     guidanceCadence: .05,
     SENSOR: { ...S.SENSOR, ...laserConfig(engagement.config),
-      proximityRange: engagement.config.proximityRange, blastRadius: engagement.config.blastRadius,
+      proximityRange: S.SENSOR.proximityRange, blastRadius: engagement.config.blastRadius,
       fusePolicy: engagement.config.fusePolicy ?? null } };
   const stationTarget = {}, stationForce = {}, stationPose = {};
   function guidedFlight(body) {
@@ -224,83 +224,70 @@ async function buildRunner(w, S, runnerCheckpoint = w.engagement.runnerCheckpoin
     return policy?.flight?.mode === "sequence" ?
       policy.flight.legs[policy.progress?.index ?? 0] : policy?.flight;
   }
-  const deliveredScopes = new WeakMap(), receiverJoinMemos = new Map();
   const bubbleContactReads = new WeakMap();
   const emptyBubbleContacts = ContactTargeting.markBubbleScoped(Object.freeze([]));
-  const bubbleReads = S.rulesFor(w).version >= 20;
-  function deliveredContacts(body, contacts, at, revision, firstTrack = false) {
-    if (bubbleReads) {
-      const policy = control.flights[body.id], source = policy?.contacts || [];
-      let scope = bubbleContactReads.get(source);
-      if (!scope) bubbleContactReads.set(source, scope = { union: null, firstByLayer: new Map() });
-      let union = scope.union;
-      const cacheHit = union && union.native === contacts && at >= union.at && at + engagement.originTime < union.until &&
-        (!revision || union.token === revision && union.revision === revision.revision);
-      let list;
-      if (cacheHit) {
-        list = union.contacts;
-      } else {
-        const byId = new Map();
-        let until = Infinity;
-        const originAt = at + engagement.originTime;
-        for (let i = 0; i < source.length; i++) {
-          const q = source[i];
-          if (!(q.deliveredAt <= originAt)) {
-            if (q.deliveredAt > originAt) until = Math.min(until, q.deliveredAt);
-            continue;
-          }
-          byId.set(q.id, q);
-        }
-        for (let i = 0; i < contacts.length; i++) {
-          const q = contacts[i];
-          if (q.mergedInto) continue;
-          const old = byId.get(q.id);
-          if (!old || Combat.contactEvidenceEpoch(q) >= Combat.contactEvidenceEpoch(old)) byId.set(q.id, q);
-        }
-        list = ContactTargeting.markBubbleScoped([...byId.values()]);
-        if (revision) {
-          scope.union = union = { token: revision, revision: revision.revision, native: contacts, at, until, contacts: list };
-          scope.firstByLayer.clear();
-        }
-      }
-      if (firstTrack) {
-        const layer = body.layer ?? 0;
-        if (revision && scope.firstByLayer.has(layer)) return scope.firstByLayer.get(layer);
-        let found = null;
-        for (let i = 0; i < list.length; i++) {
-          const q = list[i];
-          if (!q.mergedInto && q.kind === "track" && (q.layer ?? 0) === layer) { found = q; break; }
-        }
-        const res = found ? ContactTargeting.markBubbleScoped([found]) : emptyBubbleContacts;
-        if (revision) scope.firstByLayer.set(layer, res);
-        return res;
-      }
-      return list;
-    }
-    // The current receiver-scoped projection is refreshed by SYSTEM settlement.
-    const source = control.flights[body.id]?.contacts || [];
-    if (!deliveredScopes.has(source)) deliveredScopes.set(source, new Map());
-    const scopes = deliveredScopes.get(source);
-    if (!scopes.has(body.id)) scopes.set(body.id, {
-      delivered: source.filter(c => c.ownerId === body.id),
-      memo: receiverJoinMemos.get(body.id) ||
-        receiverJoinMemos.set(body.id, { receiverId: body.id, pairs: new WeakMap() }).get(body.id),
-    });
-    const scope = scopes.get(body.id);
-    const cached = scope.current;
-    if (revision && cached?.revision === revision.revision && cached.token === revision &&
-        cached.native === contacts && at >= cached.at && at < cached.until) return cached.contacts;
-    const result = Combat.mergeDeliveredContacts(body, contacts, scope.delivered, at, scope.memo);
-    if (revision) {
+  function deliveredContacts(body, contacts, at, revision, autoOnly = false) {
+    const policy = control.flights[body.id], source = policy?.contacts || [];
+    let scope = bubbleContactReads.get(source);
+    if (!scope) bubbleContactReads.set(source, scope = { union: null, autoByLayer: new Map() });
+    let union = scope.union;
+    const cacheHit = union && union.native === contacts && at >= union.at && at + engagement.originTime < union.until &&
+      (!revision || union.token === revision && union.revision === revision.revision);
+    let list, quarantined = false;
+    if (cacheHit) {
+      list = union.contacts;
+    } else {
+      const byId = new Map();
       let until = Infinity;
-      for (const list of [contacts, scope.delivered]) for (const contact of list)
-        if (contact.deliveredAt > at) until = Math.min(until, contact.deliveredAt);
-      scope.current = { token: revision, revision: revision.revision, native: contacts, contacts: result, at, until };
+      const originAt = at + engagement.originTime;
+      for (let i = 0; i < source.length; i++) {
+        const q = source[i];
+        if (!(q.deliveredAt <= originAt)) {
+          if (q.deliveredAt > originAt) until = Math.min(until, q.deliveredAt);
+          continue;
+        }
+        quarantined ||= !!q._fusionExcluded;
+        if (!q.supersededBy) byId.set(q.id, q);
+      }
+      for (let i = 0; i < contacts.length; i++) {
+        const q = contacts[i];
+        if (q.mergedInto || q.supersededBy) { byId.delete(q.id); continue; }
+        quarantined ||= !!q._fusionExcluded;
+        const old = byId.get(q.id);
+        if (!old || !!q._fusionExcluded !== !!old._fusionExcluded ||
+            Combat.contactEvidenceEpoch(q) >= Combat.contactEvidenceEpoch(old)) byId.set(q.id, q);
+      }
+      list = ContactTargeting.markBubbleScoped([...byId.values()]);
+      if (revision) {
+        scope.union = union = { token: revision, revision: revision.revision, native: contacts, at, until,
+          contacts: list, local: quarantined ? new Map() : null };
+        scope.autoByLayer.clear();
+      }
     }
-    return result;
+    if (autoOnly) {
+      const layer = body.layer ?? 0;
+      const cached = revision && scope.autoByLayer.get(layer);
+      if (cached && at < cached.until) return cached.contacts;
+      let found, until = Infinity;
+      for (let i = 0; i < list.length; i++) {
+        const q = list[i];
+        const start = ContactTargeting.autoTrackStart(q, layer);
+        if (start > at) until = Math.min(until, start);
+        else if (ContactTargeting.preferAutoTrack(q, found, layer, at)) found = q;
+      }
+      const res = found ? ContactTargeting.markBubbleScoped([found]) : emptyBubbleContacts;
+      // The pointing gate rechecks expiry; once the freshest row expires so have all older rows.
+      if (revision) scope.autoByLayer.set(layer, { contacts: res, until });
+      return res;
+    }
+    if (!cacheHit && !revision) return quarantined ?
+      ContactTargeting.markBubbleScoped(list.filter(q => Fleet.passiveVisible(body, q))) : list;
+    if (!union?.local) return list;
+    if (!union.local.has(body.id))
+      union.local.set(body.id, ContactTargeting.markBubbleScoped(list.filter(q => Fleet.passiveVisible(body, q))));
+    return union.local.get(body.id);
   }
   const initialShipById = new Map((engagement.initialShips || []).map(s => [s.id, s]));
-  const receiptTypes = engagement.config.fusePolicy === "strike-armed-v1" ? strikeReceiptTypes : legacyReceiptTypes;
   let reconstructing = !!runnerCheckpoint;
   const runner = Combat.createInteractiveRun(runnerCheckpoint || engagement.config.moduleHistories ? engagement.config :
     { ...engagement.config, moduleHistories: entryModuleHistories(w, S) }, {
@@ -310,7 +297,7 @@ async function buildRunner(w, S, runnerCheckpoint = w.engagement.runnerCheckpoin
       { terminalAt: engagement.physicalTerminalAt - origin } : {}),
     restoreCheckpoint: runnerCheckpoint?.runner,
     captureEmission: control.captureEmission,
-    beamRange: S.RULES.engagementRange, retainContacts: true, eventTypes: receiptTypes, frameHistory: false,
+    beamRange: S.RULES.engagementRange, retainContacts: true, eventTypes: strikeReceiptTypes, frameHistory: false,
     retainContact: (body, contact) => Combat.contactIsTarget(contact, control.flights[body.id]?.flight),
     publishDiagnostics: false, scopedFrames: true, settlementFrames: true, onOperatorAlarm: alarm => S.operatorAlarm?.(w, alarm),
     truthEnabled: () => !reconstructing && !!S.truthObserver?.(w),
@@ -335,7 +322,7 @@ async function buildRunner(w, S, runnerCheckpoint = w.engagement.runnerCheckpoin
     },
     deliveredContacts,
     guidanceUsesOwnedModules: true,
-    guidanceAcceptsBubbleContacts: bubbleReads,
+    guidanceAcceptsBubbleContacts: true,
     guidanceUsesContacts: body => {
       const flight = guidedFlight(body);
       return !flight || S.navigationUsesContacts(flight);
@@ -384,9 +371,11 @@ async function buildRunner(w, S, runnerCheckpoint = w.engagement.runnerCheckpoin
       const flight = policy.hold || policy.flight, time = engagement.originTime + packet.time;
       const contacts = [];
       if (S.navigationUsesContacts(flight)) {
-        const local = bubbleReads && ContactTargeting.isBubbleScoped(packet.tracks) ?
+        const local = ContactTargeting.isBubbleScoped(packet.tracks) ?
           packet.tracks : deliveredContacts(packet.own, packet.tracks, packet.time);
-        for (let i = 0; i < local.length; i++) if (S.Space.sameLayer(ship, local[i])) contacts.push(local[i]);
+        const leg = guidedFlight(packet.own);
+        for (let i = 0; i < local.length; i++) if (S.Space.sameLayer(ship, local[i]) ||
+          leg?.mode === "breach-intercept" && S.Space.layer(local[i]) === leg.toLayer) contacts.push(local[i]);
         const contactIds = new Set();
         for (let i = 0; i < contacts.length; i++) contactIds.add(contacts[i].id);
         for (let i = 0; i < policy.contacts.length; i++) {
@@ -395,7 +384,7 @@ async function buildRunner(w, S, runnerCheckpoint = w.engagement.runnerCheckpoin
             contacts.push(old); contactIds.add(old.id);
           }
         }
-        if (bubbleReads) ContactTargeting.markBubbleScoped(contacts);
+        ContactTargeting.markBubbleScoped(contacts);
       }
       const before = policy.progress ? `${policy.progress.index}:${policy.progress.status}` : "";
       const force = S.navigation(ship, flight, w.bodies, time, contacts, policy.fix, guidanceContext);
@@ -408,17 +397,23 @@ async function buildRunner(w, S, runnerCheckpoint = w.engagement.runnerCheckpoin
       // Receipt-only handoff. Its measurement epoch stays in SYSTEM time, unlike the native fuse clocks.
       if (armingEvidence) delete fuse.arming.pendingEvidence;
       const command = { fx: force.x, fy: force.y, mode: `system-${flight.mode}`, ...(force.emergencyPower ? { emergencyPower: true } : {}),
-        ...(engagement.config.fusePolicy === "strike-armed-v1" ? { arming: fuse?.arming ?
-          { ...fuse.arming, startedAt: fuse.arming.startedAt - engagement.originTime,
-            armedAt: fuse.arming.armedAt - engagement.originTime } : null } : {}),
+        arming: fuse?.arming ? { ...fuse.arming, startedAt: fuse.arming.startedAt - engagement.originTime,
+          armedAt: fuse.arming.armedAt - engagement.originTime } : null,
         ...(fuse?.fuseRadius !== undefined ? { fuseRadius: fuse.fuseRadius } : {}),
         ...(fuse?.at !== undefined ? { fuse: { at: Math.min(packet.time + packet.controller.cadence,
           Math.max(packet.time, fuse.at - engagement.originTime)), estimatedMiss: fuse.estimatedMiss } } : {}) };
       if (armingEvidence) command.armingEvidence = armingEvidence;
       return command;
     },
-    transitionBody: transition,
+    transitionBody: (body, from, time, emissions, fromTime) => transition(body, from, time, false, emissions, fromTime),
+    breachPartialMotion: (body, from, time, emissions, fromTime) => {
+      if (control.flights[body.id]?.progress?.breachSpool) transition(body, from, time, false, emissions, fromTime);
+    },
     immediateTransitionBody: (body, time) => transition(body, body, time, true),
+    transitionDeadline: body => {
+      const spool = control.flights[body.id]?.progress?.breachSpool;
+      return spool ? spool.startedAt + S.Physical.BREACH_SPOOL_SECONDS - origin : Infinity;
+    },
   });
   const chunk = await runner.start();
   if (runnerCheckpoint) {
@@ -439,40 +434,19 @@ async function buildRunner(w, S, runnerCheckpoint = w.engagement.runnerCheckpoin
 function flights(w, S) {
   // Guidance reads contacts without mutating them. One detached side snapshot
   // avoids copying the same delivered history into every hull at each epoch.
-  const contacts = S.rulesFor(w).version >= 20 ? null : Object.fromEntries(["a", "b"].map(side => {
-    const byOwner = new Map(), ordered = [];
-    function retain(owner, c) {
-      let byId = byOwner.get(owner);
-      if (!byId) byOwner.set(owner, byId = new Map());
-      const index = byId.get(c.id), old = index === undefined ? undefined : ordered[index];
-      if (index === undefined) { byId.set(c.id, ordered.length); ordered.push(c); }
-      else if (Combat.contactEvidenceEpoch(c) >= Combat.contactEvidenceEpoch(old)) ordered[index] = c;
-    }
-    for (const c of w.intel[side].contacts) {
-      let byId = byOwner.get(c.ownerId);
-      if (!byId) byOwner.set(c.ownerId, byId = new Map());
-      const index = byId.get(c.id);
-      if (index === undefined) { byId.set(c.id, ordered.length); ordered.push(c); }
-      else ordered[index] = c;
-    }
-    for (const ship of w.ships.filter(s => s.side === side)) for (const c of S.receiverCombatContacts(ship, [], w.time)) {
-      retain(ship.id, c);
-    }
-    return [side, Combat.copyPublication(ordered, () => false)];
-  }));
   const bubbleContacts = new Map();
   return Object.fromEntries(w.ships.map(s => {
     const picture = Fleet.contactsOf(s);
-    if (!contacts && !bubbleContacts.has(picture))
+    if (!bubbleContacts.has(picture))
       bubbleContacts.set(picture, Object.values(picture || {}).filter(q => !q.mergedInto && !q.supersededBy));
-    const local = contacts ? S.guidanceContacts(w, s, contacts[s.side]) : bubbleContacts.get(picture);
+    const local = bubbleContacts.get(picture);
     const cargoGuidance = S.cargoGuidance(s, w.time);
     return [s.id, { flight: s.flight, fix: w.intel[s.side].fix,
-    ...(!contacts ? { contactEpoch: w.time } : {}),
+    contactEpoch: w.time,
     ...(cargoGuidance ? { cargoGuidance } : {}), contacts: local, progress: s.flightProgress ? S.clone(s.flightProgress) : null,
     systems: s.systems, inventory: s.inventory,
     interceptPlan: s.interceptPlan ? S.clone(s.interceptPlan) : null,
-    carryingRelic: !!S.carriedRelic(w, s), captureReceipts: S.clone(s.captureReceipts || []),
+    carryingRelic: !!S.carriedRelic(w, s), captureReceipts: S.clone(s.captureReceipts || []), translationFailure: s.translationFailure,
     captureLegCompletion: s.captureLegCompletion,
     flightRevision: s.flightRevision ?? 0, docking: s.docking ? S.clone(s.docking) : null,
     hold: PatternFlight.waiting(s), station: PatternFlight.installedStation(s, s.flight), ship: guidanceShip(s, S, false) }];
@@ -532,12 +506,13 @@ async function advance(w, S, seconds, captains, continuation) {
   // Running the entire requested turn first discarded future state on an early
   // decision, forcing an increasingly expensive full engagement replay next turn.
   const end = S.executionEnd ? S.executionEnd(w, seconds) : startTime + seconds;
-  while (w.time < end - 1e-8 && !causes.length) {
+  while (w.time < Math.min(end, S.nextPlanningStop?.(w) ?? Infinity) - 1e-8 && !causes.length) {
     await new Promise(resolve => setImmediate(resolve));
     const stepStart = w.time;
     const latticeOrigin = w.engagement.startTime;
     const nextDecision = latticeOrigin + (Math.floor((w.time - latticeOrigin) * 2 + 1e-8) + 1) / 2;
-    const requestedStep = S.scoringStep(w, Math.min(nextDecision - w.time, end - w.time));
+    const planningStop = Math.min(S.nextPlanningStop?.(w) ?? Infinity, S.nextPlanningTick?.(w) ?? Infinity);
+    const requestedStep = S.scoringStep(w, Math.min(nextDecision, end, planningStop) - w.time);
     // Docking/site boundaries use absolute time, but the runner grid starts
     // at this engagement's (possibly fractional) origin. Never advance early.
     const dt = w.engagement.config.dt;
@@ -547,15 +522,16 @@ async function advance(w, S, seconds, captains, continuation) {
     const applyAt = Math.min(...w.ships.map(ship => Math.min(ship.captain?.pending?.applyAt ?? Infinity,
       S.Captains.responseDeadline(ship, w.time, w)))
       .filter(at => at > w.time + 1e-8));
-    const scheduledCommand = applyAt < w.time + decisionSeconds;
-    if (scheduledCommand) decisionSeconds = applyAt - w.time;
+    const exactPause = Math.min(applyAt, planningStop);
+    const scheduledCommand = exactPause < w.time + decisionSeconds;
+    if (scheduledCommand) decisionSeconds = exactPause - w.time;
     let topology;
     if ((w.topologyRevision || 0) !== battle.topologyRevision) {
       topology = w.ships.filter(s => s.inventory.length).map(s => {
         S.Topology.saveResources(s); S.Topology.derive(s);
         return { id: s.id, team: s.side === "a" ? "friendly" : "enemy", kind: "ship", alive: s.alive,
           hullMass: s.hullMass, signature: s.signature, radius: s.radius, layer: s.layer, layerSegment: s.layerSegment || 0,
-          x: s.x, y: s.y, vx: s.vx, vy: s.vy, modules: s.inventory.map(physicalModule),
+          x: s.x, y: s.y, vx: s.vx, vy: s.vy, heading: s.heading ?? 0, modules: s.inventory.map(physicalModule),
           orders: physicalOrders(s.systems), controller: { type: "coast", cadence: .05, parameters: {} },
           receiverIdentityCounters: S.clone(s.receiverIdentityCounters ?? { contacts: 0, observations: 0, scans: 0 }),
           initialShield: { capacity: s.shieldBank, lastHit: s.shieldLastHit - origin }, burns: [] };
@@ -610,7 +586,7 @@ async function advance(w, S, seconds, captains, continuation) {
         FireControlFeedback.accept(w, ship, body.fireControlCounters, origin, next);
         const previousLayer = S.Space.layer(ship), previousFailure = ship.translationFailure;
         Object.assign(ship, { layer: body.layer ?? 0, layerSegment: body.layerSegment ?? 0,
-          lastTranslation: body.lastTranslation, translationFailure: body.translationFailure,
+          lastTranslation: body.lastTranslation ?? ship.lastTranslation, translationFailure: body.translationFailure,
           impactBodyId: body.impactBodyId,
           x: body.x, y: body.y, vx: body.vx, vy: body.vy, alive: body.alive,
           hullMass: body.hullMass, signature: body.signature, radius: body.radius,
@@ -676,6 +652,7 @@ async function advance(w, S, seconds, captains, continuation) {
         for (const id of captainChanges) battle.control.trace[id] = [];
       }
       let missingFlights = null;
+      let breachPictures;
       for (let i = 0; i < w.ships.length; i++) {
         const ship = w.ships[i];
         let policy = battle.control.flights[ship.id];
@@ -685,15 +662,31 @@ async function advance(w, S, seconds, captains, continuation) {
         }
         const hold = PatternFlight.waiting(ship);
         const pickedUp = ship.captureLegCompletion && policy.captureLegCompletion !== ship.captureLegCompletion;
-        if (ship.damageResponse?.triggeredAt === w.time || (changedSet && changedSet.has(ship.id)) ||
-            policy.flightRevision !== ship.flightRevision || policy.hold !== hold) {
+        const index = ship.flightProgress?.index, leg = ship.flight.legs?.[index];
+        const pending = policy.progress?.index, priorLeg = policy.flight?.legs?.[pending];
+        const formationSettled = index > 0 && leg?.mode === "formation" && leg._formation &&
+          !policy.flight?.legs?.[index]?._formation ||
+          pending > 0 && priorLeg?.mode === "formation" && !priorLeg._formation &&
+          (index !== pending || ship.flightProgress.status === "failed");
+        if ((changedSet && changedSet.has(ship.id)) ||
+            policy.flightRevision !== ship.flightRevision || policy.hold !== hold || formationSettled) {
           policy.flight = S.clone(ship.flight);
           policy.progress = ship.flightProgress ? S.clone(ship.flightProgress) : null;
           policy.flightRevision = ship.flightRevision;
+          policy.translationFailure = ship.translationFailure;
           policy.hold = hold;
+          if (formationSettled) (battle.control.trace[ship.id] ||= []).push({ time: w.time, progress: S.clone(ship.flightProgress) });
         } else if (pickedUp && ship.flightProgress) {
           policy.progress = S.clone(ship.flightProgress);
           (battle.control.trace[ship.id] ||= []).push({ time: w.time, progress: S.clone(ship.flightProgress) });
+        }
+        const activeOrder = ship.flight.mode === "sequence" ? ship.flight.legs[ship.flightProgress?.index ?? 0] : ship.flight;
+        if (activeOrder?.mode === "breach-intercept" && !ship.flightProgress?.breachTerminal) {
+          breachPictures ||= new Map();
+          const picture = Fleet.contactsOf(ship);
+          if (!breachPictures.has(picture))
+            breachPictures.set(picture, Object.values(picture || {}).filter(q => !q.mergedInto && !q.supersededBy));
+          policy.contacts = breachPictures.get(picture);
         }
         policy.cargoGuidance = S.cargoGuidance(ship, w.time, policy.cargoGuidance);
         policy.carryingRelic = !!S.carriedRelic(w, ship);
@@ -781,6 +774,7 @@ async function advance(w, S, seconds, captains, continuation) {
         targetId: event.targetId, fallback: event.fallback, recovery: event.recovery,
         reason: `${event.system} ${event.id}: target ${event.targetId} unresolved; ${event.fallback}. ${event.recovery}` } : {}),
       ...(["damage", "shield"].includes(event.type) ? { energy: event.energy } : {}),
+      ...(event.type === "shield" ? { heading: event.heading, width: event.width } : {}),
       ...(event.type === "module-destroyed" ? { moduleId: event.moduleId, moduleType: event.module } : {}),
       ...(event.type === "kill" ? {
         ...(["surface", "laser", "blast", "drive-burnout"].includes(event.cause) ? { cause: event.cause } : {}),
@@ -861,6 +855,7 @@ async function restoreRuntime(w, S, checkpoint) {
     policy.flight = ship.flight;
     policy.progress = ship.flightProgress ?? null;
     policy.flightRevision = ship.flightRevision;
+    policy.translationFailure = ship.translationFailure;
     policy.interceptPlan = ship.interceptPlan ?? null;
     policy.docking = ship.docking ?? null;
   }
@@ -886,5 +881,11 @@ function discard(w) {
   battle?.runner.close(); battles.delete(w);
   (battle?.system || Primitives).attachSensingSources(w, null);
 }
+async function warmup(w, S, seconds) {
+  await enter(w, S, w.ships.map(ship => [ship.id]));
+  await advance(w, S, seconds);
+  w.turn = 1;
+  delete w.lastAdvance;
+}
 module.exports = { enter, advance, makeConfig, laserConfig, WARHEAD_CONFIG,
-  checkpoint, exportRuntime, exportRuntimeIdle, restoreRuntime, discard, saveView };
+  checkpoint, exportRuntime, exportRuntimeIdle, restoreRuntime, discard, saveView, warmup };

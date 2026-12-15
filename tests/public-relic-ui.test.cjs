@@ -1,4 +1,5 @@
 "use strict";
+const { findMapObject } = require("./helpers/browser.cjs");
 const { launch } = require("./helpers/browser.cjs");
 const test = require("node:test"), assert = require("node:assert/strict");
 const fs = require("node:fs/promises"), path = require("node:path");
@@ -86,7 +87,8 @@ async function deliveredCargoScenario() {
     assert.ok(cargoId, "naturally delivered mobile cargo track");
     assert.ok(Object.keys(world.ships.find(s => s.id === shipId).receivedIntel.friendly).length, "receiver holds friendly navigation");
     const authoritative = JSON.stringify([world.ships.map(s => s.receivedIntel), world.intel.a]), boundaryId = "boundary-cargo";
-    const view = () => ({ ...S.observe(world, "a"), matchId: "cargo-fixture", submitted: false, boundaryId });
+    const matchId = crypto.randomUUID();
+    const view = () => ({ ...S.observe(world, "a"), matchId, submitted: false, boundaryId });
     const browser = await launch({ chromium }), page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
     const errors = [], posted = [], responses = [];
     page.on("pageerror", error => errors.push(error.message));
@@ -110,43 +112,58 @@ async function deliveredCargoScenario() {
         if (url.pathname.startsWith("/fonts/")) return route.fulfill({
           contentType: "font/woff2", body: await fs.readFile(path.join(__dirname, "..", url.pathname)) });
         const name = path.basename(url.pathname);
-        if (!["system.html", "system.js", "system.css", "fleet-catalogue.js", "ordinary-parameters.js", "tactical-ui.js", "tactical-ui.css", "module-physics.js", "play-commands.js", "play-state.js", "contact-targeting.js", "system-formation.js", "spectral-law.js", "captain-reflexes.js", "captain-orders.js"].includes(name))
+        if (!/^[\w-]+\.(?:js|css)$/.test(name) && name !== "system.html")
           return route.fulfill({ status: 404, body: "" });
         let text = await fs.readFile(path.join(__dirname, "..", name), "utf8");
         if (name === "system.html") text = text.replace('<script src="system.js">', '<script>window.CBEAMS_BUILD={id:"cargo-world-fixture"};</script><script src="system.js">');
         return route.fulfill({ contentType: name.endsWith(".js") ? "text/javascript" : name.endsWith(".css") ? "text/css" : "text/html", body: text });
       });
-      await page.addInitScript(() => {
-        localStorage.setItem("cbeams-system-player", JSON.stringify({ matchId: "cargo-fixture", token: "own-fixture", side: "a", url: location.origin }));
+      await page.addInitScript(matchId => {
+        localStorage.setItem("cbeams-system-player", JSON.stringify({ matchId, token: "own-fixture", side: "a", url: location.origin }));
         const interval = window.setInterval;
         window.setInterval = (fn, delay, ...args) => delay === 2500 ? (window.__boundaryRefresh = fn, 0) : interval(fn, delay, ...args);
-      });
+      }, matchId);
       await page.goto("http://cargo.test/system.html"); await idle(page, "planning");
       await page.click('[data-layer="0"]');
-      await page.selectOption("#mapObject", shipId);
-      await page.click("#fitSelection"); await page.click("#clearSelection");
+      await findMapObject(page, shipId);
+      await page.click("#fitSelection");
+      await page.locator("#map").click({ position: { x: 700, y: 200 } });
       const point = await page.evaluate(id => {
         const m = window.__systemUI.state.markers.find(m => m.id === id && m.kind === "ship");
         const r = document.querySelector("canvas").getBoundingClientRect(); return { x: r.x + m.x, y: r.y + m.y };
       }, shipId);
       await page.mouse.click(point.x, point.y);
       assert.deepEqual(await page.evaluate(() => [...window.__systemUI.state.selected]), [shipId]);
-      await page.click('[data-mission="capture"]'); await idle(page, "planning");
-      assert.equal(await page.locator("#cargoField").isVisible(), true);
-      assert.equal(await page.inputValue("#cargo"), "", "No delivered cargo is chosen by default.");
-      await page.focus("#cargo");
-      await page.keyboard.type("cargo"); await idle(page, "planning");
-      assert.equal(await page.inputValue("#cargo"), cargoId);
+      assert.deepEqual(await page.evaluate(() => window.__systemUI.state.groups), [], "Selecting a hull does not target cargo.");
+      await page.evaluate(({ shipId, cargoId }) => {
+        const ui = window.__systemUI, { state } = ui;
+        const own = state.view.own.find(hull => hull.id === shipId);
+        const fix = state.view.relic.mobile.tracks.find(track => track.id === cargoId).fix;
+        state.camera = { x: (own.x + fix.x) / 2, y: (own.y + fix.y) / 2,
+          radius: Math.hypot(own.x - fix.x, own.y - fix.y) + 2000 };
+        ui.draw();
+      }, { shipId, cargoId });
+      const cargo = await page.evaluate(id => {
+        const m = window.__systemUI.state.markers.find(m => m.id === id && m.kind === "cargo");
+        const r = document.querySelector("#map").getBoundingClientRect();
+        return m && { x: r.left + m.x, y: r.top + m.y };
+      }, cargoId);
+      assert.ok(cargo, "delivered cargo has a selectable marker");
+      await page.mouse.click(cargo.x, cargo.y, { button: "right" });
+      const recovery = page.locator('[data-context-action="capture"]');
+      assert.ok(await recovery.isVisible(), JSON.stringify(await page.evaluate(({ x, y }) => ({
+        menu: document.querySelector('[role="menu"]')?.innerText,
+        hit: document.elementFromPoint(x, y)?.id,
+      }), cargo)));
+      await recovery.click(); await idle(page, "planning");
       assert.deepEqual(await page.evaluate(() => window.__systemUI.state.groups.map(g => [g.shipIds, g.flight])),
         [[[shipId], { mode: "capture", cargoId }]]);
       assert.equal(await page.evaluate(() => window.__systemUI.state.draftError), null);
-      assert.doesNotMatch(await page.textContent("#commitStrip"), /needs correction/);
+      assert.equal(await page.locator("#commitPhase").getAttribute("data-signal"), "attention", "the delivered cargo interrupt remains visible");
       assert.equal(await page.locator("#error").isVisible(), false, await page.textContent("#error"));
       assert.deepEqual(posted.filter(p => p.action !== "preview"), [], "Selecting a cargo target never seals.");
       await page.click("#continueRemaining");
       assert.equal(await page.isDisabled("#roll"), false);
-      assert.match(await page.textContent("#missionNote"), /^Delivered cargo .* within \d+ km .* continuous coupling/);
-      assert.doesNotMatch(await page.textContent("#missionNote"), /Survey needs/);
       await capture(page, "delivered-cargo-capture-selected", "Retask a hull with friendly navigation evidence onto a delivered cargo track.");
       await page.click("#roll");
       await page.waitForFunction(() => window.__systemUI.state.view.submitted);

@@ -4,6 +4,7 @@ const { isDeepStrictEqual } = require("node:util");
 const Commands = require("./play-commands-core.js");
 const { ModelContext } = require("./officer-context.cjs");
 const { decisionLimits } = require("./officer-providers.cjs");
+const { optionAxis, watchAxes } = require("./captain-schema.js");
 
 const object = x => x && typeof x === "object" && !Array.isArray(x);
 const pick = (value, keys) => Object.fromEntries(keys.filter(k => value[k] !== undefined).map(k => [k, value[k]]));
@@ -46,6 +47,25 @@ const actionOptions = (entries, eligible) => ({
     !/home-on-jam|jam-close/.test(id) ? "" : text])),
   ...(eligible.length ? { captain: `Assess a core alert within authority: ${eligible.map(e => e.description).join("; ")}` } : {}),
 });
+function axisQuestions(entries, captainReady, eligible = []) {
+  const axes = new Map();
+  for (const { axis, id, description } of entries) {
+    if (!axes.has(axis)) axes.set(axis, []);
+    axes.get(axis).push([id, description]);
+  }
+  const questions = Object.fromEntries([...axes].map(([axis, options]) => {
+    const choices = actionOptions(options, []);
+    delete choices["wake-captain"];
+    return [axis, { instructions: `${actionInstructions(options)} Choose for this axis only; the choices form one order.`, options: choices }];
+  }));
+  if (captainReady) questions.escalate = {
+    instructions: "Request captain judgment only if this evidence and the offered changes do not resolve a material exception or required review.",
+    options: { continue: "Keep this review with MD-1.",
+      "wake-captain": eligible.length ? `Ask the captain to assess: ${eligible.map(e => e.description || e.id).join("; ")}` :
+        "Ask the captain for judgment within existing authority." },
+  };
+  return questions;
+}
 const actionGroups = entries => {
   const verbs = new Map();
   for (const entry of entries) {
@@ -142,7 +162,7 @@ function receiverSummary(base, { ordered, table, fresh, candidates }, caps) {
   const cargo = capped(own.cargoModules || [], caps.cargoModules);
   const receipts = own.captureReceipts || [];
   const { flight, systems } = directiveReferences(base, own.flight, own.systems);
-  const summarized = caps.full ? ev(pick(own, ["captureTarget", "extraction", "damageResponse", "incomingBeams", "flightProgress"])) : {
+  const summarized = caps.full ? ev(pick(own, ["captureTarget", "extraction", "incomingBeams", "flightProgress"])) : {
     ...(object(own.captureTarget) ? { captureTarget: ev(pick(own.captureTarget, ["bodyId", "cargoId", "status", "evidenceEpoch"])) } : {}),
     ...(object(own.extraction) ? {
       extraction: ev(pick(own.extraction, ["bodyId", "active", "excavation", "requiredExcavation",
@@ -246,7 +266,7 @@ function minimalState(base, options, caps = MINIMAL) {
     ...(catalogue ? {
       actionCatalogue: {
         offered: (catalogue.offered || []).filter(a => ["option", "prepared"].includes(a.verb))
-          .map(a => pick(a, ["id", "verb", "choiceId"])), generated: r.generated,
+          .map(a => pick(a, ["id", "verb", "choiceId", "axis"])), generated: r.generated,
         ...(caps.omitted ? { omitted: catalogueOmitted.kept } : {}), ...(catalogueOmitted.omitted || !caps.omitted ? { omittedCount: (catalogue.omitted || []).length } : {}),
         ...pick(catalogue, ["limit"]),
       },
@@ -278,7 +298,7 @@ function programFit(program, { directive = {}, limits, model = "Decision-1", res
   const original = directive.program ?? program;
   const fleetDirective = { ...directive, program: original };
   const compactDirective = sameJSON(original, program) ? { ...fleetDirective, program: { sameAs: "standingOrders" } } : fleetDirective;
-  const offered = [...options.map(o => ({ id: o.id, verb: "option", choiceId: o.id })),
+  const offered = [...options.map(o => ({ id: o.id, verb: "option", choiceId: o.id, axis: optionAxis(o) })),
     ...responses.map(r => ({ id: r.id, verb: "prepared", choiceId: `@prepared:${r.id}` }))];
   const generatedSlots = verbs.length ? Math.max(0, 64 - offered.length) : 0;
   const base = {
@@ -301,7 +321,13 @@ function programFit(program, { directive = {}, limits, model = "Decision-1", res
     ...options.map(o => [o.id, `${o.label}: choose when ${o.chooseWhen}`]),
     ...responses.map(r => [`@prepared:${r.id}`, r.description]),
     ...Array.from({ length: generatedSlots }, (_, i) => [`@generated-${i}`, GENERATED_DESCRIPTION])];
-  if (entries.length > 16) {
+  const axes = watchAxes(watch);
+  if (axes.length > 1) {
+    reviews.push(["axes", axisQuestions(entries.map(([id, description], i) => ({
+      id, description, axis: i < options.length ? optionAxis(options[i]) :
+        i < options.length + responses.length ? "action" : axes[(i - options.length - responses.length) % axes.length],
+    })), true, eligible)]);
+  } else if (entries.length > 16) {
     const groups = actionGroups(entries);
     reviews.push(["action-groups", { action: { instructions: ACTION_INSTRUCTIONS,
       options: actionOptions(groupEntries(groups), eligible) } }, []]);
@@ -395,6 +421,6 @@ module.exports = {
   boundedFlight, fireControlSummary, receiverSummary, minimalState,
   MINIMAL, CORE, RECEIVER_RESERVE_BYTES,
   ACTION_INSTRUCTIONS, textWakeQuestions, generatedGuides, generatedVerb, actionInstructions,
-  actionOptions, actionGroups, groupEntries, GENERATED_DESCRIPTION, CORE_ALERT_BYTES,
+  actionOptions, axisQuestions, actionGroups, groupEntries, GENERATED_DESCRIPTION, CORE_ALERT_BYTES,
   coreAlertEscalations, programFit, commandProgramIssues,
 };

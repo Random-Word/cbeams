@@ -110,26 +110,19 @@ function incomingBeams(w, ship, { from = -Infinity, at = w.time, limit = 3 } = {
   }).sort((a, b) => b.lastAt - a.lastAt);
   return { receipts: rows.length, groups: groups.slice(0, limit), omittedGroups: Math.max(0, groups.length - limit), basis: BEAM_BASIS };
 }
-function reportThreat(w, S, ship, at, recipients, { navigationSeconds = Infinity } = {}) {
+function reportThreat(w, S, ship, at, recipients) {
   const state = (ship.captainReview ||= {}).reactions ||= { active: {}, pending: {}, dispatched: {}, lastDispatch: null };
   const damage = ship.inventory.some(m => (state.hp?.[m.id] ?? m.hp) > m.hp);
   const fire = incomingBeams(w, ship, { from: at - 30, at })?.groups?.[0];
   const threatDue = (fire || damage) && at >= (state.threatSentAt ?? -Infinity) + 5;
-  const exactAllies = (w.rules?.version ?? w.rulesVersion ?? 0) >= 19;
-  const navigationDue = !exactAllies && Number.isFinite(navigationSeconds) &&
-    at >= (state.protectedNavigationSentAt ?? -Infinity) + navigationSeconds;
-  if (!threatDue && !navigationDue) return;
-  Fleet.transmit(w, S, ship, exactAllies ? "friendly-threat" : "friendly", {
-    ...(exactAllies ? { id: ship.id, epoch: at } : { id: ship.id, name: ship.name, layer: S.Space.layer(ship),
-    x: ship.x, y: ship.y, vx: ship.vx, vy: ship.vy, epoch: at,
-    radius: ship.radius }),
+  if (!threatDue) return;
+  Fleet.transmit(w, S, ship, "friendly-threat", { id: ship.id, epoch: at,
     ...((fire || damage || Number.isFinite(state.lastDamage)) ? { threat: { ...(fire ? { lastBeamAt: fire.lastAt } : {}),
       ...(damage || Number.isFinite(state.lastDamage) ? { lastDamageAt: damage ? at : state.lastDamage } : {}) } } : {}),
   }, recipients, { at });
-  if (!exactAllies) state.protectedNavigationSentAt = at;
-  if (threatDue) state.threatSentAt = at;
+  state.threatSentAt = at;
 }
-function monitor(w, S, ship, { at = w.time, defaultCaptain = false } = {}) {
+function monitor(w, S, ship, { at = w.time, defaultCaptain = false, exceptionFallback = false } = {}) {
   if (!Number.isFinite(at))
     throw Object.assign(new Error("Captain reactions require a finite receiver epoch."), { code: "CAPTAIN_LOCAL_CLOCK" });
   const settings = { ...defaults, ...ship.captain.program.reactions };
@@ -187,6 +180,15 @@ function monitor(w, S, ship, { at = w.time, defaultCaptain = false } = {}) {
     if (reserve && reserve.fraction < (state.active["shield-reserve"] ? .35 : .3))
       alert("shield-reserve", "shield-low", reserve.fraction <= 0 ? 2 : 1, true,
         { fraction: reserve.fraction, basis: "weakest-facing-own-received-fire", below: .3 });
+  } else if (exceptionFallback) {
+    let fraction = Infinity;
+    for (const m of ship.inventory) if (m.hp > 0 && m.type === "shield") {
+      const reserve = m.shieldCharge / (m.shieldCapacity ?? S.SENSOR?.shieldCapacity);
+      if (reserve < fraction) fraction = reserve;
+    }
+    if (fraction < (state.active["shield-reserve"] ? .35 : .3))
+      alert("shield-reserve", "shield-low", fraction <= 0 ? 2 : 1, true,
+        { fraction, basis: "lowest", below: .3 });
   }
   const damage = hardwareChanged ? ship.inventory.reduce((n, m) => n + Math.max(0, (state.hp?.[m.id] ?? m.hp) - m.hp), 0) : 0;
   state.damageSince ??= at;
@@ -223,10 +225,18 @@ function monitor(w, S, ship, { at = w.time, defaultCaptain = false } = {}) {
   if (ship.flightProgress?.status === "failed")
     alert(`flight:${ship.flightRevision || 0}`, "flight-failed", 2, true, { status: "failed" });
   const cargo = S.carriedRelics(w, ship).map(r => r.moduleId).sort().join(",");
-  if (state.cargo !== undefined && state.cargo !== cargo)
-    alert("cargo", "cargo", state.cargo.split(",").filter(Boolean).length > cargo.split(",").filter(Boolean).length ? 2 : 1,
-      true, { carrying: !!cargo, previousCarrying: !!state.cargo,
-        count: cargo.split(",").filter(Boolean).length, previousCount: state.cargo.split(",").filter(Boolean).length });
+  if (state.cargo !== undefined && state.cargo !== cargo) {
+    const current = cargo.split(",").filter(Boolean);
+    // Exclude only the exact slots that this hull scored since its last monitor pass.
+    const prior = state.cargo.split(",").filter(id => id && (current.includes(id) || !(w.events || []).some(e =>
+      e.type === "relic-extracted" && e.side === ship.side && e.shipId === ship.id && e.moduleId === id &&
+      (e.at ?? e.time) >= state.observedAt && (e.at ?? e.time) <= at)));
+    if (prior.join(",") !== cargo) {
+      state.cargoRevision = (state.cargoRevision ?? 0) + 1;
+      alert("cargo", "cargo", prior.length > current.length ? 2 : 1,
+        true, { carrying: !!cargo, previousCarrying: prior.length > 0, count: current.length, previousCount: prior.length });
+    }
+  }
   const dangers = surfaceDangers(w, S, ship, at, state.active);
   const navigation = dangers.filter(row => !S.surfaceWaived?.(w, ship, row.bodyId, at))
     .map(({ stoppingDistance, latencyMargin, severity, ...row }) => row);
@@ -275,7 +285,7 @@ function monitor(w, S, ship, { at = w.time, defaultCaptain = false } = {}) {
   const urgent = alerts.some(a => a.active && a.bypassCooldown) ||
     alerts.some(a => a.active) && (state.lastDispatch === null || at - state.lastDispatch >= settings.cooldownSeconds);
   let consumed;
-  return { alerts, urgent, navigation, hardwareEdited, consume() {
+  return { alerts, urgent, navigation, hardwareEdited, cargoRevision: state.cargoRevision ?? 0, consume() {
     consumed = { dispatched: { ...state.dispatched }, lastDispatch: state.lastDispatch };
     for (const a of alerts) state.dispatched[a.id] = { severity: a.severity, time: at };
     if (alerts.length) state.lastDispatch = at;

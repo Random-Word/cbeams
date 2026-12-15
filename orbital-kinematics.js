@@ -61,5 +61,67 @@
     return t >= 0 && t <= 1 ? t : null;
   }
 
-  return { DEFAULT_MU, gravityAcceleration, limitSpeed, integrateStep, sweptCircle };
+  function coast(physics, state, time, dt, maxSpeed) {
+    const derivative = (s, at) => {
+      const g = physics.gravity(s, at);
+      return { x: s.vx, y: s.vy, vx: g.x, vy: g.y };
+    };
+    const add = (s, d, h) => Object.fromEntries(["x", "y", "vx", "vy"].map(k => [k, s[k] + h * d[k]]));
+    const a = derivative(state, time), b = derivative(add(state, a, dt / 2), time + dt / 2),
+      c = derivative(add(state, b, dt / 2), time + dt / 2), d = derivative(add(state, c, dt), time + dt);
+    const next = Object.fromEntries(["x", "y", "vx", "vy"].map(k =>
+      [k, state[k] + dt / 6 * (a[k] + 2 * b[k] + 2 * c[k] + d[k])]));
+    const speed = Math.hypot(next.vx, next.vy);
+    if (speed > maxSpeed) { next.vx *= maxSpeed / speed; next.vy *= maxSpeed / speed; }
+    return next;
+  }
+
+  // Null means the coast could not be resolved, not that it reaches the edge.
+  function outboundCoast(bodies, physics, state, at, edge, maxSpeed = 600, maxSteps = 65536) {
+    if ((state.layer ?? 0) !== 0 || ![state.x, state.y, state.vx, state.vy, at, edge].every(Number.isFinite) ||
+        state.x * state.vx + state.y * state.vy <= 0) return false;
+    const radius = state.radius || 0;
+    const unbound = (p, time) => {
+      let potential = 0;
+      for (const body of bodies) {
+        const q = physics.pose(body.id, time);
+        const distance = Math.hypot(p.x - q.x, p.y - q.y);
+        if (distance <= body.radius + radius) return false;
+        potential += body.mu / distance;
+      }
+      return p.x * p.vx + p.y * p.vy > 0 && (p.vx ** 2 + p.vy ** 2) / 2 >= potential;
+    };
+    if (!unbound(state, at)) return false;
+    let pose = state, time = at;
+    for (let step = 0; step < maxSteps; step++) {
+      if (Math.hypot(pose.x, pose.y) >= edge) return true;
+      let dt = Math.min(60, Math.max(.001, (edge - Math.hypot(pose.x, pose.y)) /
+        Math.max(.001, Math.hypot(pose.vx, pose.vy))));
+      for (const body of bodies) {
+        const q = physics.pose(body.id, time), distance = Math.hypot(pose.x - q.x, pose.y - q.y);
+        const speed = Math.hypot(pose.vx - q.vx, pose.vy - q.vy);
+        dt = Math.min(dt, .05 * distance / Math.max(.001, speed),
+          body.mu > 0 ? .05 * Math.sqrt(distance ** 3 / body.mu) : Infinity);
+      }
+      if (!(dt > 0) || time + dt === time) return null;
+      let next;
+      for (;;) {
+        const full = coast(physics, pose, time, dt, maxSpeed), middle = coast(physics, pose, time, dt / 2, maxSpeed);
+        next = coast(physics, middle, time + dt / 2, dt / 2, maxSpeed);
+        if (Math.hypot(next.x - full.x, next.y - full.y) <= .001 || dt <= .00001) break;
+        dt /= 2;
+      }
+      for (const body of bodies) {
+        const before = physics.pose(body.id, time), after = physics.pose(body.id, time + dt), surface = body.radius + radius;
+        if (sweptCircle(pose, next, before, after, Math.max(0, surface - .001)) !== null) return false;
+        if (sweptCircle(pose, next, before, after, surface + .001) !== null) return null;
+      }
+      pose = next; time += dt;
+      // Moving bodies do not conserve a global two-body energy.
+      if (!unbound(pose, time)) return null;
+    }
+    return null;
+  }
+
+  return { DEFAULT_MU, gravityAcceleration, limitSpeed, integrateStep, sweptCircle, outboundCoast };
 });

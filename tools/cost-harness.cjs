@@ -5,6 +5,7 @@ const path = require("node:path");
 const os = require("node:os");
 const crypto = require("node:crypto");
 const { fork, execFileSync, execFile } = require("node:child_process");
+const OrdinaryRules = require("../ordinary-rules.js");
 const ROOT = path.resolve(__dirname, "..");
 const sha = bytes => crypto.createHash("sha256").update(bytes).digest("hex");
 function save(file, value) {
@@ -249,7 +250,7 @@ async function execute(config, budgets) {
 }
 function parseArgs(args) {
   const options = { suite: "quick", out: ".test-work/cost-harness/quick",
-    wallMs: 180000, heapMiB: 3072, rssMiB: 4096, allocationInterval: 65536, rulesVersion: 19 };
+    wallMs: 180000, heapMiB: 3072, rssMiB: 4096, allocationInterval: 65536, rulesVersion: OrdinaryRules.DEFAULT_VERSION };
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
     if (flag === "--help") return { help: true };
@@ -270,23 +271,21 @@ function parseArgs(args) {
     if (!key || !args[i + 1]) throw new Error(`Unknown/missing argument: ${flag}`);
     options[key] = ["suite", "out", "log", "fixtureDirectory", "baselineRoot"].includes(key) ? args[++i] : Number(args[++i]);
   }
-  if (options.suite === "soak" && !args.includes("--rules")) options.rulesVersion = 20;
+  if (!OrdinaryRules.forVersion(options.rulesVersion)) throw new Error(OrdinaryRules.versionError);
   if (options.suite === "relic-late") {
-    if (!args.includes("--rules")) options.rulesVersion = 20;
     if (!args.includes("--heap-mib")) options.heapMiB = 4096;
     if (!args.includes("--rss-mib")) options.rssMiB = 6144;
     if (!args.includes("--wall-ms")) options.wallMs = 240000;
-    if (options.rulesVersion !== 20 || options.log || options.extendLog || options.until)
-      throw new Error("relic-late@2 requires rules20 and its generated late fixture");
+    if (options.log || options.extendLog || options.until)
+      throw new Error("relic-late@2 requires its generated late fixture");
   }
   if (options.suite === "relic-combat") {
-    if (!args.includes("--rules")) options.rulesVersion = 20;
     if (!args.includes("--heap-mib")) options.heapMiB = 6144;
     if (!args.includes("--rss-mib")) options.rssMiB = 12288;
     if (!args.includes("--wall-ms")) options.wallMs = 600000;
-    if (options.rulesVersion !== 20 || options.log || options.extendLog || options.until ||
+    if (options.log || options.extendLog || options.until ||
         options.workload !== undefined && !Number.isSafeInteger(options.workload))
-      throw new Error("relic-combat@2 requires rules20 and a generated combat turn from its fixture.json");
+      throw new Error("relic-combat@2 requires a generated combat turn from its fixture.json");
   } else if (options.workload !== undefined) throw new Error("--workload requires relic-combat");
   if (options.allowDivergence && options.suite !== "relic-late") throw new Error("--allow-divergence requires relic-late");
   if (options.stationAudit && (options.suite !== "pattern-engagement" || options.bare))
@@ -298,7 +297,7 @@ function parseArgs(args) {
   if ((options.suite === "pattern-recall") !== !!options.baselineRoot)
     throw new Error("pattern-recall requires --baseline-root pointing to the phase 2 checkout");
   if (!["quick", "sweep", "age", "soak", "relic-late", "relic-combat", ...patternSuites].includes(options.suite) ||
-      ["wallMs", "heapMiB", "rssMiB", "allocationInterval", "rulesVersion"]
+      ["wallMs", "heapMiB", "rssMiB", "allocationInterval"]
         .some(key => !Number.isSafeInteger(options[key]) || options[key] <= 0) ||
       options.until !== undefined && (!Number.isSafeInteger(options.until) || options.until <= 0))
     throw new Error("Invalid suite/budget");
@@ -362,14 +361,14 @@ async function main(args = process.argv.slice(2)) {
     return;
   }
   if (options.help) {
-    console.log("node tools/cost-harness.cjs --suite quick|sweep|age|soak|relic-late|relic-combat|pattern-sortie|pattern-engagement|pattern-links|pattern-recall --out DIR [--bare] [--profile] [--fixture DIR] [--workload TURN] [--log commands.json] [--extend-log] [--allow-divergence] [--until 240] [--rules 19]\n" +
+    console.log("node tools/cost-harness.cjs --suite quick|sweep|age|soak|relic-late|relic-combat|pattern-sortie|pattern-engagement|pattern-links|pattern-recall --out DIR [--bare] [--profile] [--fixture DIR] [--workload TURN] [--log commands.json] [--extend-log] [--allow-divergence] [--until 240] [--rules 21]\n" +
       "  --wall-ms 180000 --heap-mib 3072 --rss-mib 4096 --allocation-interval 65536\n" +
       "  For a timed pattern suite, --hulls 28|64 selects one fixture.\n" +
       "  --suite pattern-engagement --station-audit --allocation-interval 16384 --out DIR\n" +
       "  --suite pattern-recall --baseline-root PHASE2_DIR --bare --out DIR\n" +
       "node tools/cost-harness.cjs --compare A.json B.json\n" +
       "Budgets apply per subprocess. Age defaults to a 10-minute wall budget, soak (engaged-soak@1 to 1350 s) to 4 hours and 8192 MiB RSS.\n" +
-      "Soak defaults to --rules 20 (its documented calibration). No checkpoint reuse.\n" +
+      "Live benchmarks use rules 21. Soak does not reuse checkpoints.\n" +
       "relic-combat/relic-late fixtures: node tools/cost-fixtures.cjs --out .test-work/cost-fixtures (see COST-HARNESS.md).");
     return;
   }
@@ -420,10 +419,10 @@ async function main(args = process.argv.slice(2)) {
     return options.workload !== undefined ? [options.workload] : turns.length ? turns : [0];
   })() : [];
   const jobs = options.suite === "relic-combat" ? combatTurns.map(turn =>
-    make(`relic-combat@2/turn-${turn}`, { version: "relic-combat@2", workload: `turn-${turn}`, turn, rulesVersion: 20 },
+    make(`relic-combat@2/turn-${turn}`, { version: "relic-combat@2", workload: `turn-${turn}`, turn, rulesVersion: 21 },
       { worker: "cost-combat-worker.cjs", counters: false, allocation: false, profile: !!options.profile,
         fixtureDirectory: combatDirectory })) :
-    options.suite === "relic-late" ? [make("relic-late@2", { version: "relic-late@2", rulesVersion: 20 },
+    options.suite === "relic-late" ? [make("relic-late@2", { version: "relic-late@2", rulesVersion: 21 },
     { worker: "cost-relic-worker.cjs", counters: false, profile: !!options.profile,
       fixtureDirectory: path.resolve(options.fixtureDirectory ?? path.join(ROOT, ".test-work/cost-fixtures/relic-late")) })] :
     options.suite === "sweep" ? ["clustered", "dispersed"].flatMap(shape =>

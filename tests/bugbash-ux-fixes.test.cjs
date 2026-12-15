@@ -1,4 +1,5 @@
 "use strict";
+const { findMapObject, openShipTask, openMapContext } = require("./helpers/browser.cjs");
 const test = require("node:test"), assert = require("node:assert/strict");
 const fs = require("node:fs/promises"), path = require("node:path"), { once } = require("node:events");
 const { randomUUID } = require("node:crypto");
@@ -57,6 +58,7 @@ test("Relic Run bugbash: history, awaiting orders, routes, headings, tasking, an
   await deploy(c);
   assert.equal(await page.locator("#undoTarget").getAttribute("aria-disabled"), "true");
   assert.deepEqual(await style("#undoTarget"), disabled, "planning history uses the same unavailable style");
+  assert.equal((await page.locator("#undoTarget").boundingBox()).width, 30);
 
   const { activeId, idleId, bodyId } = await page.evaluate(() => {
     const { state: { view }, render } = window.__systemUI;
@@ -82,8 +84,10 @@ test("Relic Run bugbash: history, awaiting orders, routes, headings, tasking, an
   assert.equal(await status(activeId), "no orders", "completed burns are idle even when the roster stays open");
   await page.keyboard.press("Escape");
 
-  await page.selectOption("#mapObject", activeId);
-  await page.selectOption("#mapObject", bodyId);
+  await findMapObject(page, activeId);
+  await openShipTask(page, "flight");
+  await findMapObject(page, bodyId);
+  if (!await page.locator("#publicRoutes").evaluate(el => el.open)) await page.locator("#publicRoutes > summary").click();
   const routes = page.locator("#routeEstimates"), third = routes.locator("li").nth(2).getByRole("button");
   assert.match(await page.textContent("#publicRoutesTitle"), /Est\. routes \(24\)/);
   assert.ok(await routes.evaluate(el => el.scrollHeight > el.clientHeight));
@@ -102,13 +106,13 @@ test("Relic Run bugbash: history, awaiting orders, routes, headings, tasking, an
     const { state } = window.__systemUI;
     return { picked: state.picked, groups: state.groups.length };
   }), { picked: node, groups: 0 });
-  await page.locator('[data-mission="translate"]').click();
-  const option = await page.locator(`#gateway option[value="${node}"]`).textContent();
-  assert.ok(option.startsWith(`${routeName} · `));
-  assert.match(option, / km \(~\d+m\)$/);
+  await openMapContext(page, node, "gateway");
+  await page.locator('[data-context-action="transit"]').waitFor({ state: "visible" });
+  await page.keyboard.press("Escape");
 
-  await page.selectOption("#mapObject", idleId);
-  await page.locator("#advancedTasking summary").click();
+  await findMapObject(page, idleId);
+  await openShipTask(page, "captain");
+  await page.locator("#openCaptainProgram").click();
   const tasking = page.getByRole("textbox", { name: "Tasking JSON" });
   assert.equal(await tasking.inputValue(), "");
   const { placeholder, fieldColor, hintColor } = await tasking.evaluate(el => ({
@@ -117,9 +121,9 @@ test("Relic Run bugbash: history, awaiting orders, routes, headings, tasking, an
   assert.match(placeholder, /"moduleId"/);
   assert.doesNotMatch(placeholder, /a-\d+:/);
   assert.notEqual(hintColor, fieldColor);
-  await page.locator("#advancedTasking summary").click();
+  await page.getByRole("dialog", { name: /Captain program/ }).getByRole("button", { name: "Close", exact: true }).click();
 
-  await page.selectOption("#mapObject", activeId);
+  await findMapObject(page, activeId);
   await page.locator("#fitSelection").click();
   const aim = page.locator('#moduleArcHandles [data-system="sensor"][data-arc-control="heading"]').first();
   for (const [deg, expected] of [[363.8, "3.8°"], [-3.8, "356.2°"], [359.98, "0.0°"]]) {

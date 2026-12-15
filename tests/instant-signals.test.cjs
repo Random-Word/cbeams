@@ -88,8 +88,7 @@ test("actual relic beacon sensing is same-epoch but retains thresholds, occlusio
 
 test("instant radio is same-epoch, receiver-local and deduplicated without relay freshening", () => {
   for (const mode of [undefined, instant]) {
-    // Hull-local v19 radio; v20 bubble delivery is covered below.
-    const w = survey(mode, undefined, 19), source = w.ships[0], receiver = structuredClone(source);
+    const w = survey(mode), source = w.ships[0], receiver = structuredClone(source);
     Object.assign(receiver, { id: "a-remote", x: source.x + 300000, receivedIntel: undefined });
     const folded = { ...structuredClone(receiver), id: "a-folded", layer: 1 };
     w.ships.push(receiver, folded); w.time = 5;

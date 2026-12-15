@@ -2,7 +2,7 @@
 const test = require("node:test"), assert = require("node:assert/strict");
 const S = require("../system-model.js"), C = require("../captain-model.js"), F = require("../fleet-intelligence.js");
 const P = require("../play-state.js");
-function fixture(reactions = {}, rulesVersion = 19) {
+function fixture(reactions = {}, rulesVersion = 21) {
   const w = S.create(1573, 12, { decisionCadence: "fixed-planning", rulesVersion });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
@@ -17,6 +17,35 @@ function fixture(reactions = {}, rulesVersion = 19) {
     async decide(p) { if (p.own.id === ship.id) seen.push(p); return { kind: "continue" }; } } }), { turn: 0 });
   return { w, ship, seen, runtime, async tick(time) { w.time = time; await C.review(w, S, runtime); } };
 }
+test("an authenticated own extraction does not wake the captain as cargo loss; a drop does", async () => {
+  for (const drop of [false, true]) {
+    const { w, ship, seen, tick } = fixture();
+    const slot = ship.inventory.find(m => m.type === "capture");
+    Object.assign(ship, { layer: 0, x: S.RULES.outerRadius - 10, y: 0, vx: 1, vy: 0 });
+    Object.assign(w.relics[0], { kind: "carried", moduleId: slot.id, carrierId: ship.id });
+    await tick(0);
+    const calls = seen.length;
+    w.time = 10;
+    if (drop) slot.hp = 0;
+    else ship.x = S.RULES.outerRadius;
+    S.capture(w, 0);
+    assert.equal(w.objectives.score.a, drop ? 0 : 1);
+    assert.ok(w.events.some(e => e.shipId === ship.id && e.type === (drop ? "relic-dropped" : "relic-extracted")));
+    assert.deepEqual(S.carriedRelics(w, ship), []);
+    await tick(10);
+    const cargoAlert = w.events.find(e => e.type === "captain-alert" && e.shipId === ship.id && e.alert.event === "cargo");
+    assert.equal(!!cargoAlert, drop);
+    if (drop) {
+      assert.equal(cargoAlert.alert.detail.previousCount, 1);
+      assert.equal(cargoAlert.alert.detail.count, 0);
+      assert.ok(seen.slice(calls).some(p => p.alerts.some(a => a.event === "cargo" && a.active)));
+    } else {
+      assert.equal(seen.length, calls);
+      await tick(310);
+      assert.ok(seen.slice(calls).every(p => !p.events.includes("cargo")));
+    }
+  }
+});
 test("v21 surface consent prevents the reflex only for the named body and active leg", async () => {
     for (const kind of ["default", "named", "wrong-body", "later-leg", "whole-hull"]) {
       const f = fixture({}, 21), star = f.w.bodies.find(b => b.kind === "star");
@@ -354,7 +383,7 @@ test("G26 own incoming-beam bearings survive public event-ring eviction by busy 
 // 2,164 km from Rime 1 (planet-4-moon-1) and closing at 72.7 km/s, 1.25 s into a validated intercept
 // [deflection burn 8.65 s, coast 2.6 s, strike]. The straight-line 30 s warning fired; the reflex then overrode
 // the plan mid-burn and the kill slipped from about 89 s to about 200 s.
-function rimeApproach(flight, state = {}, rulesVersion = 17) {
+function rimeApproach(flight, state = {}, rulesVersion = 21) {
   const w = S.create(1001, 8, { scenario: "skirmish-v2", defenderSide: "a", budget: 125, rulesVersion, timeLimit: 1350 });
   require("./helpers/historical-gravity.cjs")(w);
   const pb = S.observe(w, "b").plan, pa = S.observe(w, "a").plan, policy = w.deploymentBudgetPolicy;
@@ -378,7 +407,7 @@ function rimeApproach(flight, state = {}, rulesVersion = 17) {
 }
 const rimeIntercept = { mode: "sequence", legs: [{ mode: "burn", heading: 1.2639361177436914, power: 1, duration: 8.65 },
   { mode: "coast", duration: 2.6 }, { mode: "strike", contactId: "contact-b-2-2", horizon: 180, timeout: 900, emergencyPower: true }] };
-for (const rulesVersion of [17, 18]) {
+for (const rulesVersion of [21]) {
 test(`surface reflex defers to the experiment's validated intercept whose own forecast clears Rime 1 (rules ${rulesVersion})`, async () => {
   const f = rimeApproach(rimeIntercept, {}, rulesVersion);
   assert.equal(f.w.rules.version, rulesVersion);

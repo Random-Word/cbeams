@@ -107,8 +107,8 @@
   } = CombatHelpersMod;
   const {
     gravityJacobian, matrix, transpose, multiply, addMatrix, axisSigma,
-    solveBearingNormal, fitPassiveBearings, passiveCrossFixes, publishPassiveFixes,
-    appendPassiveRay, PASSIVE_CROSS_FIX, PASSIVE_RESOLUTION, BEARING_ASSOCIATION, TRACK_COALESCENCE,
+    solveBearingNormal, fitPassiveBearings, passiveCrossFixes, publishPassiveFixes, sensorHealth,
+    appendPassiveRay, PASSIVE_RESOLUTION, BEARING_ASSOCIATION, TRACK_COALESCENCE,
     acceptedMeasurement, allocateContactId, associateBearingScan, associateScanReturns,
     associationForecastReach, associationGate, coalesceTrackPicture, coalesceTracks, coalescenceReach,
     contactEvidenceEpoch, contactExpired, contactIsTarget, contactMatchesId, contactOrigins, contactSource,
@@ -154,21 +154,19 @@
     let measurementApertures = [];
     const restoring = !!runtime.restoreCheckpoint;
     let c = clone(input); validateConfig(c);
-    const law = OrdinaryRules.forVersion(c.rulesVersion) ?? OrdinaryRules.legacy;
-    const physicalProximity = law.warheadProximityPolicy === "physical-hull-v1";
+    const { law } = OrdinaryRules;
     if (c.moduleGroups && !moduleHistoryStore) throw new Error("Module sensing requires ordinary-history.js before combat-model.js.");
-    const exactAllies = c.fairMode && c.rulesVersion >= 19;
-    const bubbleRules = c.fairMode && c.rulesVersion >= 20;
+    const ordinary = c.fairMode;
     const Bubbles = globalThis.FleetContactBubbles || FleetContactBubblesMod || null;
-    let contactBubbles = bubbleRules ? Bubbles.copy(c.contactBubbles || Bubbles.create()) : null;
+    let contactBubbles = ordinary ? Bubbles.copy(c.contactBubbles || Bubbles.create()) : null;
     const navigationCaches = new WeakMap();
     const study = !runtime.continuous, publishDiagnostics = study || runtime.publishDiagnostics !== false;
     let noise = rng(c.seed), bodies = clone(c.bodies), events = [], frames = [], pulses = [], pending = [];
     let observations = publishDiagnostics ? [] : null, diagnostics = study ? [] : null;
     let trackEvaluations = publishDiagnostics ? [] : null, shotEvaluations = publishDiagnostics ? [] : null, recentBlasts = [];
     let contactAllocations = publishDiagnostics ? [] : null, contactShotEnergy = publishDiagnostics ? [] : null;
-    let histories = new Map(), observers = new Map(), pendingNavigation = [];
-    const bubbleAdapter = bubbleRules ? {
+    let histories = new Map(), observers = new Map();
+    const bubbleAdapter = ordinary ? {
         make: () => ({ contacts: [], seen: new Map(), trackCoalescence: [] }),
         merge: pictures => {
           if (pictures.length === 1) return pictures[0];
@@ -185,7 +183,7 @@
         },
     } : null;
     function settleBubblePictures(at) {
-      if (!bubbleRules) return;
+      if (!ordinary) return;
       const previous = contactBubbles.groups;
       Bubbles.settle(contactBubbles, bodies, at + (c.bubbleEpoch || 0), bubbleAdapter);
       if (previous !== contactBubbles.groups) for (const group of contactBubbles.groups) {
@@ -214,6 +212,8 @@
               const body = bodyIndex.get(contactBubbles.ids[i]), orders = body.orders;
               if (runtime.retainContact?.(body, q)) return true;
               if (orders?.navigation?.targetId && contactMatchesId(q, orders.navigation.targetId)) return true;
+              if (orders?.sensor?.groups && contactIsTarget(q, orders.sensor) ||
+                  orders?.deceiver?.groups && contactIsTarget(q, orders.deceiver)) return true;
               for (const m of body.modules || []) {
                 const mission = m.mission || orders?.[m.type];
                 if (m.hp > 0 && mission?.targetId && contactMatchesId(q, mission.targetId)) return true;
@@ -229,21 +229,21 @@
         for (const i of group.members) invalidateContactRead(observers.get(contactBubbles.ids[i]));
       }
     }
-    let observationOriginIds = bubbleRules ? contactBubbles.ids : (c.observationOriginIds || c.bodies.map(b => b.id).sort()).slice();
-    let observationOrigins = bubbleRules ? contactBubbles : { ids: observationOriginIds };
+    let observationOriginIds = ordinary ? contactBubbles.ids : (c.observationOriginIds || c.bodies.map(b => b.id).sort()).slice();
+    let observationOrigins = ordinary ? contactBubbles : { ids: observationOriginIds };
     const originSide = id => { const body = indexedBodies().get(id); return body && Bubbles.side(body); };
     function newBubbleObservation(obs) {
       const id = decodeURIComponent(obs.contactNamespace);
       let i = observationOriginIds.indexOf(id);
       if (i < 0) { i = observationOriginIds.length; observationOriginIds.push(id); }
-      const sequence = Math.max(obs.localObservationCounter, bubbleRules ? contactBubbles.sequences[i] || 0 : 0) + 1;
+      const sequence = Math.max(obs.localObservationCounter, ordinary ? contactBubbles.sequences[i] || 0 : 0) + 1;
       obs.localObservationCounter = sequence;
-      if (bubbleRules) contactBubbles.sequences[i] = sequence;
+      if (ordinary) contactBubbles.sequences[i] = sequence;
       // The receiver frontier persists across both integrators.
       return Bubbles.originWord(observationOrigins, i, originSide) * 4294967296 + 2 * sequence;
     }
     function hullContact(q, body, at) {
-      if (!bubbleRules) return q;
+      if (!ordinary) return q;
       return { ...q, ownerId: body.id };
     }
     let { histories: moduleHistories, trajectories: moduleTrajectories } = moduleHistoryStore && !restoring ?
@@ -280,6 +280,7 @@
     if (moduleHistoryStore) indexModuleTrajectories();
     let footprints = new Map(); const ownModuleHealth = new WeakMap();
     let emissionEvents = clone(c.emissionEvents || []);
+    const tacticalGuidance = c.fairMode && !runtime.guidanceController;
     const guidanceController = c.fairMode ? runtime.guidanceController || fairHelpers().commandFor : null;
     if (c.fairMode && typeof guidanceController !== "function") throw new Error("Fair mode requires a pure guidance controller.");
     const declaredFleet = !c.fairMode && c.mission && c.bodies.find(b => b.id === c.mission.targetId);
@@ -292,11 +293,8 @@
       id: b.id, x: b.x, y: b.y, vx: b.vx, vy: b.vy, radius: b.radius, epoch: 0,
     }));
     let contactCounter = 0, pulseCounter = 0, observationCounter = 0, time = 0, nextFrame = 0, segment = null, ablationRevision = 0;
-    // Rules v18 spectral signatures are implemented only by the module lane.
     const Spectral = c.spectralLaw ? spectralLawApi() : null;
-    // Rules v20 resolution-limited passive pictures (spec #passive-resolution).
-    const passiveResolutionRules = !!Spectral && c.rulesVersion >= 20;
-    if (c.spectralLaw && !Spectral) throw new Error("Rules v18 sensing requires spectral-law.js to be loaded before combat-model.js.");
+    if (c.spectralLaw && !Spectral) throw new Error("Spectral sensing requires spectral-law.js to be loaded before combat-model.js.");
     const bodyIndex = new Map();
     const pointingPrediction = trackScratch(), associationPrediction = trackScratch(),
       replayPrediction = trackScratch(), activePropagation = trackScratch(), activePredictions = [];
@@ -309,7 +307,7 @@
       return bodyIndex;
     }
     function queueArray(kind) {
-      return kind === "report" ? pending : kind === "navigation" ? pendingNavigation : pendingCoordination;
+      return kind === "report" ? pending : pendingCoordination;
     }
     let deliveryCohorts = null;
     function enqueue(kind, message) {
@@ -382,10 +380,11 @@
       delete copied._numericModules; delete copied._numericMeasurement; delete copied._numericProvenance;
       delete copied._numericEvidenceIds;
       delete copied._passiveRays; delete copied._crossFix; delete copied._passiveEstimator;
-      delete copied._passiveSchedule; delete copied._passiveSeen;
+      delete copied._passiveSchedule; delete copied._passiveSeen; delete copied._passiveConflictEpochs;
       delete copied._estimateBase;
-      if (!copied.provenance && contact._publicationProvenance?.observationId === contact.observationId)
-        copied.provenance = contact._publicationProvenance.value;
+      const cachedProvenance = contact._publicationProvenance;
+      if (!copied.provenance && cachedProvenance && cachedProvenance.observationId === contact.observationId)
+        copied.provenance = cachedProvenance.value;
       delete copied._publicationProvenance;
       copied.stateEpoch = copied.epoch;
       copied.pos = contact.kind === "track" ? [copied.x, copied.y] : null;
@@ -464,6 +463,7 @@
         b.radius = footprint.radius * Math.sqrt(visible);
         b.signature = footprint.signature * visible;
       }
+      Physical.layoutModules(b.modules, b.radius);
       b.mass = b.hullMass + b.modules.reduce((n, m) => n + (m.hp > 0 ? m.mass : 0), 0);
       // Stored payload hull markers have no HP. Their paid structure ablates
       // with their own hardware, not with the carrier's independent inventory.
@@ -513,10 +513,11 @@
     function pointingState(contact, at) {
       return propagateTrackInto(contact, at, pointingPrediction, c.mu, c.assumedAcceleration, c.trackerMode);
     }
-    function resolvedPointing(body, obs, part) {
+    function resolvedPointing(body, obs, part, at = time) {
+      part = Targeting.withPinFallback(part, at);
       const local = part.mode === "fixed" || part.mode === "off" ? noContacts :
-        fireControlContacts(body, obs, time, part.mode === "auto" && !part.targetId);
-      return pointingSolution(body, part, local, time, obs?.friendlyNavigation,
+        fireControlContacts(body, obs, at, part.mode === "auto" && !part.targetId);
+      return pointingSolution(body, part, local, at, obs?.friendlyNavigation,
         runtime.pointingTarget, pointingScratch, pointingState);
     }
     function pointing(body, obs, part) {
@@ -528,21 +529,22 @@
     const contactReadRevisions = new WeakMap();
     function invalidateContactRead(obs) {
       if (obs) invalidateDeliveredContacts(obs.contacts);
-      const state = obs && contactReadRevisions.get(bubbleRules ? obs.contacts : obs);
+      const state = obs && contactReadRevisions.get(ordinary ? obs.contacts : obs);
       if (state) state.revision++;
     }
-    function fireControlContacts(body, obs, at, firstTrack = false) {
+    function fireControlContacts(body, obs, at, autoOnly = false) {
       if (!obs) return runtime.deliveredContacts ? runtime.deliveredContacts(body, noContacts, at) : noContacts;
-      const native = observers.get(body.id), owner = bubbleRules ? obs.contacts :
+      const native = observers.get(body.id), owner = ordinary ? obs.contacts :
         native?.contacts === obs.contacts ? native : obs;
       if (!contactReadRevisions.has(owner)) contactReadRevisions.set(owner, { revision: 0 });
       const revision = contactReadRevisions.get(owner);
-      if (runtime.deliveredContacts) return runtime.deliveredContacts(body, obs.contacts, at, revision, firstTrack);
-      if (!bubbleRules) return obs.contacts;
+      if (runtime.deliveredContacts) return runtime.deliveredContacts(body, obs.contacts, at, revision, autoOnly);
+      if (!ordinary) return obs.contacts;
       const receiver = native || obs;
       let views = nativeContactViews.get(receiver);
       if (!views || views.source !== obs.contacts || views.revision !== revision.revision) {
-        views = { source: obs.contacts, revision: revision.revision, contacts: obs.contacts.map(q =>
+        views = { source: obs.contacts, revision: revision.revision, contacts: obs.contacts
+          .filter(q => !q.supersededBy && (!q._fusionExcluded || q.sourceId === body.id)).map(q =>
           (q.ownerId ?? q.observerId) === body.id ? q : { ...q, ownerId: body.id, observerId: body.id,
             origin: q.origin || { observerId: q.ownerId ?? q.observerId, trackId: q.id } }) };
         nativeContactViews.set(receiver, views);
@@ -567,10 +569,11 @@
           width: !body.orders && body.deceptionWidth === undefined ? c.deceptionWidth : solved ? solved.width : g.width,
           effect: !body.orders && body.deceptionMode === undefined ? c.deceptionMode : g.effect,
         targetId: g.signalTargetId === "self" ? body.id : g.signalTargetId,
-        count: body.alive && scheduleOn(g.schedule, t) ? groupStrength(body, g) : 0,
+        count: body.alive && g.enabled !== false && scheduleOn(g.schedule, t) ? groupStrength(body, g) : 0,
         ...(Spectral && g.concealBands ? { concealBands: g.concealBands } : {}),
         ...(Spectral && g.projectBands ? { projectBands: g.projectBands } : {}),
-        ...(Spectral && law.spectralLaw.automaticAllocation && g.allocation !== undefined ? { allocation: g.allocation } : {}) };
+        ...(Spectral && g.bearingOffset !== undefined ? { bearingOffset: g.bearingOffset } : {}),
+        ...(Spectral && g.allocation !== undefined ? { allocation: g.allocation } : {}) };
       });
     }
     function historic(b, t) {
@@ -686,7 +689,7 @@
           for (let i = bodies.length - 1; i >= 0; i--) if (!remaining.has(bodies[i].id)) {
             observers.delete(bodies[i].id); bodies.splice(i, 1);
           }
-          for (const packet of [...pending, ...pendingNavigation]) if (!remaining.has(packet.receiverId)) {
+          for (const packet of pending) if (!remaining.has(packet.receiverId)) {
             const destination = bodies.find(b => b.modules.some(m => (packet.sensorModuleIds || []).includes(m.id))) ||
               bodies.find(b => b.modules.some(m => owner.get(m.id) === packet.receiverId));
             if (destination) packet.receiverId = destination.id;
@@ -708,6 +711,7 @@
       b.mass = b.hullMass + b.modules.reduce((sum, m) => sum + m.mass, 0);
       if (b.modules.some(m => !m.payloadId && m.hp <= 0) || b.modules.some(m => m.payloadId && m.type !== "hull" && m.hp <= 0))
         refreshGeometry(b);
+      else Physical.layoutModules(b.modules, b.radius);
       if (b.modules.length && !b.modules.some(m => m.hp > 0)) b.alive = false;
       for (const m of b.modules) { m.maxHp = m.maxHp === undefined ? m.hp : m.maxHp; m.alive = m.hp > 0; }
       rememberHealth(b);
@@ -739,8 +743,7 @@
         scanCounter: identity.scans, cueHoldUntil: 0,
         coordination: [], nextCoordination: t, sensorCoordination: [], nextSensorCoordination: t, sensorTasks: {},
         localContactCounter: identity.contacts, localObservationCounter: identity.observations, contactNamespace: encodeURIComponent(b.id),
-        friendlyNavigation: exactAllies ? [] : c.fairMode ? clone((c.friendlyKnowledgeByTeam || {})[b.team] || []) : friendlyEphemerides,
-        ...(exactAllies ? {} : { nextNavigation: t }),
+        friendlyNavigation: ordinary ? [] : friendlyEphemerides,
       });
       if (c.moduleGroups && observers.has(b.id)) {
         observers.get(b.id).nextFire = Math.max(t, b.initialNextFire || t, ...b.modules.filter(m => m.type === "laser").map(m => m.nextFire || t));
@@ -749,11 +752,6 @@
       if (study && summary.nodeEpochs && observers.has(b.id)) summary.nodeEpochs.push({
         nodeId: b.id, firstDetectT: null, firstTrackT: null, firstFireT: null, firstReportT: null,
       });
-      if (c.fairMode && !exactAllies && observers.has(b.id)) for (const navigation of observers.get(b.id).friendlyNavigation) {
-        const declaration = c.bodies.find(d => d.id === navigation.id && d.team === b.team);
-        if (declaration) navigation.accelerationBound = driveRatedForce(declaration.modules.filter(m => m.type === "drive" && !m.payloadId).length) /
-          (declaration.hullMass + declaration.modules.filter(m => !m.payloadId).reduce((sum, m) => sum + m.mass, 0));
-      }
     }
     for (const b of bodies) initializeBody(b, runtime.startTime || 0);
     if (study) {
@@ -779,7 +777,8 @@
       return id;
     }
     function sensorTasks(receiver, obs) {
-      return taskGroups(receiver, "sensor").map(group => {
+      return taskGroups(receiver, "sensor").map(task => {
+        const group = Targeting.withPinFallback(task, time, "sensor");
         const explicit = !!receiver.orders?.sensor.groups;
         if (explicit && !obs.sensorTasks[group.id]) obs.sensorTasks[group.id] = { cue: null, nextCue: 0, cueHoldUntil: 0, lastCuedAt: {} };
         return { group, state: explicit ? obs.sensorTasks[group.id] : obs, explicit };
@@ -803,9 +802,16 @@
       const receiver = bodies.find(b => observers.get(b.id) === obs);
       task = task || sensorTasks(receiver, obs)[0];
       if (!task) return { scout: { heading: 0, width: TAU, active: false }, targeter: { heading: 0, width: TAU, active: false } };
-      const { group: order, state, explicit } = task, cue = state.cue;
+      const { group: order, state, explicit } = task;
+      const auto = ordinary && order.mode === "auto" && !order.targetId ? resolvedPointing(receiver, obs, order, t) : null;
+      const held = state.cue;
+      // Newer local scout returns can cue a range scan rather than repeating a missed extrapolation.
+      const cue = held && !contactExpired(held, t) &&
+        (!auto || Number.isFinite(held.bearing) && !Number.isFinite(held.x) &&
+          (!auto.target || contactEvidenceEpoch(held) > contactEvidenceEpoch(auto.target))) ? held : null;
       let heading = receiver.sensorHeading || 0;
-      if (cue) {
+      if (auto && !cue) heading = auto.heading;
+      else if (cue) {
         const track = (c.planStudy || c.fairMode) && firstContactById(obs.contacts, cue.contactId, receiver, "track");
         if (track) {
           const state = track.covariance ? propagateTrackInto(track, t, pointingPrediction, c.mu, c.assumedAcceleration, c.trackerMode) :
@@ -814,9 +820,10 @@
         } else if (Number.isFinite(cue.x) && Number.isFinite(cue.y)) heading = Math.atan2(cue.y - receiver.y, cue.x - receiver.x);
         else if (cue.sourceId === receiver.id) heading = cue.bearing;
       }
-      if (order.mode !== "auto" || order.targetId || !cue) heading = pointing(receiver, obs, order);
+      if (!auto && (order.mode !== "auto" || order.targetId || !cue)) heading = pointing(receiver, obs, order);
       const count = groupStrength(receiver, order), enabled = order.mode !== "off" && count > 0;
-      const width = order.mode !== "auto" || order.targetId ? pointingWidth(receiver, obs, order) :
+      const width = auto && !cue ? auto.target ? Math.min(auto.width, order.focusWidth || .7) : auto.width :
+        order.mode !== "auto" || order.targetId ? pointingWidth(receiver, obs, order) :
         cue ? order.focusWidth || c.targeterWidth : order.width;
       const scheduled = scheduleOn(order.schedule, t);
       return { scout: { heading: explicit ? heading : receiver.sensorHeading || 0,
@@ -920,7 +927,10 @@
       }
       measureLegacyReturns(receiver, obs, t, task, wins, arrivals, exposureId);
     }
-      const cloakSources = new WeakMap();
+      const cloakSources = new WeakMap(), liveCloakSources = new Map();
+      function moduleDeception(effect) {
+        return { ...effect, ...(effect.effect === "displace" ? { groupCount: effect.count } : {}), count: 1 };
+      }
       function recordModules(t, onlyBody = null, at = null) {
         if (!c.moduleGroups) return;
         geometryRevision++;
@@ -934,13 +944,16 @@
           const point = { groupId: b.id, team: b.team, alive: false, signature: 0, radius: 0,
             sensors: emptyModuleTasks, deceptionGroups: emptyModuleTasks, driveOn: false, shieldOn: false };
           let cloak = null, deferred = 0;
-          if (Spectral && law.spectralLaw.automaticAllocation && state.deceptionGroups.some(Spectral.automatic)) {
+          if (Spectral) {
             cloak = cloakSources.get(b);
             if (!cloak) {
-              cloak = { work: Spectral.workspace(), bands: new Float64Array(Spectral.BAND_COUNT), pending: [],
-                moduleGroups: new Map(), reserveThrough: -Infinity };
+              cloak = Spectral.cloakSource(); cloak.pending = []; cloak.moduleGroups = new Map();
               cloakSources.set(b, cloak);
             }
+            cloak.id = b.id; cloak.side = b.team; cloak.layer = state.layer; cloak.alive = b.alive;
+            cloak.revision = geometryRevision;
+            Spectral.stageCloakGroups(cloak, state.deceptionGroups); cloak.sensors = taskWindows; cloak.trajectory = trajectory;
+            liveCloakSources.set(b.id, cloak);
             if (cloak.orders !== b.orders || cloak.modules !== b.modules) {
               const groups = taskGroups(b, "deceiver");
               cloak.moduleGroups.clear();
@@ -948,13 +961,6 @@
               while (cloak.pending.length < cloak.moduleGroups.size) cloak.pending.push({ point: {} });
               cloak.orders = b.orders; cloak.modules = b.modules;
               cloak.reserveThrough = -Infinity;
-            }
-            const boundary = Math.floor(t * 2);
-            if (boundary > cloak.reserveThrough) {
-              let count = 0;
-              for (const task of state.deceptionGroups) if (Spectral.automatic(task)) count++;
-              Spectral.reserveLoads(cloak.work, count * (Math.ceil(.5 / c.dt) + 2 * b.modules.length + 4), count);
-              cloak.reserveThrough = boundary;
             }
             cloak.bands.fill(0);
           }
@@ -970,9 +976,9 @@
             const groupIndex = cloak?.moduleGroups.get(m.id);
             const sourceEffect = groupIndex === undefined ? null : state.deceptionGroups[groupIndex];
             point.deceptionGroups = m.type !== "deceiver" || !(m.hp > 0) ? emptyModuleTasks : cloak ?
-              sourceEffect?.count > 0 ? [{ ...sourceEffect, count: 1 }] : emptyModuleTasks :
+              sourceEffect?.count > 0 ? [moduleDeception(sourceEffect)] : emptyModuleTasks :
               state.deceptionGroups.filter(g => taskGroups(b, "deceiver").find(q => q.id === g.id)
-                ?.moduleIds.includes(m.id) && (!law.spectralLaw.automaticAllocation || g.count > 0)).map(g => ({ ...g, count: 1 }));
+                ?.moduleIds.includes(m.id) && g.count > 0).map(moduleDeception);
             if (m.type === "drive" && m.hp > 0) point.signature += c.warmSignature * (state.driveLevel || 0);
             if (m.type === "shield" && m.hp > 0 && shieldRaisedAt({ ...b, moduleActuator: true,
               orders: { ...b.orders, laser: m.syncedLaserMission || b.orders.laser, shield: m.mission || b.orders.shield } }, t, "signature")) point.signature += c.shieldBrightness;
@@ -983,8 +989,7 @@
                 point.signature += Spectral.ACTIVITY.laserEnabled;
               if (m.hp > 0 && m.type === "deceiver" && point.deceptionGroups.some(g => g.count > 0 && g.effect && g.effect !== "none"))
                 point.signature += Spectral.ACTIVITY.deceiverTasked;
-              if (cloak && point.alive && point.band >= 0)
-                cloak.bands[point.band] += point.signature + (m.type === "capture" ? runtime.captureEmission?.(m.id) || 0 : 0);
+              if (cloak && point.alive && point.band >= 0) cloak.bands[point.band] += point.signature;
             }
             point.driveOn = point.shieldOn = false;
             if (cloak && point.deceptionGroups.some(Spectral.automatic)) {
@@ -996,15 +1001,21 @@
             members.set(m.id, history);
             moduleHistories.set(m.id, history);
           }
-          if (deferred) {
-            Spectral.allocateGroups(cloak.work, cloak.bands, taskWindows, state.deceptionGroups, b.id, c.sensorPower, law.spectralLaw);
-            for (let i = 0; i < deferred; i++) {
+          if (cloak) cloak.deferred = deferred;
+        }
+        if (Spectral) {
+          if (!onlyBody) for (const cloak of liveCloakSources.values())
+            if (cloak.revision !== geometryRevision) liveCloakSources.delete(cloak.id);
+          Spectral.allocateSources(liveCloakSources, c.sensorPower, law.spectralLaw, Math.floor(t * 2), Math.ceil(.5 / c.dt), runtime.captureEmission);
+          for (const cloak of liveCloakSources.values()) {
+            for (let i = 0; i < cloak.deferred; i++) {
               const row = cloak.pending[i];
-              const task = row.point.deceptionGroups[0], source = state.deceptionGroups[row.groupIndex];
+              const task = row.point.deceptionGroups[0], source = cloak.groups[row.groupIndex];
               task.autoLoads = source.autoLoads; task.autoShare = source.autoShare;
-              row.history.record(t, trajectory, row.point);
+              row.history.record(t, cloak.trajectory, row.point);
               row.history = null; row.point.deceptionGroups = emptyModuleTasks;
             }
+            cloak.deferred = 0;
           }
         }
       }
@@ -1023,7 +1034,7 @@
           if (effect.effect !== "conceal" && effect.effect !== "displace") continue;
           let target = targets.get(effect.targetId);
           if (!target) targets.set(effect.targetId, target = Spectral.fieldTarget());
-          if (effect.effect === "displace") target.displace += effect.count * c.displacement;
+          if (effect.effect === "displace") target.displace += Spectral.taskDisplacement(effect, win.width, c.displacement, law.spectralLaw);
           else Spectral.addConcealTask(target, effect, law.spectralLaw);
         }
         for (const target of targets.values()) Spectral.finishTarget(target, win.width, law.spectralLaw);
@@ -1033,7 +1044,18 @@
         const scatter = arrivals.poses[index], state = arrivals.states[index], range = arrivals.range[index],
           bearing = arrivals.bearing[index], effects = arrivals.effects[index], jamShare = arrivals.jamShare[index];
         const target = state.emissionKind === "warhead" ? null : field.targets.get(state.groupId);
-        const bias = target?.displace || 0;
+        const bias = kind === "targeter" ? 0 : Spectral.displacementBias(target?.displace, law.spectralLaw);
+        if (kind === "scout") for (const effect of effects) {
+          if (effect.effect !== "project") continue;
+          const apparent = wrapAngle(bearing + (effect.bearingOffset ?? law.spectralLaw.projectOffset));
+          if (Math.abs(wrapAngle(apparent - win.heading)) > win.width / 2) continue;
+          const bands = effect.projectBands ?? law.spectralLaw.defaultProject;
+          const load = Spectral.taskLoad(effect.count, effect.width, bands.length), inverse = 1 / Math.max(1, range ** 2);
+          for (const kind of bands) {
+            const band = Spectral.bandOf(kind), power = Spectral.phantomRay(band, load, inverse, law.spectralLaw);
+            if (power > 0) moduleRays.add(power, apparent, scatter.epoch, undefined, range, 0, 0, 0, false, null, band, power);
+          }
+        }
         if (Math.abs(wrapAngle(bearing - win.heading)) > win.width / 2 ||
           Math.abs(wrapAngle(bearing + bias - win.heading)) > win.width / 2) return null;
         // Round trip: every transmitting module of this group illuminates the
@@ -1053,15 +1075,16 @@
           }
           if (!transmit) return null;
         }
-        const emission = state.signature + (kind === "scout" ? (state.sensors || []).reduce((n, g) =>
-          n + (g.active && Math.abs(wrapAngle(bearing + Math.PI - g.heading)) <= g.width / 2 ? Spectral.activeEmission(g.width, c.sensorPower) : 0), 0) : 0);
+        const activeOut = kind === "scout" ? (state.sensors || []).reduce((n, g) =>
+          n + (g.active && Math.abs(wrapAngle(bearing + Math.PI - g.heading)) <= g.width / 2 ? Spectral.activeEmission(g.width, c.sensorPower) : 0), 0) : 0;
         let jam = 0;
         for (const g of effects) if (g.effect === "jam") jam += Spectral.jamEmission(g.count, g.width, c.jamPower);
         const band = state.transient ? Spectral.emissionBand(state.emissionKind) : state.band;
-        const inverse = 1 / Math.max(1, range ** 2);
+        const inverse = 1 / Math.max(1, range ** 2), transmission = target?.T ? target.T[band] : 1;
+        const activeShare = activeOut * transmission * inverse;
         const ray = spectralRay;
         ray.extra = null; ray.extraScale = 0;
-        let power = Spectral.emitRay(ray, band, emission, target?.T ? target.T[band] : 1, jam, inverse);
+        let power = Spectral.emitRay(ray, band, state.signature + activeOut, transmission, jam, inverse);
         if (target?.P && !field.projected.has(state.groupId)) {
           field.projected.add(state.groupId);
           power += Spectral.projectRay(ray, target, inverse);
@@ -1070,7 +1093,7 @@
         power += echo;
         moduleRays.add(power, wrapAngle(bearing + bias), scatter.epoch, transmit ?
           c.signalPropagation === "instant-v1" ? 2 * range / c.c : t - transmit.epoch : undefined,
-          range, echo, jamShare, state.radius, state.transient, transmit, ray.band, ray.bandPower, ray.extra, ray.extraScale);
+          range, echo, jamShare, state.radius, state.transient, transmit, ray.band, ray.bandPower, ray.extra, ray.extraScale, activeShare);
       }
       function measureModules(receiver, obs, t, task) {
         const wins = windowAt(obs, t, task), exposureId = `scan:${receiver.id.length}:${receiver.id}:${++obs.scanCounter}`;
@@ -1197,7 +1220,7 @@
           // v20 passive picture (R82): this receiver separates two emitters only
           // beyond k=3 of its own bearing σ; a chain of closer emitters (one hull
           // or ten) is one smear. Transient flashes pool apart from module rays.
-          const pictured = kind === "scout" && passiveResolutionRules;
+          const pictured = (kind === "scout");
           const angularResolution = pictured ? PASSIVE_RESOLUTION.k * Math.max(.0005, c.bearingNoise /
             Math.sqrt(Math.max(.1, win.duty * Math.min(8, TAU / Math.max(win.width, .05))))) * Math.sqrt((1 + jam) / win.count) : resolution;
           const resolved = !pictured ? Physical.resolveRayScratch(moduleRays, resolution, kind === "targeter" ? 3 * c.delayNoise / Math.sqrt(win.count) : Infinity) :
@@ -1210,12 +1233,15 @@
             // signal: home-on-jam uses J_other (spectral-law otherJam).
             const homing = field && kind === "scout" ? { own: returnRay.ownJam,
               jam: Spectral.jamNoise(Math.max(0, totalJam - returnRay.ownJam), law.spectralLaw) } : null;
+            const homeOnJam = homing?.own > 0;
+            const activeShare = homing ? returnRay.ownActive : 0;
+            const cap = homeOnJam ? law.spectralLaw.homeOnJamCap : activeShare > 0 ? law.spectralLaw.homeOnActiveCap : 0;
             const noiseKey = `${task.group.moduleIds.slice().sort().join(",")}:${t}:${returnRay.flash ? "flash" : kind}:${index}`;
-            const flux = c.rulesVersion >= 20 ? powerNoiseFactor(rng(seedHash(c.seed, `module-power:${noiseKey}`))()) : 1;
+            const flux = powerNoiseFactor(rng(seedHash(c.seed, `module-power:${noiseKey}`))());
             const response = homingSensorResponse({ range: 1, strength: field && kind === "targeter" ?
               returnRay.echo : returnRay.power, count: win.count, width: win.width,
               duty: win.duty, jam: homing ? homing.jam : jam, active: kind === "targeter" },
-              homing?.own > 0 ? law.spectralLaw.homeOnJamCap : 0, c, flux);
+              cap, c, flux, homeOnJam ? undefined : activeShare);
             if (!response) continue;
             const random = rng(seedHash(c.seed, `module-exposure:${noiseKey}`));
             // v20: the smear width is itself a noisy readout (noise σ/√2 per axis),
@@ -1296,8 +1322,7 @@
           if (!response) continue;
           const { sigma } = response;
           const bearing = wrapAngle(trueBearing + bias + measurementNoise() * sigma);
-          const snr = response.snr * (c.rulesVersion >= 20 ?
-            powerNoiseFactor(rng(seedHash(c.seed, `sensor-power:${receiver.id}:${noiseKey}:${Math.round(t / c.dt)}:${kind}${missionKey}`))()) : 1);
+          const snr = response.snr * (powerNoiseFactor(rng(seedHash(c.seed, `sensor-power:${receiver.id}:${noiseKey}:${Math.round(t / c.dt)}:${kind}${missionKey}`))()));
           const report = { observationId: newBubbleObservation(obs),
             kind: "bearing", layer: receiver.layer ?? 0, observerId: receiver.id, sourceId: receiver.id, receiverId: receiver.id,
             exposureId, scanId: `${exposureId}:${kind}`, exposureAt: t,
@@ -1318,8 +1343,7 @@
             if (c.signalPropagation === "instant-v1") est.epoch = t;
             const { positionCovariance } = est;
             Object.assign(report, est, { kind: "track", codedDelay: delay, transmitAt: transmit.epoch, positionCovariance,
-              positionSigma: c.trackerMode === "legacy" ? Math.max(0.08, Math.hypot(est.incomingRange * sigma, c.c * delayNoise / 2)) :
-                axisSigma(positionCovariance), incomingRange: est.incomingRange });
+              positionSigma: axisSigma(positionCovariance), incomingRange: est.incomingRange });
             if (c.fairMode) {
               const angularSigma = Math.SQRT2 * sigma;
               const angularExtent = 2 * Math.asin(Math.min(1, physicalRadius / Math.max(1e-9, range))) + measurementNoise() * angularSigma;
@@ -1357,7 +1381,7 @@
           epoch: m.epoch, anchorEpoch: q._anchor.epoch, reason: "Outside bounded replay lag: retained in evidence archive, not fused into newer posterior." });
         return false;
       }
-      const estimate = estimateTrack(q, bubbleRules ? m : clone(m), c);
+      const estimate = estimateTrack(q, ordinary ? m : clone(m), c);
       if (estimate.rejected) {
           event("association-rejected", t, { actorId: receiver.id, contactId: q.id, observationId: m.observationId,
             scanId: m.scanId, reason: "Chronological replay would require posterior speed incompatible with its uncertainty. Evidence archived, posterior unchanged." });
@@ -1371,6 +1395,8 @@
         observations: q.observations + 1, deliveredAt: t, receivedAt: m.receivedAt, bearing: m.bearing, channel: m.channel,
         sourceId: m.sourceId, measuredNoise: m.measuredNoise, observationId: m.observationId,
         _measurement: acceptedMeasurement(m, t) });
+      if (m.channel === "targeter" && Number.isFinite(m.transmitAt) && m.epoch > (q.lastOwnEchoAt ?? -Infinity))
+        q.lastOwnEchoAt = m.epoch;
       if (m.shieldEvidence && (!q.shieldEvidence || m.shieldEvidence.observedAt >= q.shieldEvidence.observedAt))
         q.shieldEvidence = clone(m.shieldEvidence);
       if (c.fairMode) {
@@ -1384,7 +1410,8 @@
     }
     function obsCue(id, state, m, t) {
       if (c.planStudy || c.fairMode) return;
-      observers.get(id).cue = { x: state.x, y: state.y, sourceId: m.sourceId, receivedAt: m.receivedAt, deliveredAt: t };
+      observers.get(id).cue = { x: state.x, y: state.y, sourceId: m.sourceId, measurementEpoch: m.epoch,
+        receivedAt: m.receivedAt, deliveredAt: t };
     }
     function selectPlanCue(receiver, obs, t, task) {
       const state = task.state, group = task.group;
@@ -1393,6 +1420,7 @@
       const pursuitId = receiver.orders?.navigation.targetId || receiver.guidanceTrackId;
       const pursuit = pursuitId ? resolveDeliveredContact(receiver, pursuitId, fireControlContacts(receiver, obs, t), t)?.id : undefined;
       const tracks = obs.contacts.filter(q => !q.mergedInto && (q.layer ?? 0) === (receiver.layer ?? 0) && q.kind === "track" &&
+        !contactExpired(q, t) &&
         (t - q.deliveredAt <= 5 || task.explicit && state.cue?.contactId === q.id && t < state.cueHoldUntil ||
           task.explicit && group.policy === "pursuit" && contactMatchesId(q, pursuit) && t - q.deliveredAt <= 10)).map(q => {
         const state = q.covariance ? propagateTrack(q, t, c.mu, c.assumedAcceleration, c.trackerMode) :
@@ -1406,6 +1434,7 @@
           score: 1 + urgency + Math.min(1, (state.positionSigma || 0) / Math.max(1, range * c.targeterWidth)) };
       });
       const candidates = [...tracks, ...obs.contacts.filter(q => (q.layer ?? 0) === (receiver.layer ?? 0) && q.kind === "bearing" && q.sourceId === receiver.id &&
+        !contactExpired(q, t) &&
         t - q.deliveredAt <= 5 && !tracks.some(track => Math.abs(wrapAngle(track.bearing - q.bearing)) < 0.12))
         .map(q => ({ q, bearing: q.bearing,
           dwell: Math.min(8, Math.max(2 * c.sensorCadence, 2 * PLAN_CONTRACT.launchDistance / c.c + c.processingLatency + 2 * c.sensorCadence)),
@@ -1451,7 +1480,7 @@
       else { selected.q.lastCuedAt = t; invalidateContactRead(obs); }
       state.cueHoldUntil = t + selected.dwell;
       state.cue = { ...(selected.state || { bearing: selected.bearing }), sourceId: selected.q.sourceId,
-        contactId: selected.q.id, receivedAt: selected.q.receivedAt, deliveredAt: t };
+        contactId: selected.q.id, measurementEpoch: contactEvidenceEpoch(selected.q), receivedAt: selected.q.receivedAt, deliveredAt: t };
       event("targeter-cue", t, { actorId: receiver.id, groupId: group.id, contactId: selected.q.id, bearing: selected.bearing,
         eligibleContactIds: candidates.map(candidate => candidate.q.id), holdUntil: state.cueHoldUntil, dwell: selected.dwell,
         mode: selected.q.kind === "track" && selected.q.observations >= 3 ? "maintenance" : "acquisition",
@@ -1467,7 +1496,7 @@
         evidenceX: q.x, evidenceY: q.y, observations: q.observations });
     }
     function relay(m, source, t, contact) {
-      if (bubbleRules) {
+      if (ordinary) {
         if (m.sentAt !== undefined || m.kind === "rejected") return;
         const ready = m.deliveredAt;
         const pose = sampleHistory(histories.get(source.id), ready) || source;
@@ -1589,6 +1618,10 @@
       }
     }
     const passivePublisher = { changed: invalidateContactRead,
+      excluded(receiver, id) {
+        const source = bodyIndex.get(id);
+        if (source?.team === receiver.team) return !!source.orders?.sensor?.excludeFromFusion;
+      },
       newContact(obs, receiver, t) { checkContactCapacity(obs, t, receiver); return newContactId(obs); } };
     // v20: a same-source track this scan could not hold apart from a current
     // return (within that receiver's k·σ resolution) is one smear; retire it into
@@ -1598,7 +1631,7 @@
       for (const q of obs.contacts) {
         if (q.kind !== "bearing" || q.channel !== "scout" || q.mergedInto || q._crossFix || assigned.has(q) ||
             q.sourceId !== m.sourceId || (q.layer ?? 0) !== (m.layer ?? 0) || q.scanId === m.scanId ||
-            !(m.epoch - (q._passiveRays?.at(-1)?.epoch ?? -Infinity) <= PASSIVE_CROSS_FIX.windowSeconds)) continue;
+            !(m.epoch - (q._passiveRays?.at(-1)?.epoch ?? -Infinity) <= PASSIVE_RESOLUTION.windowSeconds)) continue;
         const dt = m.epoch - q.epoch;
         if (!(dt >= 0)) continue;
         const predicted = q.bearing + (Number.isFinite(q.bearingRate) ? q.bearingRate * dt : 0);
@@ -1631,8 +1664,6 @@
       settleBubblePictures(t);
       const scanAssignments = new Map(), arrivals = new Map(), trackReceivers = new Set();
       const passiveReceivers = new Set(), resolutionScans = new Map();
-      if (c.trackerMode === "legacy" && c.reportLink === "local") pending.sort((a, b) =>
-        b.observationId - a.observationId);
       const messages = queueArray("report");
       deliveryCohorts = new Map();
       for (const m of messages) deliveryBucket(m, true).push(m);
@@ -1651,7 +1682,7 @@
           i++; continue;
         }
         const m = messages.splice(i, 1)[0], obs = observers.get(m.receiverId);
-        if (!receiver?.alive || !obs || bubbleRules && !Bubbles.live(receiver) ||
+        if (!receiver?.alive || !obs || ordinary && !Bubbles.live(receiver) ||
             (!c.fairMode && !has(receiver, "sensor") && !has(receiver, "laser"))) continue;
         if (obs.seen.has(m.observationId)) continue;
         obs.seen.set(m.observationId, t);
@@ -1675,7 +1706,8 @@
           continue;
         }
         if (m.kind === "bearing") {
-          if (!c.planStudy && !c.fairMode && m.sourceId === receiver.id) obs.cue = { bearing: m.bearing, sourceId: m.sourceId, receivedAt: m.receivedAt, deliveredAt: m.deliveredAt };
+          if (!c.planStudy && !c.fairMode && m.sourceId === receiver.id) obs.cue = { bearing: m.bearing, sourceId: m.sourceId,
+            measurementEpoch: m.epoch, receivedAt: m.receivedAt, deliveredAt: m.deliveredAt };
           let bearingContact;
           if (c.bearingAssociation === BEARING_ASSOCIATION) {
             const key = `bearing:${m.receiverId}:${m.sourceId}:${m.scanId || m.observationId}`;
@@ -1704,9 +1736,9 @@
           bindContactOrigin(bearingContact, m, receiver);
           // v18 only.
           if (Spectral && m.channel === "scout") {
-            bearingContact._passiveRays = appendPassiveRay(bearingContact._passiveRays || [], bubbleRules ? m : clone(m), t);
+            bearingContact._passiveRays = appendPassiveRay(bearingContact._passiveRays || [], ordinary ? m : clone(m), t);
             passiveReceivers.add(obs);
-            if (passiveResolutionRules && m.angularResolution > 0) {
+            if ((m.angularResolution > 0)) {
               const key = `${m.receiverId}:${m.sourceId}:${m.scanId}`;
               if (!resolutionScans.has(key)) resolutionScans.set(key, { obs, m, assigned: new Set() });
               resolutionScans.get(key).assigned.add(bearingContact);
@@ -1718,46 +1750,31 @@
               m.sourceId === receiver.id ? "Delivered local passive bearing cues targeting window; no range." : "Remote bearing retained in source frame; no local cue or range fix." });
           continue;
         }
-        let best = null, distance = Infinity;
         trackReceivers.add(obs);
-        if (c.trackerMode !== "legacy") {
-          const key = `${bubbleRules ? Bubbles.groupFor(contactBubbles, m.receiverId).id : m.receiverId}:${m.scanId || m.observationId}`;
-          if (!scanAssignments.has(key)) {
-            const scan = [m, ...deliveryBucket(m).filter(report => report !== m && report.receiverId === m.receiverId && report.kind === "track" &&
-              report.scanId === m.scanId && !obs.seen.has(report.observationId) &&
-              (report.deliveredAt !== null && report.deliveredAt <= t ||
-                report.transport === "em" && report.sentAt === m.sentAt && report.sendX === m.sendX && report.sendY === m.sendY))];
-            activePredictionCursor = 0;
-            scanAssignments.set(key, associateScanReturns(scan, obs.contacts.filter(q => !q.mergedInto && q.kind === "track"), (q, epoch) => {
-              const earlier = replayState(q, epoch);
-              if (!earlier || earlier.epoch > epoch) return null;
-              const out = activePredictions[activePredictionCursor] ||= trackScratch();
-              activePredictionCursor++;
-              return propagateTrackInto(earlier, epoch, out, c.mu, c.assumedAcceleration, c.trackerMode);
-            }, c.maxSpeed, (state, epoch) => propagateTrackInto(state, epoch, activePropagation, c.mu, c.assumedAcceleration, c.trackerMode),
-              !runtime.eventTypes || runtime.eventTypes.has("association"),
-              (state, first, last) => associationForecastReach(state, first, last, c.mu, c.assumedAcceleration, c.trackerMode)));
-          }
-          const association = scanAssignments.get(key);
-          best = association.assignments.get(m.observationId) || null;
-          event("association", t, { actorId: receiver.id, observationId: m.observationId, scanId: m.scanId,
-            contactId: best ? best.id : null, disposition: best ? "assigned" : "new-contact",
-            rejectedGates: association.gates.get(m.observationId),
-            policy: "scan-likelihood-v1",
-            reason: "Scan-wide sorted uncertainty-penalized likelihood edges, one distinct return per contact per source exposure/channel. Unmatched evidence initializes a separate hypothesis." });
-        } else for (const q of obs.contacts) {
-          if (q.mergedInto || m.epoch - (q._measurement?.epoch ?? q.epoch) > 180 ||
-            (q.layer ?? 0) !== (m.layer ?? 0) || q.kind !== "track" || (c.trackerMode === "legacy" && q.deliveredAt >= m.deliveredAt + 1e-9)) continue;
-          const age = m.epoch - q.epoch;
-          let predicted = null;
-          if (c.trackerMode !== "legacy") {
-            const earlier = replayState(q, m.epoch);
-            if (earlier && earlier.epoch <= m.epoch) predicted = propagateTrack(earlier, m.epoch, c.mu, c.assumedAcceleration, c.trackerMode);
-          }
-          const d = predicted ? Math.hypot(m.x - predicted.x, m.y - predicted.y) : Math.hypot(m.x - q.x - q.vx * age, m.y - q.y - q.vy * age);
-          const gate = Math.max(6, 4 * (q.positionSigma + m.positionSigma) + c.maxSpeed * Math.min(1, Math.abs(age)));
-          if (d < gate && d < distance) { best = q; distance = d; }
+        const key = `${ordinary ? Bubbles.groupFor(contactBubbles, m.receiverId).id : m.receiverId}:${m.scanId || m.observationId}`;
+        if (!scanAssignments.has(key)) {
+          const scan = [m, ...deliveryBucket(m).filter(report => report !== m && report.receiverId === m.receiverId && report.kind === "track" &&
+            report.scanId === m.scanId && !obs.seen.has(report.observationId) &&
+            (report.deliveredAt !== null && report.deliveredAt <= t ||
+              report.transport === "em" && report.sentAt === m.sentAt && report.sendX === m.sendX && report.sendY === m.sendY))];
+          activePredictionCursor = 0;
+          scanAssignments.set(key, associateScanReturns(scan, obs.contacts.filter(q => !q.mergedInto && q.kind === "track"), (q, epoch) => {
+            const earlier = replayState(q, epoch);
+            if (!earlier || earlier.epoch > epoch) return null;
+            const out = activePredictions[activePredictionCursor] ||= trackScratch();
+            activePredictionCursor++;
+            return propagateTrackInto(earlier, epoch, out, c.mu, c.assumedAcceleration, c.trackerMode);
+          }, c.maxSpeed, (state, epoch) => propagateTrackInto(state, epoch, activePropagation, c.mu, c.assumedAcceleration, c.trackerMode),
+            !runtime.eventTypes || runtime.eventTypes.has("association"),
+            (state, first, last) => associationForecastReach(state, first, last, c.mu, c.assumedAcceleration, c.trackerMode)));
         }
+        const association = scanAssignments.get(key);
+        let best = association.assignments.get(m.observationId) || null;
+        event("association", t, { actorId: receiver.id, observationId: m.observationId, scanId: m.scanId,
+          contactId: best ? best.id : null, disposition: best ? "assigned" : "new-contact",
+          rejectedGates: association.gates.get(m.observationId),
+          policy: "scan-likelihood-v1",
+          reason: "Scan-wide sorted uncertainty-penalized likelihood edges, one distinct return per contact per source exposure/channel. Unmatched evidence initializes a separate hypothesis." });
         if (!best) {
           checkContactCapacity(obs, t, receiver);
           best = { id: newContactId(obs), layer: m.layer ?? 0, observerId: receiver.id, kind: "track", x: m.x, y: m.y, vx: 0, vy: 0,
@@ -1772,44 +1789,16 @@
             if (epochs.firstTrackT === null) epochs.firstTrackT = t;
           }
         }
-        if (c.trackerMode !== "legacy") {
-          if (assimilate(best, m, receiver, t)) {
-            fuseContactBands(best, m);
-            bindContactOrigin(best, m, receiver);
-            if (!m.transport) relay(m, receiver, t, best);
-            event("detect", t, { actorId: receiver.id, contactId: best.id, observationId: m.observationId,
-              sourceId: m.sourceId, scanId: m.scanId, epoch: m.epoch, receivedAt: m.receivedAt, deliveredAt: m.deliveredAt, transmitAt: m.transmitAt,
-              codedDelay: m.codedDelay, bearing: m.bearing, positionSigma: best.positionSigma, velocitySigma: best.velocitySigma,
-              vx: best.vx, vy: best.vy, trackerMode: c.trackerMode });
-            recordTrackEvaluation(best, t);
-          } else if (!m.transport) relay(m, receiver, t);
-          continue;
-        }
-        const age = m.epoch - best.epoch;
-        if (age > 0.05 && best.observations > 0) {
-          const measuredVx = (m.x - best.lastX) / (m.epoch - best.lastEpoch), measuredVy = (m.y - best.lastY) / (m.epoch - best.lastEpoch);
-          const velocityGain = best.observations < 3 ? 0.85 : 0.45;
-          best.vx += velocityGain * (clamp(measuredVx, -c.maxSpeed, c.maxSpeed) - best.vx);
-          best.vy += velocityGain * (clamp(measuredVy, -c.maxSpeed, c.maxSpeed) - best.vy);
-          best.velocitySigma = Math.max(0.08, Math.SQRT2 * m.positionSigma / Math.max(0.5, m.epoch - best.lastEpoch));
-        }
-        const rx = m.x - m.receiverX, ry = m.y - m.receiverY, r = Math.hypot(rx, ry);
-        const closing = -((best.vx - receiver.vx) * rx + (best.vy - receiver.vy) * ry) / Math.max(1, r);
-        best.observations++;
-        Object.assign(best, { x: m.x, y: m.y, epoch: m.epoch, lastX: m.x, lastY: m.y, lastEpoch: m.epoch,
-          positionSigma: m.positionSigma, confidence: Math.min(0.95, 0.3 + best.observations * 0.08), bearing: m.bearing,
-          receivedAt: m.receivedAt, deliveredAt: m.deliveredAt, measuredNoise: m.measuredNoise, channel: "targeter",
-          observationId: m.observationId, _measurement: acceptedMeasurement(m, t) });
-        fuseContactBands(best, m);
-        bindContactOrigin(best, m, receiver);
-        if (!m.transport) relay(m, receiver, t, best);
-        best._evidence = insertEvidence((best._evidence || []).filter(fix => fix.epoch >= t - TRACK_COALESCENCE.liveSeconds), m, trackEvidenceOrder);
-        indexEvidence(best._evidence, true);
-        if (m.shieldEvidence && (!best.shieldEvidence || m.shieldEvidence.observedAt >= best.shieldEvidence.observedAt))
-          best.shieldEvidence = clone(m.shieldEvidence);
-        event("detect", t, { actorId: receiver.id, contactId: best.id, epoch: m.epoch, receivedAt: m.receivedAt, deliveredAt: m.deliveredAt,
-          observationId: m.observationId, sourceId: m.sourceId, transmitAt: m.transmitAt, codedDelay: m.codedDelay, bearing: m.bearing, measuredNoise: m.measuredNoise });
-        recordTrackEvaluation(best, t);
+        if (assimilate(best, m, receiver, t)) {
+          fuseContactBands(best, m);
+          bindContactOrigin(best, m, receiver);
+          if (!m.transport) relay(m, receiver, t, best);
+          event("detect", t, { actorId: receiver.id, contactId: best.id, observationId: m.observationId,
+            sourceId: m.sourceId, scanId: m.scanId, epoch: m.epoch, receivedAt: m.receivedAt, deliveredAt: m.deliveredAt, transmitAt: m.transmitAt,
+            codedDelay: m.codedDelay, bearing: m.bearing, positionSigma: best.positionSigma, velocitySigma: best.velocitySigma,
+            vx: best.vx, vy: best.vy, trackerMode: c.trackerMode });
+          recordTrackEvaluation(best, t);
+        } else if (!m.transport) relay(m, receiver, t);
       }
       deliveryCohorts = null;
       for (const scan of resolutionScans.values()) mergeUnresolvedBearings(scan, t);
@@ -1824,10 +1813,10 @@
       const trackPictures = new Map();
       for (const obs of trackReceivers) {
         const { pairs, merges } = coalesceTrackPicture(trackPictures, obs.contacts, t, obs.trackCoalescence,
-          (q, at) => q.covariance ? propagateTrack(q, at, c.mu, c.assumedAcceleration, c.trackerMode) : q, bubbleRules,
+          (q, at) => q.covariance ? propagateTrack(q, at, c.mu, c.assumedAcceleration, c.trackerMode) : q, ordinary,
           (q, epoch) => coalescenceReach(q, epoch, c.mu, c.assumedAcceleration, c.trackerMode));
         obs.trackCoalescence = pairs;
-        if (bubbleRules) {
+        if (ordinary) {
           const owner = obs.contacts[0]?.observerId;
           const group = owner && Bubbles.groupFor(contactBubbles, owner);
           if (group) group.picture.trackCoalescence = pairs;
@@ -1850,7 +1839,7 @@
         delete contact._measurementRangeObservationId;
         delete contact._measurementRangeEstimateKm;
       }
-      if (bubbleRules) {
+      if (ordinary) {
         contact.origin ||= { observerId: measurement.sourceId, trackId: contact.id };
         contact.estimateReceiverId = measurement.sourceId;
         return;
@@ -1862,89 +1851,31 @@
     }
     function navigateFriendlies(t) {
       if (!c.fairMode) return;
-      if (exactAllies) {
-        const current = new Map();
-        for (const body of bodies) current.set(body.id, body);
-        for (const [id, obs] of observers) {
-          const receiver = current.get(id);
-          if (!receiver) continue;
-          let cache = navigationCaches.get(obs);
-          if (!cache || cache.navigation !== obs.friendlyNavigation) {
-            cache = { navigation: obs.friendlyNavigation, fixes: new Map() };
-            for (const fix of cache.navigation) cache.fixes.set(fix.id, fix);
-            navigationCaches.set(obs, cache);
-          }
-          for (const body of bodies) if (body.team === receiver.team && !cache.fixes.has(body.id)) {
-            const fix = { id: body.id };
-            cache.fixes.set(body.id, fix); cache.navigation.push(fix);
-          }
-          for (const fix of cache.navigation) {
-            const body = current.get(fix.id);
-            if (body?.team === receiver.team) {
-              fix.layer = body.layer ?? 0;
-              fix.x = body.x; fix.y = body.y; fix.vx = body.vx; fix.vy = body.vy;
-              fix.radius = body.radius;
-              fix.ended = !body.alive;
-            } else fix.ended = true;
-            fix.epoch = t;
-            fix.accelerationBound = 0;
-          }
-        }
-        return;
-      }
-      const messages = queueArray("navigation");
-      for (let i = 0; i < messages.length;) {
-        const report = messages[i];
-        if (report.deliveredAt > t + 1e-9) { i++; continue; }
-        messages.splice(i, 1);
-        const obs = observers.get(report.receiverId);
-        if (!obs) continue;
-        let navigation = obs.friendlyNavigation.find(n => n.id === report.id);
-        if (navigation && report.epoch <= navigation.epoch) continue;
-        if (report.ended && !navigation) continue;
-        if (!navigation) {
-          navigation = { id: report.id, radius: report.radius, accelerationBound: report.accelerationBound };
-          obs.friendlyNavigation.push(navigation);
-        }
-        if (report.ended) {
-          // Own-hull telemetry ends at its retarded loss/regroup epoch; the
-          // last fix is retained as evidence but no longer gates fire.
-          Object.assign(navigation, { ended: true, endedAt: report.epoch });
-        } else {
-          Object.assign(navigation, { layer: report.layer ?? 0, x: report.x, y: report.y, vx: report.vx, vy: report.vy, epoch: report.epoch,
-            accelerationBound: report.accelerationBound });
-          if (navigation.ended) { delete navigation.ended; delete navigation.endedAt; }
-        }
-        if (report.ended) event("friendly-navigation-ended", t, { actorId: report.receiverId, friendlyId: report.id,
-          epoch: report.epoch, deliveredAt: t,
-          reason: "Authenticated own hull telemetry ended (all hardware destroyed or hull regrouped); its last fix no longer gates fire." });
-        else event("friendly-navigation", t, { actorId: report.receiverId, friendlyId: report.id, epoch: report.epoch,
-          deliveredAt: t, reason: c.signalPropagation === "instant-v1" ?
-            "Authenticated hull-radio beacon; same-epoch emission pose plus processing delay, no health/kill report." :
-            "Authenticated hull-radio beacon; retarded emission pose plus processing delay, no health/kill report." });
-      }
+      const current = new Map();
+      for (const body of bodies) current.set(body.id, body);
       for (const [id, obs] of observers) {
-        if (t + 1e-9 < obs.nextNavigation) continue;
-        obs.nextNavigation = t + c.sensorCadence;
-        const receiver = bodies.find(b => b.id === id);
-        if (!receiver.alive) continue;
-        for (const sender of bodies) {
-          if (sender.id === id || sender.team !== receiver.team) continue;
-          const sample = causalSample(histories.get(sender.id), receiver, t, c.c);
-          if (!sample) continue;
-          if (!sample.alive) {
-            const known = obs.friendlyNavigation.find(n => n.id === sender.id);
-            if (!known || known.ended || known.epoch >= sample.epoch ||
-                messages.some(m => m.ended && m.receiverId === id && m.id === sender.id)) continue;
-            if (pendingNavigation.length >= LIMITS.maxPending) throw new Error("Navigation pending safety limit exceeded.");
-            enqueue("navigation", { layer: sample.layer ?? 0, receiverId: id, id: sender.id, ended: true,
-              epoch: sample.epoch, deliveredAt: t + c.processingLatency });
-            continue;
-          }
-          if (pendingNavigation.length >= LIMITS.maxPending) throw new Error("Navigation pending safety limit exceeded.");
-          enqueue("navigation", { layer: sample.layer ?? 0, receiverId: id, id: sender.id, x: sample.x, y: sample.y, vx: sample.vx, vy: sample.vy,
-            epoch: sample.epoch, deliveredAt: t + c.processingLatency, radius: sample.radius ?? sender.radius,
-            accelerationBound: sample.navigationAccelerationBound || 0 });
+        const receiver = current.get(id);
+        if (!receiver) continue;
+        let cache = navigationCaches.get(obs);
+        if (!cache || cache.navigation !== obs.friendlyNavigation) {
+          cache = { navigation: obs.friendlyNavigation, fixes: new Map() };
+          for (const fix of cache.navigation) cache.fixes.set(fix.id, fix);
+          navigationCaches.set(obs, cache);
+        }
+        for (const body of bodies) if (body.team === receiver.team && !cache.fixes.has(body.id)) {
+          const fix = { id: body.id };
+          cache.fixes.set(body.id, fix); cache.navigation.push(fix);
+        }
+        for (const fix of cache.navigation) {
+          const body = current.get(fix.id);
+          if (body?.team === receiver.team) {
+            fix.layer = body.layer ?? 0;
+            fix.x = body.x; fix.y = body.y; fix.vx = body.vx; fix.vy = body.vy;
+            fix.radius = body.radius;
+            fix.ended = !body.alive;
+          } else fix.ended = true;
+          fix.epoch = t;
+          fix.accelerationBound = 0;
         }
       }
     }
@@ -1967,7 +1898,7 @@
       });
       if (obs.friendlyNavigation.some(n => {
         if (n.id === carrier.id || n.id === child.id || n.ended ||
-          exactAllies && (n.layer ?? 0) !== (child.layer ?? 0)) return false;
+          (n.layer ?? 0) !== (child.layer ?? 0)) return false;
         let state = { ...n }, left = Math.max(0, t - n.epoch);
         while (left > 1e-9) { const h = Math.min(0.1, left); state = integrateStep(state, h, c.mu); left -= h; }
         return Math.hypot(state.x - child.x, state.y - child.y) <= n.radius + child.radius +
@@ -1983,19 +1914,11 @@
       appendPoint(histories.get(carrier.id), historic(carrier, t));
       payload.launched = true;
       bodies.push(child); initializeBody(child, t);
-      const childObserver = observers.get(child.id);
-      if (childObserver && !exactAllies) {
-        const parentFix = childObserver.friendlyNavigation.find(n => n.id === carrier.id);
-        if (parentFix) Object.assign(parentFix, { x: carrier.x, y: carrier.y, vx: carrier.vx, vy: carrier.vy, epoch: t,
-          accelerationBound: driveRatedForce(carrier.modules.filter(m => m.type === "drive" && !m.payloadId).length) / carrier.mass });
-      }
-      if (exactAllies) navigateFriendlies(t);
-      else obs.friendlyNavigation.push({ id: child.id, x: child.x, y: child.y, vx: child.vx, vy: child.vy, radius: child.radius, epoch: t,
-        accelerationBound: driveRatedForce(child.modules.filter(m => m.type === "drive").length) / child.mass });
+      navigateFriendlies(t);
       if (study) summary.payloadLaunches++;
       event("payload-launched", t, { actorId: carrier.id, bodyId: child.id, team: child.team, contactId: contact.id,
         beforeMass, carrierMass: carrier.mass, payloadMass: child.mass,
-        armed: has(child, "warhead"), selectionMeaning: request.selectionMeaning || null,
+        armed: false, selectionMeaning: request.selectionMeaning || null,
         vx: child.vx, vy: child.vy, carrierVx: carrier.vx, carrierVy: carrier.vy,
         reason: "Purchased attached parts detach with their damaged HP and exact carrier velocity; no launch kick or truth-based intercept course." });
     }
@@ -2030,7 +1953,7 @@
         }
         return resolvedPointing(body, obs, part);
       };
-      const sensor = resolvePart(order.sensor);
+      const sensor = resolvePart(Targeting.withPinFallback(order.sensor, t, "sensor"));
       body.sensorHeading = sensor.heading;
       body.sensorWidth = sensor.width;
       body.shieldEnabled = shieldRaisedAt(body, t);
@@ -2064,22 +1987,6 @@
       if (diagnostics || body.targetingDiagnostics?.length) body.targetingDiagnostics = diagnostics || [];
       appendPoint(histories.get(body.id), historic(body, t));
     }
-    const guidanceTrackCache = new WeakMap();
-    const guidanceTrackKeys = ["id", "kind", "layer", "x", "y", "vx", "vy", "epoch", "receivedAt", "deliveredAt", "createdAt", "covariance",
-      "positionSigma", "velocitySigma", "observations", "confidence", "bearing", "bearingSigma", "sourceId",
-      "observedExtent", "extentSigma", "extentResolved", "extentEpoch"];
-    guidanceTrackKeys.push("crossFix", "provenance");
-    function guidanceTrack(q) {
-      const prior = guidanceTrackCache.get(q);
-      if (prior && guidanceTrackKeys.every((key, i) => q[key] === prior.values[i])) return prior.snapshot;
-      const clean = {};
-      for (const key of guidanceTrackKeys) if (q[key] !== undefined)
-        clean[key] = typeof q[key] === "object" && q[key] !== null ? clone(q[key]) : q[key];
-      clean.ranged = q.kind === "track";
-      const snapshot = freeze(clean);
-      guidanceTrackCache.set(q, { values: guidanceTrackKeys.map(key => q[key]), snapshot });
-      return snapshot;
-    }
     const noStationFuse = Object.freeze({});
     function controlBodies(t) {
       if (!c.fairMode) return;
@@ -2091,7 +1998,7 @@
         body.nextGuidance = t + cadence;
         const defendedId = runtime.guidanceFriendlyTarget?.(body, t) ?? body.controller.parameters?.defendId;
         const navMode = body.orders?.navigation?.mode;
-        if (exactAllies && defendedId && runtime.guidanceStation && (!navMode || navMode === "coast") && !study &&
+        if (ordinary && defendedId && runtime.guidanceStation && (!navMode || navMode === "coast") && !study &&
             runtime.continuous && runtime.eventTypes && !runtime.eventTypes.has("guidance")) {
           const ownReference = bodyIndex.get(defendedId);
           if (runtime.guidanceStation(body, ownReference?.team === body.team && ownReference.alive ? ownReference : null, t)) {
@@ -2105,20 +2012,19 @@
           runtime.guidanceUsesContacts?.(body) !== false;
         const delivered = needsTracks ? fireControlContacts(body, obs, t) : noContacts;
         let tracks;
-        if (bubbleRules && runtime.guidanceAcceptsBubbleContacts && Targeting.isBubbleScoped(delivered)) {
+        if (ordinary && runtime.guidanceAcceptsBubbleContacts && Targeting.isBubbleScoped(delivered)) {
           let hasMerged = false;
           for (let i = 0; i < delivered.length; i++) if (delivered[i].mergedInto) { hasMerged = true; break; }
           tracks = hasMerged ? Targeting.markBubbleScoped(delivered.filter(q => !q.mergedInto)) : delivered;
         } else {
           tracks = delivered.filter(q => !q.mergedInto)
             .map(q => {
-              if (!bubbleRules) return guidanceTrack(q);
               const contact = hullContact(q, body, t);
               contact.ranged = q.kind === "track";
               return contact;
             });
         }
-        const defended = obs && obs.friendlyNavigation.find(n => n.id === defendedId && (!exactAllies || !n.ended));
+        const defended = obs && obs.friendlyNavigation.find(n => n.id === defendedId && (!ordinary || !n.ended));
         const navigation = body.orders && body.orders.navigation;
         const controller = navigation ? { ...body.controller } : body.controller;
         if (navigation) {
@@ -2143,6 +2049,10 @@
         physics: { mu: c.mu, c: c.c, maxSpeed: c.maxSpeed, blastRadius: c.blastRadius, centralRadius: c.centralRadius },
         payloads: (body.payloads || []).map(p => ({ id: p.body.id, standingOrder: p.standingOrder,
           available: !p.launched && body.modules.some(m => m.payloadId === p.body.id && m.hp > 0) })) };
+        if (tacticalGuidance && packet.own.warhead) {
+        packet.strikeStartedAt = Math.max(body.orderEpoch ?? body.birthTime ?? 0, c.weaponsFreeAt ?? 0);
+        packet.strikeArming = body.strikeArming;
+        }
         let command = guidanceController(packet);
         if (navigation && navigation.mode === "burn") {
           const force = t - (body.orderEpoch || 0) < navigation.duration ? packet.own.maxDriveForce * navigation.power : 0;
@@ -2172,34 +2082,28 @@
         if (obs) launchPayload(body, obs, command.launch && { ...command.launch, selectionMeaning: command.launchSelectionMeaning }, t);
       }
     }
-    // Rules v18 commanded fuse: the warhead's own guidance chooses a detonation epoch
-    // from its delivered estimate (never truth), or a player fuse radius restores a
-    // fixed-radius proximity trigger. The physical detector and blast law are unchanged.
+    // Delivered estimates can schedule a fuse check, not authorize detonation without a physical hull.
     function commandFuse(body, command, t, cadence) {
-      if (c.fusePolicy === "strike-armed-v1") {
-        const arming = command.arming;
-        if (arming && (!Number.isFinite(arming.armedAt) || arming.armedAt > t + 1e-9 ||
-          !Number.isFinite(arming.startedAt) || arming.startedAt > arming.armedAt ||
-          !["terminal", "immediate"].includes(arming.mode) || arming.shipId !== body.id))
-          throw new Error("Strike arming requires this hull's mode and elapsed strike epochs.");
-        const previous = body.strikeArming;
-        if (!arming || !previous || previous.startedAt !== arming.startedAt || previous.contactId !== arming.contactId)
-          proximityReturns.delete(body.id);
-        body.strikeArming = arming ? clone(arming) : null;
-        if (arming && (!previous || previous.startedAt !== arming.startedAt || previous.armedAt !== arming.armedAt))
-          event("warhead-armed", arming.armedAt, { actorId: body.id, mode: arming.mode, contactId: arming.contactId,
-            ...(arming.mode === "terminal" && command.armingEvidence ? { armingEvidence: command.armingEvidence } : {}) });
-      }
+      const arming = command.arming;
+      if (arming && (!Number.isFinite(arming.armedAt) || arming.armedAt > t + 1e-9 ||
+        !Number.isFinite(arming.startedAt) || arming.startedAt > arming.armedAt ||
+        !["terminal", "immediate"].includes(arming.mode) || arming.shipId !== body.id))
+        throw new Error("Strike arming requires this hull's mode and elapsed strike epochs.");
+      const previous = body.strikeArming;
+      if (!arming || !previous || previous.startedAt !== arming.startedAt || previous.contactId !== arming.contactId)
+        proximityReturns.delete(body.id);
+      body.strikeArming = arming ? clone(arming) : null;
+      if (arming && (!previous || previous.startedAt !== arming.startedAt || previous.armedAt !== arming.armedAt))
+        event("warhead-armed", arming.armedAt, { actorId: body.id, mode: arming.mode, contactId: arming.contactId,
+          ...(arming.mode === "terminal" && command.armingEvidence ? { armingEvidence: command.armingEvidence } : {}) });
       if (command.fuse === undefined && command.fuseRadius === undefined) { delete body.fuseRadius; return; }
-      if (!["closest-approach-v1", "strike-armed-v1"].includes(c.fusePolicy))
-        throw new Error("Commanded fuses require a commanded fuse policy.");
       if (command.fuseRadius !== undefined) {
         if (!(command.fuseRadius > 0 && command.fuseRadius <= c.blastRadius)) throw new Error("Fuse radius must be positive and fit the blast radius.");
         body.fuseRadius = command.fuseRadius;
       } else delete body.fuseRadius;
       const fuse = command.fuse;
       if (!fuse || !has(body, "warhead") || proximityReturns.has(body.id) ||
-        c.fusePolicy === "strike-armed-v1" && !body.strikeArming) return;
+        !body.strikeArming) return;
       if (!Number.isFinite(fuse.at) || fuse.at < t - 1e-9 || fuse.at > t + cadence + 1e-9)
         throw new Error("A commanded fuse epoch must lie within the current guidance interval.");
       proximityReturns.set(body.id, { targetId: null, sensedAt: t, time: Math.max(t, fuse.at), commanded: true,
@@ -2319,7 +2223,7 @@
           } else {
             const cohorts = [];
             for (const m of ready) {
-              const order = m.mission || receiver.orders.laser;
+              const order = Targeting.withPinFallback(m.mission || receiver.orders.laser, t);
               const elim = order.firePolicy === "eliminate";
               const shot = elim ? m.launchedShotIndex || 0 : 0;
               const cursor = elim ? m.laserAimCursor ?? m.launchedShotIndex ?? 0 : 0;
@@ -2338,7 +2242,7 @@
           }
         }
         for (const hardware of groupsList) {
-          const mission = hardware[0].mission || receiver.orders.laser;
+          const mission = Targeting.withPinFallback(hardware[0].mission || receiver.orders.laser, t);
           if (!mission.enabled) continue;
           let nextFire = hardware[0].nextFire || 0;
           for (let i = 1; i < hardware.length; i++) {
@@ -2353,7 +2257,7 @@
         }
         return;
       }
-      const order = receiver.orders && receiver.orders.laser;
+      const order = Targeting.withPinFallback(receiver.orders?.laser, t);
       const eliminate = order?.firePolicy === "eliminate";
       if (t < (c.weaponsFreeAt || 0) || order && !order.enabled) return;
       if (order && !scheduleOn(order.schedule, t, c.pulseDuration)) return;
@@ -2380,7 +2284,7 @@
             if (!mutated) {
               mutated = true;
               contacts = sourceContacts.slice(0, i);
-              if (bubbleRules || Targeting.isBubbleScoped(sourceContacts)) Targeting.markBubbleScoped(contacts);
+              if (ordinary || Targeting.isBubbleScoped(sourceContacts)) Targeting.markBubbleScoped(contacts);
               sources = new WeakMap();
             }
             sources.set(result, q);
@@ -2388,13 +2292,13 @@
           if (mutated) contacts.push(result);
         }
       }
-      let geometry = bubbleRules && fireGeometry.get(obs.contacts);
+      let geometry = ordinary && fireGeometry.get(obs.contacts);
       if (!geometry || geometry.epoch !== t) {
         const projections = new Map();
-        if (bubbleRules) projections.byId = true;
+        if (ordinary) projections.byId = true;
         projections.returns = new Map();
         geometry = { epoch: t, projections };
-        if (bubbleRules) fireGeometry.set(obs.contacts, geometry);
+        if (ordinary) fireGeometry.set(obs.contacts, geometry);
       }
       const distanceProjections = geometry.projections;
       if (obs.commitments.length) {
@@ -2417,7 +2321,7 @@
       const aimCursor = c.moduleGroups ? laserModules[0]?.laserAimCursor ?? shotIndex : receiver.laserAimCursor ?? shotIndex;
       const actuatorId = c.moduleGroups ? laserModules[0]?.actuationGroup || laserModules[0]?.id : receiver.id;
       const feedbackState = c.moduleGroups ? laserModules[0] : receiver;
-      const readRevision = contactReadRevisions.get(bubbleRules ? obs.contacts : observers.get(receiver.id))?.revision;
+      const readRevision = contactReadRevisions.get(ordinary ? obs.contacts : observers.get(receiver.id))?.revision;
       let wakes = fireReachWakes.get(feedbackState);
       if (!wakes || wakes.order !== order || wakes.source !== sourceContacts || wakes.revision !== readRevision ||
           wakes.receiverId !== receiver.id || wakes.layer !== receiver.layer || wakes.layerSegment !== receiver.layerSegment) {
@@ -2431,7 +2335,7 @@
         const ownHullIds = c.fairMode ? new Set(bodies.filter(b => b.team === receiver.team).map(b => b.id)) : null;
         return friendlyNavigationCache = obs.friendlyNavigation.filter(q => !q.ended && (!ownHullIds || ownHullIds.has(q.id)));
       };
-      const matchReceiverId = bubbleRules ? receiver.id : undefined;
+      const matchReceiverId = ordinary ? receiver.id : undefined;
       let withheld = "designated-track-not-delivered", occluded, friendlyBlocked;
       const trackMode = order?.mode === "track";
       const queue = trackMode ? [...new Set((order.targetIds || [order.targetId])
@@ -2482,8 +2386,7 @@
             shortfallKm: Math.max(0, range - (runtime.beamRange || 2000)) } };
           rejection = withheld = "pulse-reach"; continue;
         }
-        const intercept = evidence?.intercept || (c.trackerMode === "legacy" ? predictIntercept(contact, receiver, t, c.c) :
-          predictOrbitalIntercept(contact, receiver, t, c.c, c.mu, c.assumedAcceleration, c.trackerMode));
+        const intercept = evidence?.intercept || predictOrbitalIntercept(contact, receiver, t, c.c, c.mu, c.assumedAcceleration, c.trackerMode);
         if (!intercept) {
           const age = t - contact.epoch, range = Math.hypot(contact.x + contact.vx * age - receiver.x,
             contact.y + contact.vy * age - receiver.y);
@@ -2656,7 +2559,7 @@
       if (publishDiagnostics) shotEvaluations.push({ kind: "shot-prediction", time: t + intercept.delay, firedAt: t, observerId: receiver.id, contactId: contact.id,
         x: intercept.x, y: intercept.y, evidenceEpoch: contact.epoch, evidenceX: contact.x, evidenceY: contact.y });
       const nextDamage = (contact.estimatedDamage || 0) + energy * hitProbability * candidate.capture;
-      if (!bubbleRules && !Object.isFrozen(contact)) contact.estimatedDamage = nextDamage;
+      if (!ordinary && !Object.isFrozen(contact)) contact.estimatedDamage = nextDamage;
       obs.relayFireState[contact.id] = nextDamage;
       const retained = obs.contacts.find(q => q.id === contact.id);
       if (retained && retained !== contact && !Object.isFrozen(retained)) retained.estimatedDamage = nextDamage;
@@ -2760,60 +2663,125 @@
       }
       event("kill", t, { bodyId: b.id, reason, ...cause });
     }
-    function damage(b, dose, t, pulse, inventory = b.modules) {
-      let energy = dose, changed = false, destroyed = false;
-      for (const m of inventory) {
-        if (m.hp <= 0 || energy <= 0) continue;
-        const before = m.hp;
-        const ablated = Math.min(m.hp, energy); m.hp -= ablated; energy -= ablated;
-        if (truthEnabled()) try { runtime.onTruthEvent("module-damage", t, truthDetails({ actorId: pulse.actorId,
-          bodyId: b.id, moduleId: m.id, pulseId: pulse.id ?? null, damage: ablated, beforeHp: before, hp: m.hp,
-          incidence: Number.isFinite(pulse.dx) ? { x: -pulse.dx, y: -pulse.dy } : null }, t), bodies); } catch {}
-        if (m.hp <= 1e-9) {
-          destroyed = true;
-          m.hp = 0; m.alive = false;
-          event("module-destroyed", t, { actorId: pulse.actorId, bodyId: b.id, module: m.type, moduleId: m.id, payloadId: m.payloadId || null });
-          if (m.type === "warhead") {
-            if (study) {
-              if (!c.fairMode || b.team === "enemy") { summary.neutralizedMissiles++; summary.laserNeutralizations++; }
-              summary.teamMetrics[b.team].warheadsNeutralized++;
+    function hullHeading(b, t, vx, vy) {
+      const force = has(b, "drive") ? burnForce(b, t, c) : ZERO_FORCE;
+      if (force.x !== 0 || force.y !== 0) return Math.atan2(force.y, force.x);
+      if (vx * vx + vy * vy > 1e-12) return Math.atan2(vy, vx);
+      return Number.isFinite(b.heading) ? b.heading : 0;
+    }
+    function damageModule(b, m, dose, t, actorId, pulseId, ix, iy) {
+      const before = m.hp;
+      m.hp = Math.max(0, before - dose);
+      const ablated = before - m.hp;
+      if (!(ablated > 0)) return 0;
+      if (m.hp === 0) m.alive = false;
+      if (truthEnabled()) try { runtime.onTruthEvent("module-damage", t, truthDetails({ actorId,
+        bodyId: b.id, moduleId: m.id, pulseId, damage: ablated, beforeHp: before, hp: m.hp,
+        incidence: ix || iy ? { x: ix, y: iy } : null }, t), bodies); } catch {}
+      if (m.hp === 0) {
+        event("module-destroyed", t, { actorId, bodyId: b.id, module: m.type, moduleId: m.id, payloadId: m.payloadId || null });
+        if (pulseId !== null && m.type === "warhead") {
+          if (study) {
+            if (!c.fairMode || b.team === "enemy") { summary.neutralizedMissiles++; summary.laserNeutralizations++; }
+            summary.teamMetrics[b.team].warheadsNeutralized++;
+          }
+          event("neutralized", t, { bodyId: b.id, team: b.team, payloadId: m.payloadId || null, actorId,
+            reason: "Warhead module ablated; inert wreck cannot detonate." });
+        }
+      }
+      return ablated;
+    }
+    function finishDamage(b, ablated, destroyed, t, actorId, pulseId, trigger) {
+      if (!(ablated > 0)) return;
+      if (study && pulseId !== null) summary.damageEnergy += ablated;
+      if (destroyed) refreshGeometry(b); else rememberHealth(b);
+      event("damage", t, { actorId, bodyId: b.id, pulseId, energy: ablated });
+      if (destroyed && b.modules.every(m => m.hp <= 0)) {
+        if (trigger) kill(b, t, "Within warhead blast radius.", { cause: "blast", actorId, trigger });
+        else kill(b, t, "All modules ablated; inert wreck follows its ballistic history.", { cause: "laser", actorId });
+      } else recordChange(b, t);
+    }
+    function damage(b, dose, t, pulse, inventory, heading, beamOffset, width) {
+      const ix = -pulse.dx, iy = -pulse.dy, cos = Math.cos(heading), sin = Math.sin(heading);
+      const x = ix * cos + iy * sin, y = iy * cos - ix * sin;
+      // Sample the captured transverse profile without advancing sensing or
+      // guidance streams. Pulse IDs and hull IDs survive paused checkpoints.
+      let word = seedHash(seedHash(c.seed, b.id), pulse.id);
+      word = Math.imul(word ^ word >>> 16, 0x7feb352d);
+      word = Math.imul(word ^ word >>> 15, 0x846ca68b);
+      const lo = clamp(beamOffset - width, -b.radius, b.radius), hi = clamp(beamOffset + width, -b.radius, b.radius);
+      const u = lo + (hi - lo) * (((word ^ word >>> 16) >>> 0) + .5) / 4294967296;
+      let energy = dose, ablated = 0, destroyed = false;
+      while (energy > 0) {
+        let front = null, frontDepth = -Infinity, nearest = null, gap = Infinity, nearestDepth = -Infinity;
+        for (let i = 0; i < inventory.length; i++) {
+          const m = inventory[i];
+          if (m.hp <= 0) continue;
+          const depth = m.lx * x + m.ly * y, delta = Math.abs(m.ly * x - m.lx * y - u);
+          if (delta <= m.lr) {
+            const entry = depth + Math.sqrt(Math.max(0, (m.lr - delta) * (m.lr + delta)));
+            if (entry > frontDepth || (entry === frontDepth && m.id < front.id)) { front = m; frontDepth = entry; }
+          } else {
+            const distance = delta - m.lr;
+            if (distance < gap || (distance === gap && (depth > nearestDepth || (depth === nearestDepth && m.id < nearest.id)))) {
+              nearest = m; gap = distance; nearestDepth = depth;
             }
-            event("neutralized", t, { bodyId: b.id, team: b.team, payloadId: m.payloadId || null, actorId: pulse.actorId,
-              reason: "Warhead module ablated; inert wreck cannot detonate." });
           }
         }
-        changed ||= m.hp < before;
+        const m = front || nearest;
+        if (!m) break;
+        const absorbed = damageModule(b, m, energy, t, pulse.actorId, pulse.id, ix, iy);
+        ablated += absorbed;
+        energy -= absorbed;
+        destroyed ||= m.hp === 0;
+        if (m.hp > 0) break;
       }
-      if (!changed) return;
-      if (study) summary.damageEnergy += dose - energy;
-      if (destroyed) refreshGeometry(b); else rememberHealth(b);
-      recordChange(b, t);
-      event("damage", t, { actorId: pulse.actorId, bodyId: b.id, pulseId: pulse.id, energy: dose - energy });
-      if (b.modules.every(m => m.hp <= 0)) kill(b, t, "All modules ablated; inert wreck follows its ballistic history.",
-        { cause: "laser", actorId: pulse.actorId });
+      finishDamage(b, ablated, destroyed, t, pulse.actorId, pulse.id);
     }
-    function blast(missile, target, t, positions, trigger = "contact", simultaneousFuses = new Set(), fusedModules = null) {
-      if (!has(missile, "warhead") && !simultaneousFuses.has(missile.id)) return;
-      const p = positions.get(missile.id), targetPosition = target && positions.get(target.id);
-      emissionEvents.push(Physical.emission("warhead", { ...missile, ...p }, t,
-        fusedModules || missile.modules.filter(m => m.type === "warhead" && m.hp > 0).map(m => m.id)));
-      const targetInBlast = trigger === "contact" || !!targetPosition && Math.hypot(targetPosition.x - p.x, targetPosition.y - p.y) <= c.blastRadius + target.radius;
+    function blastDamage(b, t, actorId, trigger, dx, dy, range, heading, neutralize) {
+      const ix = range > 0 ? dx / range : 0, iy = range > 0 ? dy / range : 0;
+      const cos = Math.cos(heading), sin = Math.sin(heading), x = ix * cos + iy * sin, y = iy * cos - ix * sin;
+      const overlap = c.blastRadius - range;
+      const penetration = overlap >= 0 ? 1 : clamp(1 + overlap / b.radius, 0, 1) ** 2;
+      let ablated = 0, destroyed = false, warheadLost = false;
+      for (const m of b.modules) if (m.hp > 0) {
+        const exposure = penetration === 1 ? 1 : clamp((overlap + m.lx * x + m.ly * y + m.lr) / b.radius, 0, 1);
+        const rating = Number.isFinite(m.maxHp) ? Math.max(m.hp, m.maxHp) : m.hp;
+        const dose = penetration === 1 ? m.hp : rating * (penetration + (1 - penetration) * exposure);
+        ablated += damageModule(b, m, dose, t, actorId, null, ix, iy);
+        if (m.hp === 0) {
+          destroyed = true;
+          warheadLost ||= m.type === "warhead";
+        }
+      }
+      if (warheadLost && neutralize) {
+        if (study) {
+          summary.teamMetrics[b.team].warheadsNeutralized++;
+          if (b.team === "enemy") summary.neutralizedMissiles++;
+        }
+        event("neutralized", t, { actorId, bodyId: b.id, team: b.team, cause: "opposing-warhead-blast",
+          reason: "Opposing paid interceptor blast disables the armed hull." });
+      }
+      finishDamage(b, ablated, destroyed, t, actorId, null, trigger);
+    }
+    function blast(missile, commanded, t, positions, simultaneousFuses, fusedModules) {
+      const p = positions.get(missile.id), trigger = "proximity";
+      emissionEvents.push(Physical.emission("warhead", { ...missile, ...p }, t, fusedModules));
       const affected = bodies.filter(b => {
         const q = positions.get(b.id);
         return (b.layer ?? 0) === (missile.layer ?? 0) && b.alive && (Math.hypot(q.x - p.x, q.y - p.y) <= c.blastRadius + b.radius ||
-          trigger === "contact" && b.id === target?.id || b.id === missile.id);
+          b.id === missile.id);
       });
       if (study) {
         summary.detonations++;
         summary.teamMetrics[missile.team].detonations++;
-        if ((!c.fairMode || missile.team === "enemy") && targetInBlast) summary.penetrations++;
+        if (missile.team === "enemy" && affected.some(b => b.team !== missile.team)) summary.penetrations++;
       }
-      const commanded = trigger === "proximity" && !target;
-      event("blast", t, { actorId: missile.id, bodyId: target?.id ?? null, trigger, affectedBodyIds: affected.map(b => b.id),
+      event("blast", t, { actorId: missile.id, bodyId: null, trigger, affectedBodyIds: affected.map(b => b.id),
         x: p.x, y: p.y, radius: c.blastRadius, ...(commanded ? { fuseMode: "closest-approach" } : {}),
-        reason: trigger === "contact" ? "Swept armed-hull contact. Shield cannot stop blast." : commanded ?
+        reason: commanded ?
           "Own guidance commanded detonation at its estimated closest approach. Shield cannot stop blast; allies can be damaged." :
-          "Integral short-range proximity return triggers detonation. Shield cannot stop blast; allies can be damaged." });
+          "Physical proximity triggers detonation. Shield cannot stop blast; allies can be damaged." });
       // Operator truth only: the actual distance to the nearest opposing hull at detonation.
       if (truthEnabled()) try {
         let nearest = null;
@@ -2824,23 +2792,18 @@
           if (!nearest || distance < nearest.distance) nearest = { bodyId: b.id, distance, radius: b.radius };
         }
         runtime.onTruthEvent("warhead-truth", t, { actorId: missile.id, trigger, fuseMode: commanded ? "closest-approach" :
-          trigger === "proximity" ? (missile.fuseRadius !== undefined ? "fixed-radius" : "proximity") : "contact",
+          missile.fuseRadius !== undefined ? "fixed-radius" : "proximity",
           nearestOpposingId: nearest?.bodyId ?? null, actualMissDistance: nearest?.distance ?? null,
           withinBlast: !!nearest && nearest.distance <= c.blastRadius + nearest.radius, blastRadius: c.blastRadius,
           basis: "Post-detonation truth: nearest opposing hull, not authenticated as the strike target." }, bodies);
       } catch {}
       for (const b of affected) {
-        if (b.alive) {
-          if (c.fairMode && b.team !== missile.team && has(b, "warhead") && !simultaneousFuses.has(b.id)) {
-            if (study) {
-              summary.teamMetrics[b.team].warheadsNeutralized++;
-              if (b.team === "enemy") summary.neutralizedMissiles++;
-            }
-            event("neutralized", t, { actorId: missile.id, bodyId: b.id, team: b.team,
-              cause: "opposing-warhead-blast", reason: "Opposing paid interceptor blast disables the armed hull." });
-          }
-          kill(b, t, b.id === missile.id ? "warhead detonation" : "Within warhead blast radius.",
-            { cause: "blast", actorId: missile.id, trigger });
+        if (!b.alive) continue;
+        if (b === missile) kill(b, t, "warhead detonation", { cause: "blast", actorId: missile.id, trigger });
+        else {
+          const q = positions.get(b.id), dx = p.x - q.x, dy = p.y - q.y;
+          blastDamage(b, t, missile.id, trigger, dx, dy, Math.hypot(dx, dy), hullHeading(b, t, q.vx, q.vy),
+            c.fairMode && b.team !== missile.team && !simultaneousFuses.has(b.id));
         }
       }
     }
@@ -2982,14 +2945,14 @@
           const crossing = sweptCircle(oldPose, endpoint, ORIGIN_PT, ORIGIN_PT, c.centralRadius + b.radius);
           if (crossing !== null) {
             collisions.push({ f: crossing, type: "central", b });
-            if (physicalProximity) endpoint.surfaceFraction = crossing;
+            endpoint.surfaceFraction = crossing;
           }
           if (runtime.obstacles) for (const obstacle of runtime.obstacles(time, endEpoch, b.layer ?? 0)) {
             if ((b.layer ?? 0) !== (obstacle.layer ?? 0)) continue;
             const f = sweptCircle(oldPose, endpoint, obstacle.from, obstacle.to, obstacle.radius + b.radius);
             if (f !== null) {
               collisions.push({ f, type: "central", b, obstacleId: obstacle.id });
-              if (physicalProximity && f < (endpoint.surfaceFraction ?? Infinity)) endpoint.surfaceFraction = f;
+              if ((f < (endpoint.surfaceFraction ?? Infinity))) endpoint.surfaceFraction = f;
             }
           }
         }
@@ -3028,76 +2991,29 @@
       }
       for (const missile of advancing) {
         if (time < (c.weaponsFreeAt || 0)) continue;
-        if (c.fusePolicy === "strike-armed-v1" && !missile.strikeArming) continue;
+        if (!missile.strikeArming) continue;
         const pendingFuse = proximityReturns.get(missile.id);
-        if (physicalProximity) {
-          if (!missile.alive || !has(missile, "warhead") || c.noDefense && missile.team === "friendly") continue;
-          const a = old.get(missile.id), z = end.get(missile.id);
-          const armedAt = c.fusePolicy === "strike-armed-v1" ? missile.strikeArming.armedAt :
-            (missile.birthTime || 0) + c.proximityArmingDelay;
-          if (!Number.isFinite(armedAt)) continue;
-          const lo = dt > 0 ? Math.max(0, (armedAt - time) / dt) : 0;
-          let closest = Infinity;
-          if (lo <= 1) for (const target of advancing) {
-            if (!target.alive || target.team === missile.team || (target.layer ?? 0) !== (missile.layer ?? 0)) continue;
-            const b = old.get(target.id), q = end.get(target.id);
-            const contact = sweptCircle(a, z, b, q, missile.radius + target.radius);
-            const hi = Math.min(1, z.surfaceFraction ?? Infinity, q.surfaceFraction ?? Infinity, contact ?? Infinity);
-            const f = physicalFuseFraction(a, z, b, q, lo, hi,
-              Math.min(missile.fuseRadius ?? c.blastRadius, c.blastRadius),
-              missile.fuseRadius !== undefined, contact !== null && contact === hi);
-            if (f < closest) closest = f;
-          }
-          if (closest <= 1) collisions.push({ f: closest, type: "proximity", missile, target: missile });
-          if (pendingFuse?.commanded && pendingFuse.time <= endEpoch) {
-            collisions.push({ f: dt > 0 ? clamp((pendingFuse.time - time) / dt, 0, 1) : 0, type: "proximity", missile,
-              target: missile, commanded: true, sensedAt: pendingFuse.sensedAt, estimatedMiss: pendingFuse.estimatedMiss });
-            proximityReturns.delete(missile.id);
-          }
-          continue;
+        if (!missile.alive || !has(missile, "warhead") || c.noDefense && missile.team === "friendly") continue;
+        const a = old.get(missile.id), z = end.get(missile.id);
+        const armedAt = missile.strikeArming.armedAt;
+        if (!Number.isFinite(armedAt)) continue;
+        const lo = dt > 0 ? Math.max(0, (armedAt - time) / dt) : 0;
+        let closest = Infinity;
+        if (lo <= 1) for (const target of advancing) {
+          if (!target.alive || target.team === missile.team || (target.layer ?? 0) !== (missile.layer ?? 0)) continue;
+          const b = old.get(target.id), q = end.get(target.id);
+          const contact = sweptCircle(a, z, b, q, missile.radius + target.radius);
+          const hi = Math.min(1, z.surfaceFraction ?? Infinity, q.surfaceFraction ?? Infinity, contact ?? Infinity);
+          const f = physicalFuseFraction(a, z, b, q, lo, hi,
+            Math.min(missile.fuseRadius ?? c.blastRadius, c.blastRadius),
+            missile.fuseRadius !== undefined, contact !== null && contact === hi);
+          if (f < closest) closest = f;
         }
-        // A commanded fuse has no target body; the missile stands in for the same-layer check.
-        if (pendingFuse?.commanded && pendingFuse.time <= time + dt + 1e-9) {
-          const { id } = missile;
+        if (closest <= 1) collisions.push({ f: closest, type: "proximity", missile });
+        if (pendingFuse?.commanded && pendingFuse.time <= endEpoch) {
           collisions.push({ f: dt > 0 ? clamp((pendingFuse.time - time) / dt, 0, 1) : 0, type: "proximity", missile,
-            target: missile, sensedAt: pendingFuse.sensedAt, commanded: true, estimatedMiss: pendingFuse.estimatedMiss });
-          proximityReturns.delete(id);
-        } else if (pendingFuse && pendingFuse.time <= time + dt + 1e-9 &&
-          (missile.layer ?? 0) === (bodies.find(b => b.id === pendingFuse.targetId)?.layer ?? 0)) {
-          collisions.push({ f: dt > 0 ? clamp((pendingFuse.time - time) / dt, 0, 1) : 0, type: "proximity", missile,
-            target: bodies.find(b => b.id === pendingFuse.targetId), sensedAt: pendingFuse.sensedAt });
+            commanded: true, sensedAt: pendingFuse.sensedAt, estimatedMiss: pendingFuse.estimatedMiss });
           proximityReturns.delete(missile.id);
-        }
-        if (!missile.alive || !has(missile, "warhead")) continue;
-        let proximityCandidate = null;
-        for (const target of advancing) {
-          if ((target.layer ?? 0) !== (missile.layer ?? 0) || !target.alive || target.team === missile.team || target.id === missile.id) continue;
-          const f = sweptCircle(old.get(missile.id), end.get(missile.id), old.get(target.id), end.get(target.id), missile.radius + target.radius);
-          if (f !== null) collisions.push({ f, type: "impact", missile, target });
-          const armedAt = c.fusePolicy === "strike-armed-v1" ? missile.strikeArming.armedAt :
-            (missile.birthTime || 0) + c.proximityArmingDelay;
-          const fuseRange = missile.fuseRadius ?? c.proximityRange;
-          if (!fuseRange || pendingFuse || c.noDefense && missile.team === "friendly" || armedAt > time + dt) continue;
-          const field = deceptionEffect({ ...old.get(missile.id), team: missile.team }, target.id, time);
-          const detectionRange = field.attenuation === 0 ? 0 : Math.min(fuseRange,
-            Math.sqrt(target.signature * c.signalScale * field.attenuation / (Math.max(1e-12, c.minSNR) * field.noise)));
-          if (!(detectionRange > 0)) continue;
-          const start = dt > 0 ? clamp((armedAt - time) / dt, 0, 1) : 0;
-          const atStart = body => {
-            const a = old.get(body.id), z = end.get(body.id);
-            return { x: a.x + (z.x - a.x) * start, y: a.y + (z.y - a.y) * start };
-          };
-          const near = sweptCircle(atStart(missile), end.get(missile.id), atStart(target), end.get(target.id), detectionRange);
-          if (near === null) continue;
-          const sensedAt = time + dt * (start + (1 - start) * near);
-          if (!proximityCandidate || sensedAt < proximityCandidate.sensedAt) proximityCandidate = {
-            targetId: target.id, sensedAt,
-            // Numerical subdivisions must not create faster proximity-processing opportunities.
-            time: Math.max(endEpoch, sensedAt + (c.signalPropagation === "instant-v1" ? 0 : 2 * fuseRange / c.c)),
-          };
-        }
-        if (proximityCandidate) {
-          proximityReturns.set(missile.id, proximityCandidate);
         }
       }
       if (collisions.length > 1) collisions.sort(collisionOrder);
@@ -3154,6 +3070,7 @@
           heatDrives(b, heatForces.get(b), time, t);
           rechargeShield(b, t);
           appendPoint(histories.get(b.id), historic(b, t));
+          runtime.breachPartialMotion?.(b, old.get(b.id), t, emissionEvents, time);
         }
         recordModules(t);
         for (const pulse of advancingPulses) if (pulse.alive) {
@@ -3198,40 +3115,34 @@
             reason: "Hull or wreck absorbed at the central-body surface; no through-planet trajectory." });
           continue;
         }
-        if (collision.type === "impact" || collision.type === "proximity") {
-          if (collision.type === "proximity" && (physicalProximity ? t !== fuseTime : Math.abs(t - fuseTime) > 1e-9)) {
+        if (collision.type === "proximity") {
+          if (t !== fuseTime) {
             fuseTime = t;
             simultaneousFuses = new Set(collisions.filter(q => q.type === "proximity" &&
-              (physicalProximity ? time + dt * q.f === t : Math.abs(time + dt * q.f - t) <= 1e-9) &&
-              q.missile.alive && has(q.missile, "warhead") && (!physicalProximity || detectsHull(q.missile, q.f))).map(q => q.missile.id));
+              time + dt * q.f === t &&
+              q.missile.alive && has(q.missile, "warhead") && detectsHull(q.missile, q.f)).map(q => q.missile.id));
             simultaneousWarheads = new Map(advancing.filter(b => simultaneousFuses.has(b.id))
               .map(b => [b.id, b.modules.filter(m => m.type === "warhead" && m.hp > 0).map(m => m.id)]));
           }
-          if (physicalProximity && !simultaneousFuses?.has(collision.missile.id)) {
+          if (!simultaneousFuses?.has(collision.missile.id)) {
             if (collision.commanded && collision.missile.alive && has(collision.missile, "warhead"))
               event("warhead-fuse-miss", t, { actorId: collision.missile.id, estimatedMiss: collision.estimatedMiss,
                 reason: "No non-allied hull within the physical fuse radius; strike continues." });
             continue;
           }
-          if (physicalProximity && !simultaneousWarheads?.get(collision.missile.id)?.length) continue;
-          if ((collision.missile.layer ?? 0) !== (collision.target.layer ?? 0)) continue;
-          if (collision.type === "proximity" ? !simultaneousFuses?.has(collision.missile.id) :
-            !collision.missile.alive || !collision.target.alive || !has(collision.missile, "warhead")) continue;
-          const positions = new Map(advancing.map(b => { const a = old.get(b.id), z = end.get(b.id); return [b.id, { x: a.x + (z.x - a.x) * collision.f, y: a.y + (z.y - a.y) * collision.f }]; }));
-          if (collision.type === "proximity") event("proximity-trigger", t, physicalProximity ? { actorId: collision.missile.id,
+          const fusedModules = simultaneousWarheads.get(collision.missile.id);
+          if (!fusedModules?.length) continue;
+          const positions = new Map(advancing.map(b => {
+            const a = old.get(b.id), z = end.get(b.id), f = collision.f;
+            return [b.id, { x: a.x + (z.x - a.x) * f, y: a.y + (z.y - a.y) * f,
+              vx: a.vx + (z.vx - a.vx) * f, vy: a.vy + (z.vy - a.vy) * f }];
+          }));
+          event("proximity-trigger", t, { actorId: collision.missile.id,
             bodyId: null, detectorRange: c.blastRadius, fuseMode: collision.commanded ? "closest-approach" :
               collision.missile.fuseRadius !== undefined ? "fixed-radius" : "physical-closest-approach",
-            reason: "A non-allied hull was physically within blast range." } : collision.commanded ? { actorId: collision.missile.id,
-            bodyId: null, sensedAt: collision.sensedAt, fuseMode: "closest-approach", estimatedMiss: collision.estimatedMiss,
-            reason: "Own guidance commanded detonation at the estimated closest approach of its delivered track; not a confirmed hit." } :
-            { actorId: collision.missile.id,
-            bodyId: collision.target.id, sensedAt: collision.sensedAt, detectorRange: collision.missile.fuseRadius ?? c.proximityRange,
-            ...(collision.missile.fuseRadius !== undefined ? { fuseMode: "fixed-radius" } : {}),
-            reason: "Warhead-local omnidirectional proximity detector with local friendly identification; no long-range track supplied." });
-          blast(collision.missile, physicalProximity || collision.commanded ? null : collision.target, t, positions, collision.type === "proximity" ? "proximity" : "contact",
-            collision.type === "proximity" ? simultaneousFuses : new Set(),
-            collision.type === "proximity" ? simultaneousWarheads.get(collision.missile.id) : null);
-          if (physicalProximity) simultaneousWarheads.delete(collision.missile.id);
+            reason: "A non-allied hull was physically within blast range." });
+          blast(collision.missile, collision.commanded, t, positions, simultaneousFuses, fusedModules);
+          simultaneousWarheads.delete(collision.missile.id);
           continue;
         }
         const { b, pulse, p0, p1 } = collision;
@@ -3240,7 +3151,7 @@
         const a = old.get(b.id), z = end.get(b.id), rx = p0.x - a.x, ry = p0.y - a.y;
         const dx = p1.x - p0.x - (z.x - a.x), dy = p1.y - p0.y - (z.y - a.y);
         const f = clamp(-(rx * dx + ry * dy) / Math.max(1e-20, dx * dx + dy * dy), collision.f, 1);
-        const offset = Math.hypot(rx + f * dx, ry + f * dy);
+        const px = rx + f * dx, py = ry + f * dy, offset = Math.hypot(px, py);
         const range = Math.hypot(p0.x + f * (p1.x - p0.x) - pulse.originX, p0.y + f * (p1.y - p0.y) - pulse.originY);
         const width = beamRadius(range, c.beamWaist, c.beamDivergence);
         const untouched = c.moduleGroups ? b.modules.filter(m => !(pulse.encounterModules || []).includes(m.id) &&
@@ -3297,7 +3208,7 @@
           m.lastHit = t; dose -= deflection.absorbed;
           if (study) summary.deflectedEnergy += deflection.absorbed;
           event("shield", t, { actorId: b.id, bodyId: b.id, moduleId: m.id, pulseId: pulse.id,
-            energy: deflection.absorbed, bankCost: deflection.bankCost, capacity: m.shieldCharge });
+            energy: deflection.absorbed, bankCost: deflection.bankCost, capacity: m.shieldCharge, heading, width });
         }
         if (c.moduleGroups && b.shield) {
           b.shield.capacity = Physical.bank(b.modules, "shield", "shieldCharge");
@@ -3311,10 +3222,15 @@
           if (study) summary.deflectedEnergy += absorbed;
           event("shield", t, { actorId: b.id, bodyId: b.id, energy: absorbed, bankCost: deflection.bankCost,
             sourceId: pulse.actorId, pulseId: pulse.id,
+            heading: b.shield.heading, width: b.shield.width,
             arcGain: deflection.gain, referenceWidth: DEFAULTS.shieldWidth, excess: dose, capacity: b.shield.capacity,
             reason: dose > 0 ? "Finite directional capacity saturated." : "Within protected arc; inverse-width deflection cost debited." });
         }
-        if (dose > 0) damage(b, dose, t, pulse, untouched);
+        if (dose > 0) {
+          const at = collision.f;
+          damage(b, dose, t, pulse, untouched, hullHeading(b, t, a.vx + at * (z.vx - a.vx), a.vy + at * (z.vy - a.vy)),
+            px * pulse.dy - py * pulse.dx, width);
+        }
         if (ablationRevision !== revision && splitAt === null) splitAt = collision.f;
       }
       if (ablationRevision !== revision && splitAt === null) splitAt = previousFraction;
@@ -3325,7 +3241,7 @@
         rechargeShield(b, endEpoch);
         appendPoint(histories.get(b.id), historic(b, endEpoch));
         if (runtime.transitionBody) {
-          const transition = runtime.transitionBody(b, old.get(b.id), endEpoch);
+          const transition = runtime.transitionBody(b, old.get(b.id), endEpoch, emissionEvents, time);
           if (transition) {
             refreshGeometry(b);
             recordTranslationDamage(b, transition, endEpoch);
@@ -3426,8 +3342,8 @@
     }
     function snapshot(t, settlement = runtime.settlementFrames) {
       settleBubblePictures(t);
-      if (exactAllies) navigateFriendlies(t);
-      if (settlement && bubbleRules) {
+      navigateFriendlies(t);
+      if (settlement && ordinary) {
         const owners = [];
         for (const [id, obs] of observers) {
           const body = bodyIndex.get(id);
@@ -3448,7 +3364,7 @@
         return frame;
       }
       const contacts = [], windows = [];
-      const scoped = runtime.scopedFrames && bubbleRules ? { groups: [], owners: [] } : null;
+      const scoped = runtime.scopedFrames && ordinary ? { groups: [], owners: [] } : null;
       const contactGroups = scoped ? new Map() : null;
       for (const [id, obs] of observers) {
         const b = bodies.find(q => q.id === id);
@@ -3564,7 +3480,7 @@
         // Keep the predecessor so historical aperture lookup is continuous.
         let cut = 0; while (cut + 1 < obs.activity.length && obs.activity[cut + 1].time < cutoff) cut++;
         if (cut) obs.activity.splice(0, cut);
-        if (!bubbleRules) for (const [observationId, deliveredAt] of obs.seen)
+        if (!ordinary) for (const [observationId, deliveredAt] of obs.seen)
           if (deliveredAt < cutoff && !inFlight.has(`${id}:${observationId}`)) obs.seen.delete(observationId);
         for (const task of Object.values(obs.sensorTasks)) for (const contactId of Object.keys(task.lastCuedAt))
           if (!obs.contacts.some(q => q.id === contactId)) delete task.lastCuedAt[contactId];
@@ -3586,16 +3502,16 @@
         v => v.kind === "normal" ? rng(v.state) : uniformRng(v.state));
       const fields = ["step", "c", "noise", "bodies", "events", "frames", "pulses", "pending", "observations", "diagnostics",
         "trackEvaluations", "shotEvaluations", "recentBlasts", "contactAllocations", "contactShotEnergy", "histories",
-        "observers", ...(exactAllies ? [] : ["pendingNavigation"]), "moduleHistories", "footprints", "emissionEvents", "missionEphemeris",
+        "observers", "moduleHistories", "footprints", "emissionEvents", "missionEphemeris",
         "friendlyEphemerides", "contactCounter", "pulseCounter", "observationCounter", "time", "nextFrame",
         "segment", "ablationRevision", "pendingCoordination", "proximityReturns", "emptyModuleTasks", "measurementApertures", "observationOriginIds",
-        ...(bubbleRules ? ["contactBubbles"] : [])];
+        ...(ordinary ? ["contactBubbles"] : [])];
       if (!state || Object.keys(state).length !== fields.length || fields.some(key => !Object.hasOwn(state, key)) ||
         !Number.isSafeInteger(state.step) || state.step < 0 ||
         (!Number.isFinite(state.time) || state.time < (runtime.startTime || 0)) ||
         !Array.isArray(state.bodies) || !(state.observers instanceof Map) || !(state.histories instanceof Map) ||
         !checkpointConfigEqual(withoutEntryHistories(state.c), input) ||
-        ["pulses", "pending", "pendingCoordination", ...(exactAllies ? [] : ["pendingNavigation"]), "emissionEvents", "frames", "events", "recentBlasts"]
+        ["pulses", "pending", "pendingCoordination", "emissionEvents", "frames", "events", "recentBlasts"]
           .some(key => !Array.isArray(state[key])) ||
         ["moduleHistories", "footprints", "proximityReturns"].some(key => !(state[key] instanceof Map)) ||
         !Array.isArray(state.emptyModuleTasks) || state.emptyModuleTasks.length !== 0 ||
@@ -3610,7 +3526,7 @@
         [...state.observers.keys()].some(id => !state.bodies.some(b => b.id === id)))
         throw new Error("Invalid combat checkpoint boundary.");
       ({ noise, bodies, events, frames, pulses, pending, observations, diagnostics, trackEvaluations, shotEvaluations,
-        recentBlasts, contactAllocations, contactShotEnergy, histories, observers, pendingNavigation = [], moduleHistories,
+        recentBlasts, contactAllocations, contactShotEnergy, histories, observers, moduleHistories,
         footprints, emissionEvents, missionEphemeris, friendlyEphemerides, contactCounter, pulseCounter,
         observationCounter, time, nextFrame, segment, ablationRevision, pendingCoordination, proximityReturns, emptyModuleTasks, measurementApertures } = state);
       c = withoutEntryHistories(state.c);
@@ -3623,13 +3539,16 @@
         indexModuleTrajectories();
       }
       Object.freeze(emptyModuleTasks);
-      if (bubbleRules) contactBubbles = state.contactBubbles;
+      if (ordinary) contactBubbles = state.contactBubbles;
       observationOriginIds = state.observationOriginIds;
-      observationOrigins = bubbleRules ? contactBubbles : { ids: observationOriginIds };
+      observationOrigins = ordinary ? contactBubbles : { ids: observationOriginIds };
       for (const ids of measurementApertures) Object.freeze(ids);
       indexedBodies(true);
       runtime.pauseAt = time;
-      for (const b of bodies) rememberHealth(b);
+      for (const b of bodies) {
+        Physical.layoutModules(b.modules, b.radius);
+        rememberHealth(b);
+      }
       return state.step;
     }
     const firstStep = restoring ? restoreCore() : 0;
@@ -3671,13 +3590,20 @@
       if (ready > at + 1e-9 && scheduleOn(s, ready, c.pulseDuration)) next = Math.min(next, ready);
       return next;
     }
+    let exactMotionEpoch = false;
     function nextOrdinaryEpoch(at) {
+      exactMotionEpoch = false;
       const origin = runtime.startTime || 0;
       const lattice = origin + (Math.floor((at - origin) / c.dt + 1e-8) + 1) * c.dt;
       let next = Math.min(lattice, runtime.continuous ? runtime.terminalAt ?? Infinity : c.duration,
         runtime.terminalOnPhysical && runtime.pauseAt < lattice - 1e-9 ? runtime.pauseAt : Infinity);
       for (const body of bodies) {
         if (!body.alive) continue;
+        const transitionAt = runtime.transitionDeadline?.(body);
+        if (transitionAt > at && Number.isFinite(transitionAt)) {
+          exactMotionEpoch = true;
+          next = Math.min(next, transitionAt);
+        }
         if (c.moduleGroups) {
           for (const m of body.modules) if (m.type === "laser" && m.hp > 0)
             next = ordinaryLaserBoundary(m.mission || body.orders?.laser, m.nextFire, at, next);
@@ -3705,8 +3631,7 @@
           state: pack({ step, c: withoutEntryHistories(c), noise, bodies, events, frames, pulses,
             pending: queueArray("report"),
             observations, diagnostics, trackEvaluations, shotEvaluations, recentBlasts, contactAllocations, contactShotEnergy,
-            histories, observers, ...(bubbleRules ? { contactBubbles } : {}),
-            ...(exactAllies ? {} : { pendingNavigation: queueArray("navigation") }),
+            histories, observers, ...(ordinary ? { contactBubbles } : {}),
             moduleHistories, footprints, emissionEvents, missionEphemeris,
             friendlyEphemerides, contactCounter, pulseCounter, observationCounter, time, nextFrame, segment, measurementApertures, observationOriginIds,
             ablationRevision, pendingCoordination: queueArray("coordination"), proximityReturns, emptyModuleTasks }),
@@ -3719,9 +3644,12 @@
         if (updates?.__topology) regroup(updates.__topology, time);
         for (const body of bodies)
           body.fireControlCounters = { startedAt: time, targets: [], omittedEvaluations: 0 };
+        let changedTrust;
         for (const body of bodies.flatMap(b => [b, ...(b.payloads || []).filter(p => !p.launched).map(p => p.body)])) {
           const order = updates && updates[body.id] || c.engagementOrders && c.engagementOrders[body.id];
           if (!order) continue;
+          if (!!body.orders?.sensor?.excludeFromFusion !== !!order.sensor?.excludeFromFusion)
+            (changedTrust ||= new Set()).add(body.id);
           if (!deepEqual(body.orders?.sensor.groups, order.sensor.groups) && observers.has(body.id))
             observers.get(body.id).sensorTasks = {};
           body.orders = clone(order); body.orderEpoch = time; body.nextGuidance = time;
@@ -3730,6 +3658,18 @@
           if (c.moduleGroups && order.moduleSyncMissions) for (const m of body.modules)
             if (order.moduleSyncMissions[m.id]) m.syncedLaserMission = clone(order.moduleSyncMissions[m.id]);
           for (const payload of body.payloads || []) Object.assign(payload.standingOrder, body.orders.launch);
+        }
+        if (changedTrust) {
+          const pictures = new Set();
+          for (const [id, obs] of observers) {
+            const receiver = bodyIndex.get(id);
+            if (!receiver || pictures.has(obs.contacts)) continue;
+            pictures.add(obs.contacts);
+            if (!obs.contacts.some(q => q._passiveRays && changedTrust.has(q.sourceId ?? q.observerId) ||
+              q._crossFix?.sourceIds?.some(source => changedTrust.has(source)))) continue;
+            publishPassiveFixes(obs, receiver, time, c, passivePublisher, true);
+            settlementReads.delete(obs.contacts);
+          }
         }
         event("orders-locked", time, { team: runtime.playerTeam, reason: "Orders changed at the paused live-state boundary; physical state and delayed evidence retained." });
       }
@@ -3745,12 +3685,12 @@
           burnForce(declaredFleet, missionEphemeris.epoch, c), missionEphemeris.mass, c.maxSpeed);
         missionEphemeris.epoch = time;
       }
-      if (bubbleRules && runtime.continuous) retireBubbleContacts(time);
+      if (ordinary && runtime.continuous) retireBubbleContacts(time);
       else for (const [id, obs] of observers) {
         const body = bodies.find(b => b.id === id), navigation = body.orders?.navigation;
         const retainedTargets = new Set((body.modules || []).filter(m => m.type === "laser" && m.hp > 0 &&
           (m.mission || body.orders?.laser)?.firePolicy === "eliminate").map(m => (m.mission || body.orders.laser).targetId));
-        if (!runtime.retainContacts && !bubbleRules) obs.contacts = obs.contacts.filter(q => time - q.deliveredAt <= 10 ||
+        if (!runtime.retainContacts && !ordinary) obs.contacts = obs.contacts.filter(q => time - q.deliveredAt <= 10 ||
           [...retainedTargets].some(id => contactMatchesId(q, id)) ||
           navigation?.mode === "guided" && contactMatchesId(q, navigation.targetId) && q.kind === "track" || runtime.retainContacts);
       }
@@ -3774,20 +3714,16 @@
           if (c.moduleGroups) for (const m of b.modules.filter(m => m.type === "sensor" && m.hp > 0 && time + 1e-9 >= (m.nextSample || 0)))
             m.nextSample = time + c.sensorCadence;
           obs.nextSample = time + c.sensorCadence;
-          if (c.trackerMode === "legacy") deliver(time);
         }
         if (!b.orders && b.shield && c.shieldHeadingMode === "contact") {
           const q = obs.contacts.find(q => !q.mergedInto && q.kind === "track" && time - q.deliveredAt < 5);
           if (q) b.shield.heading = Math.atan2(q.y + q.vy * (time - q.epoch) - b.y, q.x + q.vx * (time - q.epoch) - b.x);
         }
-        if (c.trackerMode === "legacy") fire(b, obs, time);
         if (c.fairMode) announceSensorTasks(b, obs, time);
       }
-      if (c.trackerMode !== "legacy") {
-        deliver(time);
-        controlBodies(time);
-        for (const [id, obs] of observers) fire(bodyIndex.get(id) || bodies.find(b => b.id === id), obs, time);
-      }
+      deliver(time);
+      controlBodies(time);
+      for (const [id, obs] of observers) fire(bodyIndex.get(id) || bodies.find(b => b.id === id), obs, time);
       const finished = !runtime.continuous && time >= c.duration;
       if (time + 1e-9 >= nextFrame || finished) {
         if (runtime.frameHistory !== false) snapshot(time);
@@ -3798,7 +3734,7 @@
       // so a complete pulse can fit even when the opening is narrower than dt.
       ordinaryEpoch = nextOrdinaryEpoch(time);
       const dt = runtime.continuous ? Math.min(c.dt, (runtime.terminalAt ?? Infinity) - time) : Math.min(c.dt, c.duration - time);
-      if (Math.abs(ordinaryEpoch - time - dt) < 1e-9) advance(dt);
+      if (!exactMotionEpoch && Math.abs(ordinaryEpoch - time - dt) < 1e-9) advance(dt);
       else advance(ordinaryEpoch - time, time, ordinaryEpoch);
       if (runtime.continuous && (step % 32 === 0 || events.length >= LIMITS.maxEvents / 2 ||
         publishDiagnostics && observations.length >= LIMITS.maxMeasurements / 2)) {
@@ -3899,7 +3835,9 @@
     summary.trackRMS = rms("delivered-track"); summary.shotPredictionRMS = rms("shot-prediction");
     summary.trackRMSSamples = diagnostics.filter(d => d.kind === "delivered-track" && d.observations >= 3 && d.truthAlive).length;
     summary.shotPredictionSamples = diagnostics.filter(d => d.kind === "shot-prediction").length;
-    summary.actualMissionImpact = events.some(e => e.type === "blast" && (!c.mission || e.bodyId === c.mission.targetId));
+    const missionImpact = events.find(e => e.type === "blast" && (!c.mission || e.affectedBodyIds.includes(c.mission.targetId)));
+    summary.actualMissionImpact = !!missionImpact;
+    summary.actualMissionImpactTime = missionImpact?.time ?? null;
     if (c.fairMode) {
       summary.actualMissionImpact = summary.objectiveBlastHits > 0;
       summary.outcome = !summary.survived ? "Protected objective lost" : summary.objectiveImpacts ? "Objective impacted" :
@@ -3916,7 +3854,7 @@
           "This variant transports eligible information at emission within its existing layer/link permissions; processing is unchanged.")
         .replace("normalized retarded, cone/duty-limited", "normalized instantaneous, cone/duty-limited")),
     ] : [...LIMITATIONS];
-    if (exactAllies) for (let i = 0; i < limitations.length; i++) limitations[i] = limitations[i]
+    if (ordinary) for (let i = 0; i < limitations.length; i++) limitations[i] = limitations[i]
       .replace("Friendly craft carry declared authenticated beacons excluded from enemy tracking; this filter reveals neither enemy identity nor position.",
         "Same-side hull kinematics and ended state are exact at the current epoch, across layers; allied module health is not shared. Friendly hulls remain excluded from enemy tracking.")
       .replace("Friendly-fire inhibition protects the full bounded pulse path using declared initial friendly coasting orbits, never remote live poses or kill events. Unknown future friendly burns require delivered authenticated navigation and bounded uncertainty; initial declarations alone cannot guarantee maneuvering-friend safety.",
@@ -3934,7 +3872,7 @@
     beamRadius, predictIntercept, propagateTrack, propagateTrackInto, trackScratch, updateTrack, estimateTrack, allocateContactId, contactEstimator,
     predictOrbitalIntercept, laserEvidenceSolution, laserAimCandidates, advanceProgram, wrapAngle });
   return freeze({ VERSION: "1.2.0", DEFAULTS, PRESETS, PARAMETER_SCHEMA, LIMITS, MODULE_CATALOG, FAIR_MODULE_PHYSICS, driveRatedForce, ATTACK_BUDGET, PLAN_CONTRACT, FIRE_POLICIES,
-    solveBearingNormal, fitPassiveBearings, passiveCrossFixes, publishPassiveFixes, appendPassiveRay, PASSIVE_CROSS_FIX, PASSIVE_RESOLUTION,
+    solveBearingNormal, fitPassiveBearings, passiveCrossFixes, publishPassiveFixes, appendPassiveRay, sensorHealth, PASSIVE_RESOLUTION,
     createScenario, createPlanScenario, createFairScenario, validateConfig, validatePlanVehicle, pointLedger, auditPlanApproaches,
     expectedCommitment, threatUtility, allocationProbabilities, associationGate, associateScanReturns, associationForecastReach,
     contactMatchesId, firstContactById, invalidateDeliveredContacts, frameSettlement, materializeFrame,

@@ -2,9 +2,9 @@
 const test = require("node:test"), assert = require("node:assert/strict");
 const S = require("../system-model.js"), I = require("../system-intercept.js"), B = require("../system-battle.js");
 const { hash } = require("../system-service.cjs");
-const { deliverContact } = require("./helpers/delivered-contact.cjs");
-function world(rulesVersion = 19) {
-  const w = S.create(1573, 12, { rulesVersion });
+const { deliverContact, replaceDeliveredContacts } = require("./helpers/delivered-contact.cjs");
+function world() {
+  const w = S.create(1573, 12);
   for (const side of ["a", "b"]) {
     const p = S.observe(w, side).plan; p.ships = [p.ships[5]];
     if (side === "b") p.ships[0].modules.capture = 1;
@@ -14,8 +14,7 @@ function world(rulesVersion = 19) {
   Object.assign(ship, { x: 0, y: 0, vx: 240, vy: 0 });
   const estimate = { id: "estimate", kind: "track", ownerId: ship.id, layer: 2, x: 100000, y: 1000,
     vx: 10, vy: 0, epoch: 0, deliveredAt: 0, observations: 3, positionSigma: 5, velocitySigma: .1 };
-  if (rulesVersion === 20) deliverContact(w, estimate);
-  else w.intel.a.contacts = [estimate];
+  replaceDeliveredContacts(w, "a", [estimate]);
   return w;
 }
 const command = (w, profile, more = {}) => ({ duration: 900, groups: [{ shipIds: [w.ships[0].id],
@@ -23,7 +22,7 @@ const command = (w, profile, more = {}) => ({ duration: 900, groups: [{ shipIds:
 const strikeCommand = (w, more = {}) => ({ groups: [{ shipIds: [w.ships[0].id],
   flight: { mode: "strike", contactId: "estimate", horizon: 180, ...more } }] });
 test("strike preview retains initial own range gates and forecast arming independently of predictive sigma withholding", () => {
-  const w = dartWorld({ rulesVersion: 18 }), ship = w.ships[0];
+  const w = dartWorld({ rulesVersion: 21 }), ship = w.ships[0];
   Object.assign(w.intel.a.contacts[0], { x: 80, y: 0, positionSigma: 30, velocitySigma: .1 });
   ship.receivedIntel.contacts = {};
   require("../fleet-intelligence.js").receive(w, ship, { id: "near-own-estimate", kind: "contact", receiverLocal: true,
@@ -42,7 +41,7 @@ test("strike preview retains initial own range gates and forecast arming indepen
   assert.equal(hash(w), before);
 });
 test("a queued strike reports its activation epoch and ages the receiver evidence through its coast", () => {
-  const w = dartWorld({ rulesVersion: 18 }), ship = w.ships[0];
+  const w = dartWorld({ rulesVersion: 21 }), ship = w.ships[0];
   const command = { groups: [{ shipIds: [ship.id], flight: { mode: "sequence", legs: [
     { mode: "coast", duration: 2 }, { mode: "strike", contactId: "estimate", timeout: 180, fuseMaxSigma: 3 },
   ] } }] };
@@ -58,7 +57,7 @@ test("strike review leaves arming or pass not sampled when the preview lacks its
   const Play = require("../play-state.js");
   const cases = ["out-of-range", "bearing-only", "aged-out-at-entry", "immediate-without-track"];
   for (const name of cases) {
-    const w = dartWorld({ rulesVersion: 18 }), ship = w.ships[0];
+    const w = dartWorld({ rulesVersion: 21 }), ship = w.ships[0];
     let command = strikeCommand(w);
     if (name === "bearing-only") {
       const bearing = { id: "estimate", kind: "bearing", ownerId: ship.id, layer: ship.layer,
@@ -86,7 +85,7 @@ test("strike review leaves arming or pass not sampled when the preview lacks its
   }
 });
 test("a replacement strike past a coast does not inherit an installed strike pass or latch", () => {
-  const Play = require("../play-state.js"), w = dartWorld({ rulesVersion: 18 }), ship = w.ships[0];
+  const Play = require("../play-state.js"), w = dartWorld({ rulesVersion: 21 }), ship = w.ships[0];
   const initial = strikeCommand(w, { armRange: 2000 });
   const track = { ...w.intel.a.contacts[0], x: 1200, y: 0 };
   w.intel.a.contacts = [track]; ship.receivedIntel.contacts = { estimate: track };
@@ -158,8 +157,9 @@ test("fast intercept finds actual range entrance without matching target velocit
   assert.equal(ship.interceptPlan.completionKind, "weapon-range");
   assert.ok(!JSON.stringify(S.observe(w, "a")).includes("secret-enemy-physical-id"));
 });
-test("v20 intercept initializes from the delivered picture in previews and applied orders", () => {
-  const w = world(20), ship = w.ships[0], cmd = command(w, "least-time");
+test("intercept initializes from the delivered picture in previews and applied orders", () => {
+  const w = world(), ship = w.ships[0], cmd = command(w, "least-time");
+  w.intel.a.contacts = [];
   assert.deepEqual(w.intel.a.contacts, []);
   const forecast = S.preview(w, "a", cmd, { horizon: 500 }).paths[0];
   assert.equal(forecast.intercept.status, "found");
@@ -191,10 +191,12 @@ test("captain standing safety uses the admitted intercept after a delivered targ
   Object.assign(w.bodies[0], { radius: 100, mu: 0 });
   Object.assign(ship, { layer: 0, x: 150, vx: -7 });
   Object.assign(w.intel.a.contacts[0], { layer: 0, x: 180, y: 140, vx: 0 });
+  replaceDeliveredContacts(w, "a", w.intel.a.contacts);
   S.applyCommands(w, "a", cmd, { assess: false });
   rollout(w, 2);
   assert.equal(ship.interceptPlan.status, "found");
   Object.assign(w.intel.a.contacts[0], { x: -500, y: 0, epoch: w.time, deliveredAt: w.time });
+  replaceDeliveredContacts(w, "a", w.intel.a.contacts);
   const packet = S.Captains.observation(w, S, ship), Safety = require("../captain-safety.js");
   const authoritative = S.preview(w, "a", { groups: [] }, { horizon: 20, sampleSeconds: 1, mandatorySafety: false }).paths[0];
   const continued = Safety.standingPath(packet, { own: ship, horizon: 20 });
@@ -253,6 +255,7 @@ test("stationary, moving off-axis and already fast pursuers yield real nonzero-v
   for (const [vx, tx, ty, tvx, tvy] of [[0, 40000, 0, 0, 0], [240, 100000, 20000, 80, 20], [600, 100000, 0, 0, 0]]) {
     const w = world(); w.ships[0].vx = vx;
     Object.assign(w.intel.a.contacts[0], { x: tx, y: ty, vx: tvx, vy: tvy });
+    replaceDeliveredContacts(w, "a", w.intel.a.contacts);
     const result = S.validateCommands(w, "a", command(w, "least-time")).intercepts[0];
     assert.ok(result.entry <= 3600); assert.ok(result.relativeSpeed > 1);
     assert.ok(result.closestApproach <= 2000);
@@ -286,6 +289,7 @@ test("flyby predicts and executes at least three scheduled cadence opportunities
 test("target uncertainty is reported, while target layer/hardware/horizon/conflicts have actionable atomic errors", () => {
   const w = world(), s = w.ships[0];
   w.intel.a.contacts[0].positionSigma = 100000;
+  replaceDeliveredContacts(w, "a", w.intel.a.contacts);
   const result = S.validateCommands(w, "a", command(w, "combat-flyby")).intercepts[0];
   assert.ok(result.projectedTargetSigma > 100000); assert.equal(result.conditional, true);
   const invalid = [
@@ -302,6 +306,7 @@ test("target uncertainty is reported, while target layer/hardware/horizon/confli
     assert.equal(hash(w), before);
   }
   const wrongLayer = S.clone(w); wrongLayer.intel.a.contacts[0].layer = 0;
+  replaceDeliveredContacts(wrongLayer, "a", wrongLayer.intel.a.contacts);
   assert.throws(() => S.validateCommands(wrongLayer, "a", command(wrongLayer, "least-time")), e => e.issues[0].code === "CONTACT_LAYER");
   const powerless = S.clone(w); powerless.ships[0].inventory.filter(m => m.type === "drive").forEach(m => m.hp = 0);
   assert.throws(() => S.validateCommands(powerless, "a", command(powerless, "least-time")), e => e.issues[0].code === "NO_PROPULSION");
@@ -315,6 +320,7 @@ function bodyWorld(bodyId, profile) {
   const ship = w.ships[0], body = w.bodies.find(b => b.id === bodyId), B = S.bodyPose(w.bodies, bodyId, 0);
   Object.assign(ship, { layer: 0, x: B.x - body.radius - 3000, y: B.y, vx: B.vx, vy: B.vy });
   Object.assign(w.intel.a.contacts[0], { layer: 0, x: B.x + body.radius + 3000, y: B.y, vx: B.vx, vy: B.vy });
+  replaceDeliveredContacts(w, "a", w.intel.a.contacts);
   return { w, cmd: { duration: 60, groups: [{ shipIds: [ship.id],
     flight: { mode: "intercept", contactId: "estimate", profile, horizon: 900, range: 150 } }] } };
 }
@@ -351,8 +357,8 @@ test("G20 blocked payload strikes offer the same staged recovery as intercepts, 
   assert.match(issue.staging.basis, /not a guarantee/);
   assert.equal(ship.flight.mode, "coast", "A suggestion does not issue an order.");
 });
-test("G23 a near-moon strike checks its terminal turn, not an imaginary post-staging ballistic tail", () => {
-  const w = dartWorld({ rulesVersion: 18 }), ship = w.ships[0];
+test("G23 an estimate-only near-moon strike cannot clear a real surface hazard", () => {
+  const w = dartWorld({ rulesVersion: 21 }), ship = w.ships[0];
   const body = w.bodies.find(b => b.id === "planet-1-moon-1"), p = S.bodyPose(w.bodies, body.id, 0);
   Object.assign(ship, { layer: 0, x: p.x - body.radius - 400, y: p.y, vx: p.vx + 40, vy: p.vy });
   Object.assign(w.intel.a.contacts[0], { layer: 0, x: p.x - body.radius - 50, y: p.y, vx: p.vx, vy: p.vy,
@@ -361,13 +367,10 @@ test("G23 a near-moon strike checks its terminal turn, not an imaginary post-sta
   require("../fleet-intelligence.js").receive(w, ship, { id: "moon-front", kind: "contact", receiverLocal: true,
     originId: ship.id, observedAt: 0, sentAt: 0, data: w.intel.a.contacts[0] }, { at: 0 });
   const cmd = strikeCommand(w), before = hash(w);
-  const result = S.validateCommands(w, "a", cmd);
-  assert.equal(result.intercepts[0].status, "found");
-  assert.equal(result.strikeRoutes[0].terminalReason, "detonation-commanded");
+  const impactOn = id => error => error.issues.some(issue =>
+    issue.code === "PREDICTED_SURFACE_IMPACT" && issue.shipId === id && issue.bodyId === body.id);
+  assert.throws(() => S.validateCommands(w, "a", cmd), impactOn(ship.id));
   assert.equal(hash(w), before);
-  const forecast = S.preview(w, "a", cmd, { horizon: result.strikeRoutes[0].through }).paths[0];
-  assert.equal(forecast.collision, false);
-  assert.equal(forecast.intercept.execution.terminalReason, "detonation-commanded");
   const obstructed = S.clone(w);
   for (const contact of [obstructed.intel.a.contacts[0], ...Object.values(obstructed.ships[0].receivedIntel.contacts)])
     contact.x = p.x + body.radius + 100;
@@ -390,17 +393,14 @@ test("G23 a near-moon strike checks its terminal turn, not an imaginary post-sta
   w.intel.a.contacts.push(report);
   require("../fleet-intelligence.js").receive(w, second, { id: "late-moon-front", kind: "contact", receiverLocal: true,
     originId: second.id, observedAt: 0, sentAt: 0, data: report }, { at: 0 });
-  const together = S.validateCommands(w, "a", { groups: [cmd.groups[0], { shipIds: [second.id],
-    flight: { ...cmd.groups[0].flight } }] });
-  assert.ok(together.strikeRoutes.every(route => route.status === "complete"));
-  assert.ok(together.warnings.some(warning => warning.shipId === ship.id && warning.code === "POST_TERMINAL_ROUTE_RISK"),
-    "A later hull's forecast cannot turn the first hull's post-terminal ballistic tail into failed terminal admission.");
-  const sequences = S.validateCommands(w, "a", { groups: [ship, second].map(s => ({ shipIds: [s.id],
-    flight: { mode: "sequence", legs: [{ ...cmd.groups[0].flight, timeout: 180 }] } })) });
-  assert.ok(sequences.warnings.some(warning => warning.shipId === ship.id && warning.code === "POST_TERMINAL_ROUTE_RISK"));
+  const together = { groups: [cmd.groups[0], { shipIds: [second.id], flight: { ...cmd.groups[0].flight } }] };
+  assert.throws(() => S.validateCommands(w, "a", together), impactOn(ship.id));
+  const sequences = { groups: [ship, second].map(s => ({ shipIds: [s.id],
+    flight: { mode: "sequence", legs: [{ ...cmd.groups[0].flight, timeout: 180 }] } })) };
+  assert.throws(() => S.validateCommands(w, "a", sequences), impactOn(ship.id));
 });
-test("an extractor edit does not need to repeat a standing strike to disregard its post-detonation tail", () => {
-  const w = dartWorld({ rulesVersion: 18 }, { drive: 2, warhead: 1, capture: 1 }), ship = w.ships[0];
+test("an extractor edit preserves the standing strike and its surface warning", () => {
+  const w = dartWorld({ rulesVersion: 21 }, { drive: 2, warhead: 1, capture: 1 }), ship = w.ships[0];
   const body = w.bodies.find(b => b.id === "planet-1-moon-1"), p = S.bodyPose(w.bodies, body.id, 0);
   Object.assign(ship, { layer: 0, x: p.x - body.radius - 400, y: p.y, vx: p.vx + 40, vy: p.vy });
   const report = Object.assign(w.intel.a.contacts[0], { layer: 0, x: p.x - body.radius - 50, y: p.y,
@@ -415,13 +415,13 @@ test("an extractor edit does not need to repeat a standing strike to disregard i
   S.applyCommands(w, "a", { groups: [{ ...cmd.groups[0], moduleMissions: { [id]: task } }] }, { assess: false });
   const edit = { shipIds: [ship.id], moduleMissions: { [id]: null } };
   const repeated = { duration: 60, groups: [{ ...edit, flight }] };
-  assert.equal(S.validateCommands(w, "a", repeated).valid, true);
+  const hazard = error => error.issues.some(issue => issue.code === "PREDICTED_SURFACE_IMPACT" && issue.bodyId === body.id);
+  assert.throws(() => S.validateCommands(w, "a", repeated), hazard);
   const retained = { duration: 60, groups: [edit] };
   const options = { horizon: 60, mandatorySafety: false };
   const preview = S.preview(w, "a", retained, options);
   assert.deepEqual(preview.paths[0].surfaceAssessment, S.preview(w, "a", repeated, options).paths[0].surfaceAssessment);
-  assert.equal(preview.warnings.some(warning => warning.code === "PREDICTED_SURFACE_IMPACT"), false);
-  assert.equal(S.validateCommands(w, "a", retained).valid, true);
+  assert.throws(() => S.validateCommands(w, "a", retained), hazard);
 });
 test("G20 intercept schema conflicts name every compatible argument set and return validating corrected flights", () => {
   const w = world(), issue = cmd => { try { S.validateCommands(w, "a", cmd); } catch (e) { return e.issues[0]; } return null; };
@@ -457,6 +457,7 @@ test("explicit relative-speed rendezvous remains unchanged; cargo tracks can be 
   assert.equal(target.vx, 35);
   assert.deepEqual(S.flightTarget({ ...old, profile: "rendezvous" }, w.bodies, 0, w.intel.a.contacts), target);
   w.intel.a.contacts[0].kind = "cargo"; w.intel.a.contacts[0].id = "cargo-a-70";
+  replaceDeliveredContacts(w, "a", w.intel.a.contacts);
   const cmd = command(w, "least-time"); delete cmd.groups[0].flight.contactId; cmd.groups[0].flight.cargoId = "cargo-a-70";
   assert.equal(S.validateCommands(w, "a", cmd).intercepts[0].status, "found");
   assert.equal(S.observe(w, "a").contacts[0].sourceKey, undefined);
@@ -506,6 +507,7 @@ test("controlled stationary physical target demonstrates high-momentum flyby bef
   const w = world(), target = w.ships[1], ship = w.ships[0];
   Object.assign(target, { x: 100000, y: 1000, vx: 0, vy: 0, layer: 2, flight: { mode: "coast" } });
   Object.assign(w.intel.a.contacts[0], { x: target.x, y: target.y, vx: 0, vy: 0 });
+  replaceDeliveredContacts(w, "a", w.intel.a.contacts);
   const rendezvous = S.clone(w), cmd = command(w, "combat-flyby"), prediction = S.validateCommands(w, "a", cmd).intercepts[0];
   S.applyCommands(w, "a", cmd); rollout(w, prediction.exit + 1);
   assert.ok(ship.interceptPlan.execution.complete);
@@ -540,10 +542,10 @@ test("retained a-8 candidate clears the old 1 km check but intersects its real c
   assert.ok(clearance > 1 && clearance < f.ship.radius, `retained clearance ${clearance}`);
 });
 
-test("runtime terrain guard uses the same real hull radius and margin as candidate evaluation", () => {
+test("runtime terrain guard uses the same real hull radius as candidate evaluation", () => {
   const w = world(), s = w.ships[0], target = w.intel.a.contacts[0];
   const flight = { mode: "intercept", profile: "least-time", contactId: target.id, startedAt: 0 };
-  Object.assign(s, { x: -1, y: 11.25, vx: 40, vy: 0, radius: 1.2, layer: 0 });
+  Object.assign(s, { x: -1, y: 11.15, vx: 40, vy: 0, radius: 1.2, layer: 0 });
   Object.assign(target, { x: 100000, y: 0, layer: 0 });
   s.interceptPlan = { status: "found", signature: "intercept:0:estimate:undefined:least-time", startedAt: 0,
     force: { x: .1, y: 0 }, thrustUntil: 100, target, execution: {} };
@@ -554,7 +556,7 @@ test("runtime terrain guard uses the same real hull radius and margin as candida
 });
 
 function dartWorld(options = {}, modules = { drive: 2, warhead: 1 }) {
-  const w = S.create(1573, 12, { rulesVersion: 19, ...options });
+  const w = S.create(1573, 12, { rulesVersion: 21, ...options });
   for (const side of ["a", "b"]) {
     const p = S.observe(w, side).plan; p.ships = [p.ships[5]];
     p.ships[0].modules = { ...modules };
@@ -570,11 +572,10 @@ function dartWorld(options = {}, modules = { drive: 2, warhead: 1 }) {
   return w;
 }
 test("payload current gates re-evaluate fresh own estimates, ignore old withheld history and refuse foreign arming", () => {
-  const w = dartWorld({ rulesVersion: 18 }), ship = w.ships[0];
+  const w = dartWorld({ rulesVersion: 21 }), ship = w.ships[0];
   Object.assign(ship, { vx: 0, vy: 0, flight: { mode: "strike", contactId: "estimate", startedAt: 0, fuseMaxSigma: 5 } });
-  ship.receivedIntel = { contacts: {}, friendly: {} };
   const contact = { ...w.intel.a.contacts[0], x: 10, y: 0, vx: 0, vy: 0, positionSigma: 60, velocitySigma: 0 };
-  w.intel.a.contacts = [contact];
+  replaceDeliveredContacts(w, "a", [contact]);
   ship.interceptPlan = { startedAt: 0, execution: { arming: { shipId: ship.id, mode: "terminal", startedAt: 0, armedAt: 0 },
     fuseWithheld: { reason: "fuse-withheld-uncertain", at: -10, positionSigma: 100 } } };
   const read = () => I.strikeReadiness(ship, ship.flight, w.time, w.intel.a.contacts, S.interceptAPI(w));
@@ -583,6 +584,7 @@ test("payload current gates re-evaluate fresh own estimates, ignore old withheld
   assert.ok(blocked.reasons.includes("fuse-withheld-uncertain"));
   assert.deepEqual(ship, before, "readiness never latches arming or changes execution");
   contact.positionSigma = .1;
+  replaceDeliveredContacts(w, "a", [contact]);
   assert.equal(read().status, "eligible", "the old withheld receipt cannot veto refreshed current evidence");
   const Play = require("../play-state.js"), view = Play.commander(S.observe(w, "a"));
   const row = Play.inspect(view, { kind: "contact", id: "estimate", facet: "fire-control" }).data.rows.find(r => r.weapon === "payload");
@@ -591,12 +593,13 @@ test("payload current gates re-evaluate fresh own estimates, ignore old withheld
   ship.interceptPlan.execution.arming.shipId = "another-hull";
   assert.ok(read().reasons.includes("terminal-arming-not-latched"));
   contact.measurementEpoch = 1;
+  replaceDeliveredContacts(w, "a", [contact]);
   assert.ok(read().reasons.includes("no-fresh-ranged-track"), "future evidence cannot arm or trigger");
   ship.flight = { mode: "coast" };
   assert.deepEqual(read().reasons, ["outside-active-strike"]);
 });
 test("advertised bearing-only strike intent validates but cannot acquire guidance range", () => {
-  const w = dartWorld({ rulesVersion: 18 }), ship = w.ships[0];
+  const w = dartWorld({ rulesVersion: 21 }), ship = w.ships[0];
   const bearing = { id: "estimate", kind: "bearing", ownerId: ship.id, layer: ship.layer,
     bearing: .2, channel: "home-on-jam", epoch: 0, measurementEpoch: 0, deliveredAt: 0 };
   w.intel.a.contacts = [bearing]; ship.receivedIntel.contacts = { estimate: bearing };
@@ -608,17 +611,17 @@ test("advertised bearing-only strike intent validates but cannot acquire guidanc
   assert.equal(S.activeFlight(ship, ship.flight, w.bodies, 0).mode, "strike", "waiting does not silently cancel intent");
 });
 test("G24 scoped terminal validation publishes empty warning sets without an internal push exception", async () => {
-  const w = dartWorld({ rulesVersion: 18 });
+  const w = dartWorld({ rulesVersion: 21 });
   const command = strikeCommand(w, { horizon: 180 });
   const result = await S.validateCommandsAsync(w, "a", command, { combatWarnings: false });
   assert.equal(result.valid, true);
   assert.equal(result.strikeRoutes[0].shipId, w.ships[0].id);
-  assert.equal(result.strikeRoutes[0].conditional, false);
+  assert.equal(result.strikeRoutes[0].conditional, true, "an estimate does not confirm detonation");
 });
 
 test("G42 bearing-only strike timing out after the rollout warns as standing intent; in-window failures still block", () => {
   const setup = (layer = 2) => {
-    const w = dartWorld({ rulesVersion: 18 }), ship = w.ships[0];
+    const w = dartWorld({ rulesVersion: 21 }), ship = w.ships[0];
     const bearing = { id: "estimate", kind: "bearing", ownerId: ship.id, layer, bearing: .2,
       channel: "home-on-jam", epoch: 0, measurementEpoch: 0, deliveredAt: 0 };
     w.intel.a.contacts = [bearing]; ship.receivedIntel.contacts = { estimate: bearing };
@@ -669,17 +672,26 @@ test("same-command separated payload uses identical strike guidance to a standal
   const child = w.ships.find(s => s.id === "a-payload"), direct = standalone.ships[0];
   assert.equal(child.flight.mode, "strike");
   assert.ok(child.receivedIntel.contacts.estimate);
+  const passes = new Map();
   for (let tick = 0; tick < 2800; tick++) {
     const time = tick / 20;
     for (const [ship, board] of [[child, w], [direct, standalone]]) {
       const force = S.navigation(ship, ship.flight, board.bodies, time, board.intel.a.contacts);
       Object.assign(ship, S.integrate(board.bodies, ship, time, .05, force, S.mass(ship)));
       I.update(ship, ship.flight, time + .05, board.intel.a.contacts, S);
+      if (ship.interceptPlan.execution.fuse) passes.set(ship, ship.interceptPlan.execution.fuse);
     }
   }
   assert.ok(Math.abs(child.x - direct.x) < 1e-8 && Math.abs(child.y - direct.y) < 1e-8);
-  assert.equal(child.interceptPlan.execution.terminalReason, "reached-fuse-range");
-  assert.equal(direct.interceptPlan.execution.terminalReason, "reached-fuse-range");
+  assert.ok(passes.get(child), "the separated payload reaches an estimated pass");
+  const childPass = passes.get(child), directPass = passes.get(direct);
+  assert.deepEqual(Object.keys(childPass), Object.keys(directPass));
+  for (const [field, value] of Object.entries(childPass)) {
+    if (typeof value === "number") assert.ok(Math.abs(value - directPass[field]) < 1e-8, field);
+    else assert.equal(value, directPass[field], field);
+  }
+  assert.ok(!child.interceptPlan.execution.complete && !direct.interceptPlan.execution.complete,
+    "without a physical target, neither strike records a detonation");
 });
 
 for (const maneuver of [false, true]) test(`strike homes to fuse range on ${maneuver ? "maneuvering, delayed allied" : "constant-velocity"} delivered estimates`, () => {
@@ -689,7 +701,7 @@ for (const maneuver of [false, true]) test(`strike homes to fuse range on ${mane
   const run = initial => {
     const copy = S.clone(initial), ship = copy.ships[0], contact = copy.intel.a.contacts[0];
     let stagingThrust = false, closest = Infinity;
-    for (let tick = 0; tick <= 3600 && !ship.interceptPlan?.execution?.terminalReason; tick++) {
+    for (let tick = 0; tick <= 3600 && !ship.interceptPlan?.execution?.fuse; tick++) {
       const time = tick / 20;
       if (maneuver && tick % 20 === 0) {
         // A report measured two seconds earlier reaches this receiver now.
@@ -712,11 +724,11 @@ for (const maneuver of [false, true]) test(`strike homes to fuse range on ${mane
   const first = run(w), second = run(w);
   assert.deepEqual(first, second, "deterministic with the same delivered stream");
   assert.equal(first.ship.interceptPlan.completionKind, "fuse-range");
-  assert.equal(first.ship.interceptPlan.completionRange, B.WARHEAD_CONFIG.proximityRange);
-  assert.equal(first.ship.interceptPlan.execution.terminalReason, "reached-fuse-range");
-  assert.equal(first.ship.interceptPlan.execution.complete, true);
+  assert.equal(first.ship.interceptPlan.completionRange, S.SENSOR.blastRadius);
+  assert.ok(first.ship.interceptPlan.execution.fuse, "the current estimate schedules a check");
+  assert.ok(!first.ship.interceptPlan.execution.complete, "only the native physical gate can finish a strike");
   assert.ok(first.stagingThrust, "2,000 km entry must not stop thrust");
-  assert.ok(first.closest <= B.WARHEAD_CONFIG.proximityRange);
+  assert.ok(first.closest <= S.SENSOR.blastRadius);
   assert.equal(first.ship.interceptPlan.target.positionSigma, target.positionSigma);
   assert.equal(s.flight.mode, "strike");
 });
@@ -754,17 +766,6 @@ test("terminal failure reasons stop later legs; lost drives leave the surviving 
   }
 });
 
-for (const [rulesVersion, reason] of [[17, "reached-fuse-range"], [18, "detonation-commanded"]])
-test(`rules ${rulesVersion} terminal preview and ordinary execution agree through ${reason}`, () => {
-  const w = dartWorld({ rulesVersion }), cmd = strikeCommand(w);
-  const forecast = S.preview(w, "a", cmd, { horizon: 140 }).paths[0];
-  S.applyCommands(w, "a", cmd); rollout(w, 140);
-  assert.equal(w.ships[0].interceptPlan.execution.terminalReason, reason);
-  assert.equal(forecast.intercept.execution.terminalReason, reason);
-  assert.ok(Math.abs(w.ships[0].x - forecast.points.at(-1).x) < 1e-6);
-  assert.ok(Math.abs(w.ships[0].y - forecast.points.at(-1).y) < 1e-6);
-});
-
 test("a newly delivered fix cannot retrospectively manufacture a fuse-range crossing", () => {
   const w = dartWorld(), s = w.ships[0], target = w.intel.a.contacts[0];
   S.applyCommands(w, "a", strikeCommand(w));
@@ -789,8 +790,8 @@ test("standing strike ignores newer commander-only evidence until it reaches thi
 test("projected state and fresh relay delivery cannot freshen stale strike evidence", () => {
   const w = dartWorld(), s = w.ships[0];
   S.applyCommands(w, "a", strikeCommand(w, { horizon: 300 }));
-  const contact = s.receivedIntel.contacts.estimate;
-  Object.assign(contact, { epoch: 181, deliveredAt: 181, measurementEpoch: 0 });
+  const contact = { ...s.receivedIntel.contacts.estimate, epoch: 181, deliveredAt: 181, measurementEpoch: 0 };
+  replaceDeliveredContacts(w, "a", [contact]);
   assert.deepEqual(S.navigation(s, s.flight, w.bodies, 181, []), { x: 0, y: 0 });
   assert.equal(s.interceptPlan.execution.trackWarning, "track-too-old");
   w.time = 181;
@@ -807,11 +808,12 @@ for (const mode of ["intercept", "strike"]) test(`${mode} resolves promoted rela
   const cmd = mode === "strike" ? strikeCommand(w) : command(w, "least-time", { horizon: 180 });
   S.applyCommands(w, "a", cmd);
   S.navigation(s, s.flight, w.bodies, 0, w.intel.a.contacts);
-  F.ensure(s).contacts.estimate ||= S.clone(w.intel.a.contacts[0]);
-  const survivor = { ...w.intel.a.contacts[0], id: "local-origin", epoch: 1, deliveredAt: 1, y: 650 };
-  F.promoteContact(w, s, s.receivedIntel.contacts.estimate, survivor);
-  s.receivedIntel.contacts[survivor.id] = survivor;
-  w.intel.a.contacts.push(survivor);
+  const picture = F.ensure(s);
+  const survivor = { ...w.intel.a.contacts[0], id: "local-origin", epoch: 1, deliveredAt: 1, y: 650,
+    mergedFrom: ["estimate"] };
+  F.setContact(picture, survivor.id, survivor);
+  F.setAlias(picture, "estimate", survivor.id);
+  F.deleteContact(picture, "estimate");
   w.time = 1;
   const contacts = S.guidanceContacts(w, s);
   assert.ok(contacts.some(c => c.id === survivor.id && c.aliases.includes("estimate")));
@@ -823,8 +825,8 @@ for (const mode of ["intercept", "strike"]) test(`${mode} resolves promoted rela
   const standing = S.clone(s);
   Object.assign(standing, { x: survivor.x, y: survivor.y });
   I.update(standing, standing.flight, 1, contacts, S);
-  assert.equal(standing.interceptPlan.execution.terminalReason,
-    mode === "strike" ? "reached-fuse-range" : "entered-weapon-range");
+  if (mode === "strike") assert.ok(!standing.interceptPlan.execution.complete);
+  else assert.equal(standing.interceptPlan.execution.terminalReason, "entered-weapon-range");
   const validation = S.validateCommands(w, "a", cmd);
   assert.equal(validation.contactResolutions[0].to, survivor.id);
   const forecast = S.preview(w, "a", cmd, { horizon: 2 }).paths[0];
@@ -835,9 +837,8 @@ for (const mode of ["intercept", "strike"]) test(`${mode} resolves promoted rela
 test("separated strike resolves the parent's retired contact alias", () => {
   const w = dartWorld(), parent = w.ships[0], F = require("../fleet-intelligence.js");
   const target = { ...w.intel.a.contacts[0], id: "stable-origin" };
-  F.ensure(parent).contactAliases = { estimate: target.id };
-  parent.receivedIntel.contacts[target.id] = target;
-  w.intel.a.contacts = [target];
+  replaceDeliveredContacts(w, "a", [target]);
+  F.setAlias(F.ensure(parent), "estimate", target.id);
   const cmd = strikeCommand(w);
   cmd.groups[0].shipIds = ["a-payload"];
   cmd.continue = [parent.id];

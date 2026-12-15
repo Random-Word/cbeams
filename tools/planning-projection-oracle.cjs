@@ -50,7 +50,7 @@ function projectionInvariant(seed) {
     Object.assign(wing, { layer: 0, x: ship.x + (next() - .5), vx: ship.vx + (next() - .5) * .1 });
     LocalFleet.join(w, ship, wing);
     w.localCouplings = { [[ship.id, wing.id].sort().join("|")]: { since: 0 } };
-    command.reconfigure = [{ kind: "transfer", shipId: wing.id, targetId: ship.id, moduleIds: [wing.inventory[0].id] }];
+    command.reconfigure = [{ kind: "dock", shipId: wing.id, targetId: ship.id, moduleIds: [wing.inventory[0].id] }];
   } else if (kind === 4) {
     command.reconfigure = [{ kind: "separate", shipId: ship.id, childId: "a-child", moduleIds: [ship.inventory.at(-1).id] }];
   } else if (kind === 5 || kind === 7) {
@@ -75,7 +75,7 @@ function projectionInvariant(seed) {
     command.groups = [group(formation), group(formation, [wing.id])];
   } else if (kind === 10) {
     wing.layer = 0;
-    command.reconfigure = [{ kind: "transfer", shipId: wing.id, targetId: ship.id, moduleIds: [wing.inventory[0].id] }];
+    command.reconfigure = [{ kind: "dock", shipId: wing.id, targetId: ship.id, moduleIds: [wing.inventory[0].id] }];
   } else if (kind === 11) {
     command.groups = [group({ mode: "crash-translate", toLayer: 2 })];
   } else if (kind === 12) {
@@ -122,9 +122,8 @@ function projectionInvariant(seed) {
   const unavailable = privateVerdict.status === "unavailable" && !receiverResult.rejectionCodes;
   assert.deepEqual(commanderResult.rejectionCodes ?? [], codes(issues), "(j) commander rejection parity");
   if (!unavailable) assert.deepEqual(receiverResult.rejectionCodes ?? [], codes(issues), "(j) receiver rejection parity");
-  if ([10, 11, 12].includes(kind)) {
+  if ([11, 12].includes(kind)) {
     assert.ok(issues.length, "(j) expected validation rejection");
-    if (kind === 10) assert.deepEqual(codes(issues), ["TRANSFER_NOT_READY"]);
     return { kind, unavailable, rejected: true };
   }
   assert.ok(issues.every(issue => issue.code === "PREDICTED_SURFACE_IMPACT"),

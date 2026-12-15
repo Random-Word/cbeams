@@ -1,4 +1,5 @@
 "use strict";
+const { findMapObject } = require("./helpers/browser.cjs");
 const test = require("node:test"), assert = require("node:assert/strict");
 const fs = require("node:fs/promises"), path = require("node:path");
 const S = require("../system-model.js"), Tools = require("../order-tool-registry.cjs");
@@ -21,7 +22,8 @@ async function fixture(t, { positionSigma = 1, ranged = true, standingTasks = fa
   terrainOffsetKm, pairedExitBlock, rimeApproach, timeLimit, laserOpposition, cloak = [], acquisition, onAdvance,
   missileCount = 2, missileSensors = [], missileDrives = [], retainCapture = false, captainStrategy, separateFirst = false,
   ambiguousDesignation = false, measurementEpoch, missileDriveLosses = [], passiveSupport = false, previewMotion, installedCue,
-  missileStandoffKm = 1180, producerEvidence } = {}) {
+  missileStandoffKm = 1180, producerEvidence, crossFixSuspect = false, suspect = false, extraReserve = false,
+  carriedRelic = false } = {}) {
   const dir = await fs.mkdtemp(".test-strike-workflow-");
   const budget = missileCount > 2 ? Math.max(75, 5 * Math.ceil((3 * missileCount + 2 * missileSensors.length + 3) / 5)) : 35;
   const calls = { slots: [], validation: 0 };
@@ -40,6 +42,11 @@ async function fixture(t, { positionSigma = 1, ranged = true, standingTasks = fa
     if (timeLimit !== undefined) w.rules = { ...w.rules, timeLimit };
     const own = w.ships.filter(s => s.side === "a");
     const [one, two, ...wing] = own.slice(0, missileCount), others = own.slice(missileCount);
+    if (carriedRelic) {
+      const carrier = others.find(ship => ship.inventory.some(m => m.type === "capture"));
+      const moduleId = carrier.inventory.find(m => m.type === "capture").id;
+      Object.assign(w.relics?.[0] ?? w.relic, { kind: "carried", moduleId, carrierId: carrier.id });
+    }
     for (const [i, ship] of own.slice(0, missileCount).entries())
       for (const drive of ship.inventory.filter(m => m.type === "drive").slice(0, missileDriveLosses[i] ?? 0)) drive.hp = 0;
     const body = w.bodies.find(b => b.id === "planet-4-moon-1"), q = S.bodyPose(w.bodies, body.id, 0);
@@ -103,6 +110,8 @@ async function fixture(t, { positionSigma = 1, ranged = true, standingTasks = fa
         vx: one.vx, vy: previewVy, epoch: -1, stateEpoch: -1 } : {}),
       ...(acquisition ? { bearingSigma: .01 } : {}), positionSigma, velocitySigma: .1, observations: 4,
       ...(picketSource ? { receivedAt: -.5 } : {}),
+      ...(suspect ? { suspect: true } : {}),
+      ...(crossFixSuspect ? { crossFix: { suspect: true } } : {}),
       ...(ranged && acquisition === "multi" ? { sourceId: one.id, measurement: { originReceiverId: one.id, epoch: -2 } } :
         ranged && acquisition === "available" ? { sourceId: observer.id } : {}),
       ...(assigned ? { observationId: "support-scan", sensorModuleIds: assigned, measurement: {
@@ -217,6 +226,11 @@ async function fixture(t, { positionSigma = 1, ranged = true, standingTasks = fa
   }
   if (passiveSupport) for (const ship of plan.ships.slice(missileCount))
     if (ship.systems.sensor) ship.systems.sensor.active = false;
+  if (extraReserve) {
+    ballast.modules.drive--;
+    plan.ships.push({ ...ballast, id: "a-extra-reserve", name: "Spare", offset: ballast.offset + 10,
+      modules: { drive: 1 }, systems: { launch: ballast.systems.launch } });
+  }
   const before = await api("deploy", { plan });
   const track = before.contacts.find(c => producerEvidence ? c.id === `contact-${ballast.id}-1` : c.id === "fixture-track");
   const target = { kind: "delivered-track", sourceHullId: track.ownerId, contactId: track.id };
@@ -341,23 +355,19 @@ test("default v21 commander prompt offers a single whole-strike cue without call
         assert.deepEqual(compactPreview.decisionReview, checkpoint);
         assert.deepEqual(compactPreview.next, review.next);
         const staged = await invoke(compactPreview.next);
-        assert.deepEqual(staged.strikeLock.decisionCheckpoint, checkpoint);
+        assert.deepEqual(staged.strikeReview.decisionCheckpoint, checkpoint);
         const { draftId, hash } = staged, base = { draftId, snapshotId };
         assert.equal(staged.revision, 1);
         assert.equal(staged.validationRequired, true);
         assert.deepEqual(staged.forecast.continuedShipIds, others);
         assert.deepEqual(staged.next, { tool: "validate_draft", arguments: base });
-        assert.deepEqual(staged.strikeLock.seal, { tool: "seal_draft", arguments: { ...base, hash, validate: true } });
+        assert.deepEqual(staged.strikeReview.seal, { tool: "seal_draft", arguments: { ...base, hash, validate: true } });
         assert.equal(checkpoint.support.status, "unavailable", "inspection is not a sensor task");
         const compact = tools.stage_pattern.summary(staged);
         assert.deepEqual(compact.next, staged.next);
-        assert.deepEqual(compact.strikeLock, staged.strikeLock);
+        assert.deepEqual(compact.strikeReview, staged.strikeReview);
         assert.ok(Buffer.byteLength(JSON.stringify(compact)) <= 4096);
-        const locked = readTools().seal_draft.description;
-        assert.ok(locked.includes(`validate_draft(${JSON.stringify(base)})`));
-        assert.ok(locked.includes(`seal_draft(${JSON.stringify({ ...base, hash, validate: true })})`));
-        assert.match(locked, /Supply hypotheses.*briefingDeferral is optional.*No briefAll or hold/);
-        assert.doesNotMatch(locked, /validate:true,briefAll/);
+        assert.match(readTools().seal_draft.description, /briefAll.*unrelated holds preserve/);
         const [{ request: previewed, ...previewBase }, { request: stagedRequest, ...stageBase }] = patternCalls;
         assert.equal(previewed.kind, "missile-strike");
         assert.deepEqual(stagedRequest, { kind: "stage-strike", proposalId: review.proposalId });
@@ -370,18 +380,18 @@ test("default v21 commander prompt offers a single whole-strike cue without call
         const stagedInput = await readInput();
         const { patternStrike, ...command } = stagedInput.input.command;
         assert.ok(patternStrike);
-        assert.deepEqual(command, previewBase.command, "the staged token binds the unchanged command");
+        assert.deepEqual(command, { ...previewBase.command, continue: others });
         const validated = await invoke(staged.next);
         assert.equal(validated.valid, true);
-        assert.deepEqual(validated.strikeLock.decisionCheckpoint, checkpoint);
-        assert.deepEqual((await tools.read_draft.call({ draftId })).strikeLock.decisionCheckpoint, checkpoint);
+        assert.deepEqual(validated.strikeReview.decisionCheckpoint, checkpoint);
+        assert.deepEqual((await tools.read_draft.call({ draftId })).strikeReview.decisionCheckpoint, checkpoint);
         assert.equal((await api()).submitted, false);
-        await assert.rejects(tools.seal_draft.call({ ...base, hold: [{ shipIds: [others[0]], purpose: "test reserve" }] }),
-          error => error.issues?.[0]?.code === "STRIKE_DRAFT_EDIT" && error.correctiveCall?.tool === "stage_pattern");
-        assert.deepEqual(await readInput(), stagedInput, "seal-time hold rejection leaves the staged draft intact");
         const notes = { hypotheses: [{ claim: "The contact may be holding near the objective." }] };
-        await assert.rejects(invoke(staged.strikeLock.seal), error => error.issues?.[0]?.code === "FIRST_SEAL_HYPOTHESES");
-        await invoke(staged.strikeLock.seal, { ...notes, briefingDeferral: "No conversation provider configured." });
+        await assert.rejects(invoke(staged.strikeReview.seal), error => error.issues?.[0]?.code === "FIRST_SEAL_HYPOTHESES");
+        const held = await invoke(staged.strikeReview.seal, { ...notes, briefingDeferral: "No conversation provider configured.",
+          hold: [{ shipIds: [others[0]], purpose: "test reserve" }] });
+        assert.equal(held.accepted, true);
+        assert.ok((await api()).ownPending.hold.includes(others[0]));
         assert.deepEqual(calls.slots, [cue.preview.arguments.arriveAt, cue.preview.arguments.arriveAt],
           "each slot solves once through stage, validation and seal");
         assert.equal(patternCalls.length, 2);
@@ -465,13 +475,17 @@ test("v21 opening cue stages one close ordinary strike only on explicit request"
 test("v21 direct strike shortcut omits unsupported missile openings", { timeout: 60000 }, async t => {
   for (const [scenario, changes, timed] of [
     ["wide", { positionSigma: 43.6 }, true],
+    ["exactly ten blast radii", { positionSigma: 120 }, true],
+    ["over ten blast radii", { positionSigma: 120.01 }, false],
     ["bearing-only", { ranged: false }, false],
+    ["suspect track", { suspect: true }, false],
+    ["suspect cross-fix", { crossFixSuspect: true }, false],
     ["aging", { measurementEpoch: -30 }, true],
     ["different picture", { acquisition: "foreign", ambiguousDesignation: true }, false],
     ["out of range", { missileStandoffKm: 2500 }, true],
     ["wing", { missileCount: 2 }, true],
   ]) await t.test(scenario, async t => {
-    const { api, dir, player } = await fixture(t,
+    const { api, dir, player, request } = await fixture(t,
       { missileCount: 1, missileStandoffKm: 230, positionSigma: .256, measurementEpoch: -.4, ...changes });
     const { initialize, playerRuntime } = require("../system-acp-player.cjs");
     const playerFile = path.join(dir, "test-player.json"), controller = path.join(dir, "test-controller");
@@ -479,11 +493,30 @@ test("v21 direct strike shortcut omits unsupported missile openings", { timeout:
     await initialize({ dir: controller, playerFile, provider: "sdk", model: "scripted", experiment: false });
     let finished = false;
     const runtime = playerRuntime(controller, { provider: { async run({ prompt, tools }) {
-      const { decisionBrief } = JSON.parse(prompt.split("\n")[0]);
+      const { decisionBrief, snapshotId } = JSON.parse(prompt.split("\n")[0]);
       const cue = decisionBrief.missileStrike;
       assert.ok(cue);
       assert.equal(cue.directDraft, undefined);
       assert.equal(!!cue.preview, timed);
+      const suspect = changes.suspect || changes.crossFixSuspect;
+      if (suspect || changes.positionSigma > 120) {
+        assert.equal(cue.status, suspect ? "suspect-contact-reacquire-first" : "wide-uncertainty-acquire-first");
+        assert.match(cue.review, /relies on an escort or another sensor in the bubble refining the fix before terminal arming/);
+        assert.match(cue.review, /point approach first/);
+        if (!suspect) assert.ok(cue.positionSigmaKm > 120, "keep the displayed uncertainty on the correct side of the cutoff");
+        assert.equal(cue.next.tool, "inspect");
+        assert.equal(cue.next.arguments.facet, "acquisition");
+        await tools.inspect.call(cue.next.arguments);
+        const { data } = await tools.inspect.call({ snapshotId, kind: "ship", facet: "missile-designation", id: request.shipIds[0] });
+        assert.equal(data.status, cue.status);
+        assert.equal(data.preview, undefined);
+        assert.equal(data.review, cue.review);
+        assert.equal(data.acquisition.inspect.tool, "inspect");
+      }
+      if (suspect) {
+        await assert.rejects(tools.preview_pattern.call({ snapshotId, ...request, continueUnassigned: true }),
+          error => error.issues?.[0]?.code === "STRIKE_TRACK");
+      }
       assert.deepEqual(await tools.read_draft.call({ facet: "input" }), { draft: null });
       finished = true;
       return { metadata: { sessionId: "scripted-no-direct-strike" } };
@@ -494,6 +527,19 @@ test("v21 direct strike shortcut omits unsupported missile openings", { timeout:
     } finally { await runtime.close(); }
     assert.equal((await api()).submitted, false);
   });
+});
+
+test("quick strike previews one dart while an unassigned hull carries a relic", async t => {
+  const { api, before, request, ballast } = await fixture(t, { retainCapture: true, carriedRelic: true });
+  const [shipId] = request.shipIds;
+  assert.equal(before.own.find(ship => ship.id === ballast.id).cargoCount, 1);
+  const review = await api("pattern", { snapshotId: "cargo", draftId: "strike", draftRevision: 1, turn: before.turn,
+    boundaryRevision: before.boundaryRevision, command: { duration: 60, groups: [] },
+    request: { ...request, shipIds: [shipId], continueUnassigned: true } });
+  assert.deepEqual(review.slots.map(slot => slot.shipId), [shipId]);
+  assert.ok(Math.abs(review.slots[0].gate.at - request.arriveAt) < .01);
+  assert.ok(review.continuedShipIds.includes(ballast.id));
+  assert.equal((await api()).own.find(ship => ship.id === ballast.id).cargoCount, 1);
 });
 
 test("draftless quick strike rejects uncovered or superseded proposals and preserves a competing draft", { timeout: 60000 }, async t => {
@@ -513,13 +559,12 @@ test("draftless quick strike rejects uncovered or superseded proposals and prese
     const preview = { ...request, snapshotId };
     const uncovered = await tools.preview_pattern.call(preview);
     const oldStage = { kind: "strike", snapshotId, proposalId: uncovered.proposalId };
-    assert.equal(uncovered.stageable, false);
+    assert.equal(uncovered.stageable, true);
     assert.ok(uncovered.awaitingOrders.length);
-    assert.deepEqual(uncovered.next, { tool: "preview_pattern", arguments: { ...preview, continueUnassigned: true } });
-    await assert.rejects(tools.stage_pattern.call(oldStage), error => error.issues?.[0]?.code === "STRIKE_COVERAGE");
+    assert.deepEqual(uncovered.next, { tool: "stage_pattern", arguments: oldStage });
     assert.deepEqual(await tools.read_draft.call({}), { draft: null });
 
-    const ready = await invoke(uncovered.next);
+    const ready = await tools.preview_pattern.call({ ...preview, continueUnassigned: true });
     assert.ok(ready.stageable, JSON.stringify(ready));
     assert.notEqual(ready.proposalId, uncovered.proposalId);
     await assert.rejects(tools.stage_pattern.call(oldStage),
@@ -542,7 +587,7 @@ test("draftless quick strike rejects uncovered or superseded proposals and prese
     await assert.rejects(tools.preview_pattern.call(preview), checkConflict);
     assert.deepEqual(await invoke(correctiveCall), { draftId, snapshotId, input: { phase: "orders", turn: before.turn,
       command: { duration: decisionBrief.missileStrike.openDraft.arguments.changes[0].actions[0].duration, groups: [] } } });
-    assert.deepEqual(patternCalls, ["missile-strike", "stage-strike", "missile-strike", "stage-strike"]);
+    assert.deepEqual(patternCalls, ["missile-strike", "missile-strike", "stage-strike"]);
     assert.deepEqual(calls.slots, [request.arriveAt, request.arriveAt], "coverage retry and stage do not rerun the solver");
     finished = true;
     return { metadata: { sessionId: "scripted-first-strike-refusals" } };
@@ -978,7 +1023,7 @@ test("quick terminal refresh offers one bound sensor edit or a local inspection"
           assert.deepEqual(compact.next, first.next);
           assert.deepEqual(compact.terminalRefresh, first.terminalRefresh);
           const { recipe: { openDraft } } = await tools.get_rules.call({ topic: "missile-strike" });
-          const brief = { hulls: [request.shipIds[0]], actions: [{ action: "brief", briefing: "Review delivered range before commitment." }] };
+          const brief = { hulls: [request.shipIds[0]], actions: [{ action: "captain", program: { briefing: "Review delivered range before commitment." } }] };
           const base = await tools.orders.call({ ...openDraft.arguments, changes: [...openDraft.arguments.changes, brief] });
           const original = (await read()).input.command;
           await assert.rejects(invoke(compact.terminalRefresh.stage), error => error.issues?.[0]?.code === "DRAFT_CHANGED");
@@ -1002,8 +1047,10 @@ test("quick terminal refresh offers one bound sensor edit or a local inspection"
           assert.deepEqual(command.groups, [...original.groups,
             { shipIds: [ballast.id], systems: { sensor: bound.arguments.changes[0].actions[0].settings } }]);
           await assert.rejects(invoke(bound), error => error.issues?.[0]?.code === "DRAFT_CHANGED");
-          await assert.rejects(invoke(existing.next), error => error.issues?.[0]?.code === "STRIKE_STALE");
-          assert.deepEqual(await read(), draft);
+          const retained = await invoke(existing.next);
+          assert.deepEqual(retained.strikeReview.decisionCheckpoint, existing.decisionReview);
+          assert.deepEqual((await read()).input.command.groups, command.groups);
+          await invoke(retained.strikeReview.unstage);
           const refreshed = await tools.preview_pattern.call({ ...args, ...binding });
           assert.equal(refreshed.terminalRefresh.status, "inspect-only", "do not replace an existing sensor draft");
           assert.equal(refreshed.terminalRefresh.stage, undefined);
@@ -1012,7 +1059,7 @@ test("quick terminal refresh offers one bound sensor edit or a local inspection"
           assert.deepEqual(refreshed.terminalRefresh.evidenceNow, evidenceNow, "draft edits do not change boundary measurements or settings");
           assert.deepEqual(refreshed.decisionReview.hulls, existing.decisionReview.hulls, "staging a cue supplies no new evidence");
           const staged = await invoke(refreshed.next);
-          assert.deepEqual(staged.strikeLock.decisionCheckpoint.support, { status: "unknown" }, "the earlier offer was superseded");
+          assert.deepEqual(staged.strikeReview.decisionCheckpoint.support, { status: "unknown" }, "the earlier offer was superseded");
           assert.equal((await tools.validate_draft.call(binding)).valid, true);
         }
       }
@@ -1126,16 +1173,20 @@ test("quick strike reviews an optional fixed support retask without editing the 
           }
 
           const { data: original } = await invoke(alternative.stageAsIs);
-          const { draftId } = original, binding = { draftId, snapshotId };
+          let { draftId } = original;
+          const binding = { draftId, snapshotId };
           const read = () => tools.read_draft.call({ draftId, facet: "input" });
           assert.deepEqual((await read()).input.command.groups, []);
-          assert.equal(original.strikeLock.decisionCheckpoint.support.status, "available");
+          assert.equal(original.strikeReview.decisionCheckpoint.support.status, "available");
           assert.equal((await tools.validate_draft.call(binding)).valid, true);
-          await invoke(original.strikeLock.unstage);
+          await invoke(original.strikeReview.unstage);
           await assert.rejects(tools.stage_pattern.call(alternative.next.arguments), e => e.issues?.[0]?.code === "DRAFT_HAS_EDITS");
           await assert.rejects(tools.preview_pattern.call(first.earlierGate.preview.arguments), e => e.issues?.[0]?.code === "DRAFT_HAS_EDITS");
+          assert.deepEqual((await read()).input.command.continue, first.continuedShipIds);
+          ({ draftId } = await tools.orders.call({ ...binding, stage: true, changes: [{ actions: [{ action: "reset" }] }] }));
+          binding.draftId = draftId;
           const brief = text => tools.orders.call({ ...binding, stage: true,
-            changes: [{ hulls: [request.shipIds[0]], actions: [{ action: "brief", briefing: text }] }] });
+            changes: [{ hulls: [request.shipIds[0]], actions: [{ action: "captain", program: { briefing: text } }] }] });
           const initiallyBriefed = await brief("Keep the reviewed gate time.");
           const timed = () => tools.preview_pattern.call({ ...args, draftId });
           const withDraft = await timed();
@@ -1155,14 +1206,17 @@ test("quick strike reviews an optional fixed support retask without editing the 
           const { data: chosen } = await invoke(refreshed.terminalRefresh.preview);
           const { data: staged } = await invoke(chosen.next);
           assert.equal(staged.revision, updated.revision + 1);
-          assert.deepEqual(staged.strikeLock.decisionCheckpoint, chosen.decisionReview);
-          assert.match(staged.strikeLock.edit, /track retask stays in the draft/);
+          assert.deepEqual(staged.strikeReview.decisionCheckpoint, chosen.decisionReview);
+          assert.match(staged.strikeReview.edit, /track retask stays in the draft/);
           const stagedInput = (await read()).input.command;
           assert.deepEqual(stagedInput.groups, [...revised.input.command.groups, patch]);
           const { patternStrike, ...withoutPatch } = stagedInput;
           await assert.rejects(api("validate", { phase: "orders", turn: before.turn,
             command: { ...withoutPatch, groups: revised.input.command.groups, patternStrike } }),
           e => e.issues?.[0]?.code === "STRIKE_STALE");
+          await assert.rejects(api("validate", { phase: "orders", turn: before.turn, command: {
+            ...stagedInput, reconfigure: [{ kind: "dock", shipId: request.shipIds[0], targetId: support.id }],
+          } }), e => e.issues?.[0]?.code === "STRIKE_STALE");
           const rows = require("../play-commands.js").effectiveOrderTable(support, { patch })
             .rows.filter(r => r.type === "sensor");
           assert.deepEqual(rows.map(row => row.moduleId).sort(), [...support.effectiveSensors[0].moduleIds].sort());
@@ -1175,11 +1229,11 @@ test("quick strike reviews an optional fixed support retask without editing the 
           }
           const validatedWithSupport = await tools.validate_draft.call(binding);
           assert.equal(validatedWithSupport.valid, true);
-          assert.deepEqual(JSON.parse(JSON.stringify(validatedWithSupport.strikeLock.decisionCheckpoint)),
+          assert.deepEqual(JSON.parse(JSON.stringify(validatedWithSupport.strikeReview.decisionCheckpoint)),
             chosen.decisionReview);
-          assert.deepEqual(JSON.parse(JSON.stringify((await tools.read_draft.call({ draftId })).strikeLock.decisionCheckpoint)),
+          assert.deepEqual(JSON.parse(JSON.stringify((await tools.read_draft.call({ draftId })).strikeReview.decisionCheckpoint)),
             chosen.decisionReview);
-          await invoke(staged.strikeLock.unstage);
+          await invoke(staged.strikeReview.unstage);
           assert.deepEqual((await read()).input.command.groups, stagedInput.groups);
           const occupied = await timed();
           assert.match(occupied.terminalRefresh.review, /draft\/topology conflicts/);
@@ -1303,7 +1357,7 @@ test("quick terminal refresh diagnoses expiry on a solved late retry, not missin
         assert.deepEqual(inspect.arguments, { snapshotId, kind: "contact", shipId: lead, facet: "apertures" });
         assert.deepEqual((await invoke(inspect)).data, []);
         const staged = await invoke(review.next);
-        assert.deepEqual(staged.strikeLock.decisionCheckpoint, review.decisionReview);
+        assert.deepEqual(staged.strikeReview.decisionCheckpoint, review.decisionReview);
       } else {
         assert.equal(status, "optional-sensor-cue");
         assert.deepEqual(inspect.arguments, { snapshotId, kind: "contact", shipId: ballast.id, id: "fixture-track", facet: "acquisition" });
@@ -1358,7 +1412,7 @@ test("v21 commander discovers and seals an unchanged whole strike from the comba
     const { openDraft, brief, coverOthers, findTrack, preview, stage } = rules.recipe;
     assert.ok(!Object.hasOwn(preview.arguments, "draftId"));
     assert.ok(!Object.hasOwn(stage.arguments, "draftId"));
-    assert.deepEqual(brief.arguments.changes[0].actions, [{ action: "brief", briefing: "YOUR_CAPTAIN_BRIEF" }]);
+    assert.deepEqual(brief.arguments.changes[0].actions, [{ action: "captain", program: { briefing: "YOUR_CAPTAIN_BRIEF" } }]);
     const invoke = (call, args) => tools[call.tool].call({ ...call.arguments, ...args });
     const picture = await invoke(findTrack);
     let address;
@@ -1523,7 +1577,7 @@ test("v21 commander discovers and seals an unchanged whole strike from the comba
     const staged = await invoke(compact.next);
     assert.equal(staged.snapshotId, snapshotId);
     assert.equal(staged.validationRequired, true);
-    const checkpoint = staged.strikeLock.decisionCheckpoint;
+    const checkpoint = staged.strikeReview.decisionCheckpoint;
     assert.deepEqual(checkpoint, decision);
     const forceCompact = (tool, reply) => {
       const descriptor = tools[tool];
@@ -1532,7 +1586,7 @@ test("v21 commander discovers and seals an unchanged whole strike from the comba
       const result = results.publish(reply, descriptor.resultBytes, descriptor.summary(reply, descriptor.resultBytes));
       delete reply.padding;
       assert.ok(result.compacted && Buffer.byteLength(JSON.stringify(result)) <= descriptor.resultBytes);
-      assert.deepEqual(result.strikeLock.decisionCheckpoint, checkpoint);
+      assert.deepEqual(result.strikeReview.decisionCheckpoint, checkpoint);
       return result;
     };
     const compactStage = forceCompact("stage_pattern", staged);
@@ -1541,12 +1595,12 @@ test("v21 commander discovers and seals an unchanged whole strike from the comba
     const validated = await invoke(compactStage.next);
     assert.equal(validated.valid, true);
     assert.equal(validated.commitOccurred, false);
-    assert.deepEqual(validated.strikeLock.decisionCheckpoint, checkpoint);
+    assert.deepEqual(validated.strikeReview.decisionCheckpoint, checkpoint);
     const compactValidation = forceCompact("validate_draft", validated);
     assert.deepEqual(compactValidation.next, { tool: "seal_draft", arguments: base });
-    assert.deepEqual(compactValidation.strikeLock.seal, compactValidation.next);
+    assert.deepEqual(compactValidation.strikeReview.seal, compactValidation.next);
     const reread = await tools.read_draft.call({ draftId });
-    assert.deepEqual(reread.strikeLock.decisionCheckpoint, checkpoint);
+    assert.deepEqual(reread.strikeReview.decisionCheckpoint, checkpoint);
     assert.deepEqual(reread.next, compactValidation.next);
     forceCompact("read_draft", reread);
     const saved = await require("../durable-store.cjs").readJSON(path.join(controller, "state.json"));
@@ -1568,9 +1622,9 @@ test("v21 commander discovers and seals an unchanged whole strike from the comba
   assert.deepEqual(after.own, before.own);
 });
 
-test("v21 commander keeps a staged strike valid after a rejected relay edit and stages briefs before renewed review", { timeout: 60000 }, async t => {
+test("v21 commander edits unrelated hulls, unstages a changed participant, and seals a reviewed strike with fleet amendments", { timeout: 60000 }, async t => {
   const captainStrategy = { ...S.Captains.algorithms, capabilities: { choice: false, conversation: true } };
-  const { api, before, dir, player, request } = await fixture(t, { standingTasks: true, relay: true, captainStrategy });
+  const { api, before, dir, player, request } = await fixture(t, { standingTasks: true, relay: true, captainStrategy, extraReserve: true });
   const relay = before.own.find(s => !request.shipIds.includes(s.id) && s.inventory.some(m => m.type === "sensor" && m.hp > 0));
   const Player = require("../system-acp-player.cjs");
   const playerFile = path.join(dir, "r04-player.json"), controller = path.join(dir, "r04-controller");
@@ -1584,88 +1638,62 @@ test("v21 commander keeps a staged strike valid after a rejected relay edit and 
       commands[body.request?.kind || url.split("/").at(-1)] = body.command;
     }
     return fetch(url, options);
-  }, provider: { async run({ prompt, tools, readTools }) {
+  }, provider: { async run({ prompt, tools }) {
     const { snapshotId, decisionBrief } = JSON.parse(prompt.split("\n")[0]);
     const ownIds = before.own.filter(s => s.editable).map(s => s.id);
-    assert.equal(decisionBrief.missileStrike.briefBeforeReview.count, ownIds.length);
+    assert.equal(decisionBrief.missileStrike.requiredCaptainBriefs.count, ownIds.length);
     const { draftId } = await tools.orders.call({ snapshotId, stage: true,
       changes: [{ actions: [{ action: "rollout", duration: 60 }] }] });
     const base = { snapshotId, draftId };
-    const preview = { ...base, ...request, continueUnassigned: true };
-    await tools.preview_pattern.call({ ...preview, arriveAt: 90 });
-    const current = await tools.preview_pattern.call(preview);
-    const stage = { ...base, kind: "strike", proposalId: current.proposalId };
-    const staged = await tools.stage_pattern.call(stage);
     const readInput = () => tools.read_draft.call({ draftId, facet: "input" });
-    const stagedInput = await readInput();
-    const edit = { ...base, stage: true, changes: [{ hulls: [relay.id],
-      actions: [{ action: "sensor", settings: { active: true, mode: "track", targetId: request.target.contactId, width: 1.2 } }] }] };
-    const unstage = { tool: "stage_pattern", arguments: { ...base, action: "unstage", hash: staged.hash } };
-    assert.deepEqual(staged.next, unstage);
-    assert.equal(staged.strikeLock.seal, undefined);
-    assert.equal(staged.strikeLock.requiredCaptainBriefs.count, ownIds.length);
-    assert.match(readTools().seal_draft.description, /stage missing required captain briefs.*No briefAll, hold or deferral bypass/);
-    await assert.rejects(tools.orders.call(edit), error => {
-      assert.equal(error.issues?.[0]?.code, "STRIKE_DRAFT_EDIT");
-      assert.deepEqual(error.issues[0].current, { ...base, revision: staged.revision, hash: staged.hash });
-      assert.deepEqual(error.correctiveCall, unstage);
-      return true;
-    });
-    assert.deepEqual(await readInput(), stagedInput, "rejected relay edit preserves revision, hash, and order bytes");
-    const validated = await tools.validate_draft.call(base);
-    assert.equal(validated.valid, true);
-    assert.deepEqual(validated.next, unstage, "validation cannot bypass briefs");
-    assert.equal(validated.strikeLock.seal, undefined);
-    const { patternStrike, ...physical } = commands.validate;
+    const invoke = call => tools[call.tool].call(call.arguments);
+    const orders = (shipId, action) => tools.orders.call({ ...base, stage: true, changes: [{ hulls: [shipId], actions: [action] }] });
+    const relayEdit = width => orders(relay.id,
+      { action: "sensor", settings: { active: true, mode: "track", targetId: request.target.contactId, width } });
+    const preview = { ...base, ...request };
+    const reviewed = await tools.preview_pattern.call(preview);
+    await relayEdit(1.2);
+    const staged = await invoke(reviewed.next);
+    const { patternStrike } = (await readInput()).input.command;
     assert.ok(patternStrike);
-    assert.deepEqual(physical, commands["stage-strike"]);
-    await assert.rejects(tools.stage_pattern.call(stage), error => {
-      assert.equal(error.issues?.[0]?.code, "PATTERN_CONFLICT");
-      assert.deepEqual(error.correctiveCall, unstage);
-      return true;
+    assert.deepEqual(staged.strikeReview.decisionCheckpoint, reviewed.decisionReview);
+    assert.equal(staged.strikeReview.requiredCaptainBriefs.count, ownIds.length);
+    assert.equal((await relayEdit(1.1)).unstagedPattern, undefined);
+    assert.equal((await readInput()).input.command.patternStrike, patternStrike);
+    await assert.rejects(tools.validate_draft.call(base), error => {
+      assert.deepEqual(error.strikeReview.decisionCheckpoint, staged.strikeReview.decisionCheckpoint);
+      return error.issues?.some(row => row.code === "SHIP_UNADDRESSED");
     });
+
+    const specialBrief = "Lead the approach and break off after loss of drive.";
+    const [dart] = request.shipIds;
+    const edited = await orders(dart, { action: "captain", program: { briefing: specialBrief } });
+    assert.equal(edited.unstagedPattern.kind, "strike");
+    const editedInput = (await readInput()).input.command;
+    assert.equal(editedInput.patternStrike, undefined);
+    assert.equal(editedInput.groups.find(g => g.shipIds.includes(dart)).briefing, specialBrief);
+    assert.equal((await tools.read_draft.call({ draftId })).strikeReview, undefined);
+    await assert.rejects(invoke(reviewed.next), error => error.issues?.[0]?.code === "STRIKE_STALE");
+
+    const renewed = await tools.preview_pattern.call(preview);
+    await invoke(renewed.next);
+    const spare = "a-extra-reserve";
+    const reserve = ownIds.find(id => ![...request.shipIds, relay.id, spare].includes(id));
     const briefAll = "Watch the delivered approach. Keep reserve and withdraw on critical drive damage.";
     const hypotheses = [{ claim: "The delivered track may be screening the objective." }];
-    await assert.rejects(tools.seal_draft.call({ ...base, hash: staged.hash, hypotheses, briefingDeferral: "Wait until next turn." }), error => {
-      assert.deepEqual(error.issues?.map(i => i.code), ["BRIEFING_DEFERRAL_UNAVAILABLE", "FIRST_SEAL_BRIEFING"]);
-      assert.deepEqual(error.correctiveCall, unstage);
-      return true;
-    });
-    let afterUnstage;
-    await assert.rejects(tools.seal_draft.call({ ...base, validate: true, briefAll, hypotheses }), error => {
-      assert.equal(error.issues?.[0]?.code, "STRIKE_DRAFT_EDIT");
-      assert.equal(error.issues[0].path, "briefAll");
-      const detail = require("../officer-context.cjs").toolError(error, { tools });
-      assert.deepEqual(detail.correctiveCall, unstage);
-      afterUnstage = detail.issues[0].afterUnstage;
-      assert.deepEqual(afterUnstage.arguments.changes[0], {
-        hulls: ownIds, actions: [{ action: "brief", briefing: briefAll }],
-      });
-      return true;
-    });
-    assert.equal(commands.orders, undefined, "neither declined editing path submits orders");
-    assert.deepEqual(await readInput(), stagedInput);
-    const invoke = call => tools[call.tool].call(call.arguments);
-    await invoke(staged.next);
-    assert.equal((await tools.read_draft.call({ draftId })).strikeLock, undefined);
-    await tools.orders.call(edit);
-    await invoke(afterUnstage);
-    const checked = await tools.preview_pattern.call(preview);
-    assert.ok(checked.stageable, JSON.stringify(checked));
-    const restaged = await tools.stage_pattern.call({ ...stage, proposalId: checked.proposalId });
-    assert.deepEqual(restaged.next, { tool: "validate_draft", arguments: base });
-    assert.match(restaged.strikeLock.sealNotes, /Omit briefingDeferral/);
-    assert.equal(restaged.strikeLock.requiredCaptainBriefs, undefined);
-    await assert.rejects(invoke(unstage), error => error.issues?.[0]?.code === "DRAFT_CHANGED");
-    const expected = commands["stage-strike"];
-    assert.ok(expected.groups.every(group => group.briefing === briefAll));
-    assert.equal(expected.groups.find(g => g.shipIds.includes(relay.id)).systems.sensor.targetId, request.target.contactId);
-    assert.equal((await invoke(restaged.next)).valid, true);
-    await tools.seal_draft.call({ ...restaged.strikeLock.seal.arguments, hypotheses });
-    const { patternStrike: installed, hypotheses: claims, ...sealed } = commands.orders;
-    assert.ok(installed);
-    assert.deepEqual(claims, hypotheses);
-    assert.deepEqual(sealed, expected, "accepted command contains only physical orders reviewed before staging");
+    const seal = await tools.seal_draft.call({ ...base, continueRest: true, briefAll, hypotheses,
+      hold: [{ shipIds: [reserve], purpose: "Reserve to cover the approach." }] });
+    assert.equal(seal.accepted, true);
+    assert.equal(commands.orders.patternStrike, commands.validate.patternStrike);
+    assert.deepEqual(commands.orders.hypotheses, hypotheses);
+    assert.deepEqual(commands.orders.hold, [reserve]);
+    assert.equal(commands.orders.groups.find(g => g.shipIds.includes(dart)).briefing, specialBrief);
+    assert.equal(commands.orders.groups.find(g => g.shipIds.includes(relay.id)).systems.sensor.width, 1.1);
+    assert.equal(commands.orders.groups.find(g => g.shipIds.includes(reserve)).briefing, briefAll);
+    assert.equal(commands.orders.groups.find(g => g.shipIds.includes(spare)).briefing, briefAll);
+    const persisted = await require("../durable-store.cjs").readJSON(path.join(controller, "state.json"));
+    assert.ok(persisted.draft.lastEdit.fields.includes("continue"), "continueRest acknowledged the spare hull before fleet briefing");
+    assert.ok((await api()).ownPending.groups.some(g => g.shipIds.includes(dart) && g.flight?.mode === "sequence"));
     finished = true;
     return { metadata: { sessionId: "scripted-r04-stage" } };
   } } });
@@ -1692,16 +1720,19 @@ test("whole-strike review distinguishes blocked terminal, gate only and a valida
   };
   const open = await preview(request, 1, { command: { ...command, continue: [] } });
   assert.ok(open.awaitingOrders.length > 0);
-  assert.equal(open.stageable, false);
-  await assert.rejects(stage(open, 1, { command: { ...command, continue: [] } }), e => e.issues?.[0]?.code === "STRIKE_COVERAGE");
+  assert.equal(open.stageable, true);
   const uncovered = { ...command, continue: [] };
+  const partial = await stage(open, 1, { command: uncovered });
+  await assert.rejects(api("validate", { turn: before.turn, phase: "orders",
+    command: { ...uncovered, patternStrike: partial.token } }), e => e.issues?.some(row => row.code === "SHIP_UNADDRESSED"));
   const opted = await preview({ ...request, continueUnassigned: true }, 1, { command: uncovered });
   assert.ok(opted.stageable);
   assert.deepEqual(opted.continuedShipIds, open.awaitingOrders);
   assert.ok(!opted.continuedShipIds.includes(ballast.id), "existing flight is not an implicit continue");
   await assert.rejects(stage(opted, 1, { command: uncovered, boundaryRevision: before.boundaryRevision + 1 }),
     e => e.issues?.[0]?.code === "STRIKE_STALE");
-  await assert.rejects(stage(opted, 2, { command: uncovered }), e => e.issues?.[0]?.code === "STRIKE_STALE");
+  await assert.rejects(stage(opted, 2, { command: { ...uncovered, continue: [request.shipIds[0]] } }),
+    e => e.issues?.[0]?.code === "STRIKE_STALE");
   const quick = await preview(request, 2);
   assert.ok(quick.stageable, JSON.stringify(quick));
   assert.deepEqual(quick.slots.map(s => Math.sign(s.axisRad)), [1, -1]);
@@ -1726,12 +1757,12 @@ test("whole-strike review distinguishes blocked terminal, gate only and a valida
   assert.ok(gateOnly.stageable);
   assert.ok(gateOnly.slots.every(s => s.status === "gate-only" && !s.terminalForecast));
   const ready = await preview({ ...request, continueUnassigned: true }, 5, { command: uncovered });
-  await assert.rejects(stage(ready, 5, { command: { ...uncovered, duration: 120 } }), e => e.issues?.[0]?.code === "STRIKE_STALE");
-  const reviewed = await stage(ready, 5, { command: uncovered });
+  const reviewed = await stage(ready, 6, { command: { ...uncovered, duration: 120 } });
   assert.deepEqual(reviewed.continuedShipIds, ready.continuedShipIds);
   assert.equal((await api()).submitted, false);
-  const input = { turn: before.turn, command: { ...uncovered, patternStrike: reviewed.token } };
-  await assert.rejects(api("validate", { ...input, phase: "orders", command: { ...input.command, duration: 120 } }),
+  const input = { turn: before.turn, command: { ...reviewed.command, duration: 60, patternStrike: reviewed.token } };
+  await assert.rejects(api("validate", { ...input, phase: "orders", command: { ...input.command,
+    reconfigure: [{ kind: "dock", shipId: ballast.id, targetId: request.shipIds[0] }] } }),
     e => e.issues?.[0]?.code === "STRIKE_STALE");
   assert.equal((await api("validate", { ...input, phase: "orders" })).valid, true);
   const accepted = await api("orders", input);
@@ -1870,9 +1901,9 @@ test("provider can compare and stage one exact earlier quick gate from incomplet
       assert.ok(wide.stageable && wide.decisionReview.preTerminalLaser.affectedSlots > 0);
       assert.equal(wide.earlierGate, undefined, "no distinct earlier window fits before this one");
       const blocked = JSON.parse(await invoke({ tool: "preview_pattern", arguments: args }));
-      assert.equal(blocked.stageable, false);
+      assert.equal(blocked.stageable, true);
       assert.ok(blocked.awaitingOrders.length);
-      assert.equal(blocked.earlierGate, undefined);
+      assert.equal(blocked.next.tool, "stage_pattern");
       const initialText = await invoke({ tool: "preview_pattern", arguments: { ...args, continueUnassigned: true } });
       const initial = JSON.parse(initialText);
       assert.ok(initial.stageable);
@@ -1903,7 +1934,7 @@ test("provider can compare and stage one exact earlier quick gate from incomplet
       assert.equal(untouched.submitted, false);
       assert.deepEqual(untouched.own, before.own);
       const staged = JSON.parse(await invoke(comparison.next));
-      assert.deepEqual(staged.strikeLock.decisionCheckpoint, comparison.decisionReview);
+      assert.deepEqual(staged.strikeReview.decisionCheckpoint, comparison.decisionReview);
       assert.equal((await tools.validate_draft.call({ draftId, snapshotId })).valid, true);
       await assert.rejects(tools.preview_pattern.call(initial.earlierGate.preview.arguments), error => error.issues?.[0]?.code === "DRAFT_CHANGED");
       t.diagnostic(`Provider previews: ${Buffer.byteLength(initialText)} bytes original; ${Buffer.byteLength(comparisonText)} bytes comparison`);
@@ -1946,7 +1977,7 @@ test("repeating a blocked earlier gate retains its assessment and the original s
     assert.deepEqual(calls.slots, [120, 120, 90, 90]);
     assert.deepEqual(await tools.read_draft.call({ facet: "input" }), { draft: null });
     const staged = await invoke(initial.next);
-    assert.deepEqual(staged.strikeLock.decisionCheckpoint, initial.decisionReview);
+    assert.deepEqual(staged.strikeReview.decisionCheckpoint, initial.decisionReview);
     reviewed = true;
     return { metadata: { sessionId: "scripted-blocked-earlier-quick-gate" } };
   } } });
@@ -2000,7 +2031,7 @@ test("an accepted quick strike switches only the opted-in dart at its planned SY
   assert.deepEqual({ terminalSensor: staged.assignments[0].terminalSensor, sensorDueAt: staged.assignments[0].sensorDueAt },
     { terminalSensor, sensorDueAt });
   assert.equal(staged.assignments[1].terminalSensor, undefined);
-  const input = { turn: before.turn, command: { ...envelope.command, patternStrike: staged.token } };
+  const input = { turn: before.turn, command: { ...(staged.command ?? envelope.command), patternStrike: staged.token } };
   const assessed = await validation(input.command);
   assert.equal(assessed.valid, true);
   const warning = refreshWarning(assessed, dart);
@@ -2144,7 +2175,8 @@ test("compact commander validation retains exact scheduled sensor review and the
     const validated = await tools.validate_draft.call(binding);
     assert.equal(validated.valid, true);
     assert.equal(validated.commitOccurred, false);
-    const { sensorRefresh, unstage } = validated.strikeLock;
+    const { sensorRefresh, unstage } = validated.strikeReview;
+    assert.deepEqual(staged.strikeReview.sensorRefresh, sensorRefresh);
     assert.equal(sensorRefresh.code, "CONTACT_GUIDANCE_REFRESH_UNSUPPORTED");
     assert.deepEqual(sensorRefresh.slots, [{ shipId, contactId: preview.decisionReview.hulls[0].localContactId, legIndex: 2,
       slotKey: preview.slots[0].slotKey, terminalSensor: terminalAuto, sensorDueAt: request.arriveAt + arrivalOffsetSeconds }]);
@@ -2155,8 +2187,9 @@ test("compact commander validation retains exact scheduled sensor review and the
     validated.padding = "x".repeat(resultBytes);
     const compact = results.publish(validated, resultBytes, summary(validated, resultBytes));
     assert.ok(compact.compacted && Buffer.byteLength(JSON.stringify(compact)) <= resultBytes);
-    assert.deepEqual(compact.strikeLock.sensorRefresh, sensorRefresh);
-    assert.deepEqual(compact.strikeLock.unstage, unstage);
+    assert.deepEqual(compact.strikeReview.sensorRefresh, sensorRefresh);
+    assert.deepEqual(compact.strikeReview.unstage, unstage);
+    assert.deepEqual((await tools.read_draft.call({ draftId: binding.draftId })).strikeReview.sensorRefresh, sensorRefresh);
     const retained = await tools.read_draft.call({ draftId: binding.draftId, facet: "validation" });
     const recorded = retained.review.warnings.find(w => w.code === sensorRefresh.code).ships.find(w => w.shipId === shipId);
     const { slotKey, terminalSensor, sensorDueAt } = sensorRefresh.slots[0];
@@ -2212,10 +2245,10 @@ test("quick and explicit strike baselines cloak inward from opposite approach se
       assert.ok(Math.abs(heading - headings[i]) < 1e-10, `bearing ${heading} vs ${headings[i]}`);
     }
     preview.slots.forEach((slot, i) => assertPosture(slot.posture.deceiver, i));
-    const { token, assignments } = await api("pattern", { ...envelope,
+    const { token, command: stagedCommand, assignments } = await api("pattern", { ...envelope,
       request: { kind: "stage-strike", proposalId: preview.proposalId } });
     assignments.forEach((slot, i) => assertPosture(slot.posture.deceiver, i));
-    const input = { turn: before.turn, command: { ...command, patternStrike: token } };
+    const input = { turn: before.turn, command: { ...(stagedCommand ?? command), patternStrike: token } };
     assert.equal((await api("validate", { ...input, phase: "orders" })).valid, true);
     assert.equal((await api("orders", input)).submitted, true);
     const opposing = await other();
@@ -2434,7 +2467,7 @@ test("Rime 1 blocks only the default fallback; an ordinary reviewed powered exit
   const staged = await api("pattern", { ...envelope, draftRevision: 2, request: { kind: "stage-strike", proposalId: ready.proposalId } });
   assert.deepEqual(staged.assignments[0].exitForecast, powered.exitForecast);
   assert.equal((await api()).submitted, false);
-  const input = { turn: before.turn, command: { ...command, patternStrike: staged.token } };
+  const input = { turn: before.turn, command: { ...(staged.command ?? command), patternStrike: staged.token } };
   assert.equal((await api("validate", { ...input, phase: "orders" })).valid, true);
   const accepted = await api("orders", input);
   assert.equal(accepted.submitted, true);
@@ -2783,7 +2816,7 @@ test("quick approach search miss offers a bound smaller-wing preview without dro
     assert.notEqual(subset.proposalId, review.proposalId);
     assert.deepEqual(subset.decisionReview.hulls.map(row => [row.shipId, row.route, row.sensorDueAt]),
       [[wingId, "locally-solved", review.arriveAt + 5]]);
-    assert.equal(subset.stageable, false);
+    assert.equal(subset.stageable, true);
     assert.ok(subset.awaitingOrders.includes(blockedId), "the smaller review adds no continuation consent");
     assert.deepEqual(await readDraft(), original);
     const unchanged = await api();
@@ -2912,7 +2945,7 @@ test("quick strike propulsion rejection offers only an independent powered subse
     assert.deepEqual(calls.slots, [155]);
     assert.deepEqual(solo.decisionReview.hulls.map(row => [row.shipId, row.route]), [[powered, "locally-solved"]]);
     assert.ok(solo.awaitingOrders.includes(disabled));
-    assert.equal(solo.stageable, false);
+    assert.equal(solo.stageable, true);
     assert.deepEqual(await readDraft(), { draft: null });
     await verifyRejection({ ...args, proposalId: solo.proposalId }, retry, 16384);
 
@@ -3000,18 +3033,18 @@ test("quick strike warns on close solved gate marks, not on intent or terminal c
     assert.deepEqual(compact.next, { tool: "stage_pattern", arguments: { snapshotId, kind: "strike", proposalId: clustered.proposalId } });
     assert.deepEqual(await tools.read_draft.call({}), { draft: null });
     const staged = await invoke(compact.next);
-    assert.deepEqual(staged.strikeLock.decisionCheckpoint.coGateWarning, warning);
-    assert.deepEqual(compactReply("stage_pattern", staged).strikeLock.decisionCheckpoint.coGateWarning, warning);
+    assert.deepEqual(staged.strikeReview.decisionCheckpoint.coGateWarning, warning);
+    assert.deepEqual(compactReply("stage_pattern", staged).strikeReview.decisionCheckpoint.coGateWarning, warning);
     assert.deepEqual(staged.forecast.assignments.map(slot => slot.shipId), request.shipIds);
     const validated = await tools.validate_draft.call({ snapshotId, draftId: staged.draftId });
     assert.equal(validated.valid, true);
-    assert.deepEqual(validated.strikeLock.decisionCheckpoint.coGateWarning, warning);
-    assert.deepEqual(compactReply("validate_draft", validated).strikeLock.decisionCheckpoint.coGateWarning, warning);
-    assert.deepEqual((await tools.read_draft.call({ draftId: staged.draftId })).strikeLock.decisionCheckpoint.coGateWarning, warning);
+    assert.deepEqual(validated.strikeReview.decisionCheckpoint.coGateWarning, warning);
+    assert.deepEqual(compactReply("validate_draft", validated).strikeReview.decisionCheckpoint.coGateWarning, warning);
+    assert.deepEqual((await tools.read_draft.call({ draftId: staged.draftId })).strikeReview.decisionCheckpoint.coGateWarning, warning);
     assert.deepEqual(calls.slots, request.shipIds.map(() => request.arriveAt), "advisory added no solves during preview, staging or validation");
 
-    const unstaged = await invoke(validated.strikeLock.unstage);
-    assert.equal(unstaged.strikeLock, undefined);
+    const unstaged = await invoke(validated.strikeReview.unstage);
+    assert.equal(unstaged.strikeReview, undefined);
     const [a, b, c, d] = request.shipIds;
     const spaced = await preview({ ...args, draftId: staged.draftId, overrides: [
       { shipId: b, axisRad: 1.4 }, { shipId: c, arrivalOffsetSeconds: 2 }, { shipId: d, arrivalOffsetSeconds: 4 },
@@ -3025,8 +3058,8 @@ test("quick strike warns on close solved gate marks, not on intent or terminal c
     assert.equal(spaced.decisionReview.coGateWarning, undefined);
     assert.equal(spaced.friendlyClearance, "not-forecast");
     const restaged = await invoke(spaced.next);
-    assert.equal(restaged.strikeLock.decisionCheckpoint.coGateWarning, undefined);
-    assert.match(restaged.strikeLock.decisionCheckpoint.scope, /no future returns, fusing, hit, friendly clearance/);
+    assert.equal(restaged.strikeReview.decisionCheckpoint.coGateWarning, undefined);
+    assert.match(restaged.strikeReview.decisionCheckpoint.scope, /no future returns, fusing, hit, friendly clearance/);
     assert.deepEqual(restaged.forecast.assignments.map(slot => slot.shipId), request.shipIds);
     assert.equal((await api()).submitted, false);
     finished = true;
@@ -3204,13 +3237,13 @@ test("largest quick strike retains the decision review and exact calls when comp
       repairedHulls[4].passEvalAgeSeconds);
     assert.deepEqual(await tools.read_draft.call({ facet: "input" }), { draft: null });
     const staged = await tools.stage_pattern.call(compactRepaired.next.arguments);
-    assert.deepEqual(JSON.parse(JSON.stringify(staged.strikeLock.decisionCheckpoint)), repaired.decisionReview);
+    assert.deepEqual(JSON.parse(JSON.stringify(staged.strikeReview.decisionCheckpoint)), repaired.decisionReview);
     for (const [tool, result] of [["stage_pattern", staged], ["read_draft", await tools.read_draft.call({ draftId: staged.draftId })]]) {
       const { resultBytes, summary } = tools[tool];
       const large = { ...result, padding: "x".repeat(resultBytes) };
       const compact = store.publish(large, resultBytes, summary(large, resultBytes));
       assert.ok(compact.compacted && Buffer.byteLength(JSON.stringify(compact)) <= resultBytes);
-      assert.deepEqual(unpack(compact.strikeLock.decisionCheckpoint), repaired.decisionReview);
+      assert.deepEqual(unpack(compact.strikeReview.decisionCheckpoint), repaired.decisionReview);
       assert.deepEqual(compact.next, staged.next);
     }
     assert.equal((await api()).submitted, false);
@@ -3358,12 +3391,12 @@ test("quick commander review offers local recovery for a blocked fallback or mis
     const clear = review.slots.find(row => row.shipId !== blocked.shipId);
     const uncoveredArgs = { ...args, shipIds: [clear.shipId] };
     const uncovered = await tools.preview_pattern.call(uncoveredArgs);
-    assert.equal(uncovered.stageable, false);
+    assert.equal(uncovered.stageable, true);
     assert.ok(uncovered.awaitingOrders.includes(blocked.shipId));
     assert.deepEqual(uncovered.firstBlockers, [], "explicit coverage is not a hull route blocker");
     assert.equal(uncovered.decisionReview.hulls[0].route, "locally-solved");
-    assert.deepEqual(uncovered.next, { tool: "preview_pattern", arguments: { ...uncoveredArgs, continueUnassigned: true } });
-    const covered = await invoke(uncovered.next);
+    assert.equal(uncovered.next.tool, "stage_pattern");
+    const covered = await tools.preview_pattern.call({ ...uncoveredArgs, continueUnassigned: true });
     assert.ok(covered.stageable, JSON.stringify(covered));
     assert.ok(covered.continuedShipIds.includes(blocked.shipId));
     assert.equal(covered.next.tool, "stage_pattern");
@@ -3448,7 +3481,7 @@ test("quick exit recovery keeps blocked siblings and the selected shared clock",
         assert.deepEqual(subset.slots.map(row => row.shipId), [wing]);
         assert.equal(subset.decisionReview.hulls[0].sensorDueAt, arriveBy);
         assert.deepEqual(subset.timeChoice.triedAt, [arriveBy]);
-        assert.equal(subset.stageable, false, "the independent review still requires explicit coverage");
+        assert.equal(subset.stageable, true, "the independent route can stage; coverage is required at seal");
         assert.ok(subset.awaitingOrders.includes(lead));
         assert.deepEqual(await tools.read_draft.call({ facet: "input" }), { draft: null });
         const unchanged = await api();
@@ -3516,9 +3549,9 @@ test("desktop whole strike takes one preview and retains explicit coverage throu
   await page.addInitScript(p => localStorage.setItem("cbeams-system-player", JSON.stringify(p)), player);
   await page.goto(`${url}/system.html`);
   await page.waitForFunction(() => window.__systemUI?.state.view?.phase === "planning");
-  await page.selectOption("#mapObject", request.target.contactId);
-  await page.click("#zoomOut");
-  await page.click("#zoomOut");
+  await findMapObject(page, request.target.contactId);
+  await page.locator("#map").press("-");
+  await page.locator("#map").press("-");
   const points = await page.evaluate(ids => {
     const { state } = window.__systemUI;
     const map = document.querySelector("#map").getBoundingClientRect();
@@ -3532,17 +3565,24 @@ test("desktop whole strike takes one preview and retains explicit coverage throu
   await page.keyboard.down("Shift");
   await page.mouse.click(points[1].x, points[1].y);
   await page.keyboard.up("Shift");
-  await page.locator("#planStrike").focus();
-  await page.keyboard.press("Enter");
+  await page.locator("#shipOrders").press("Enter");
+  await page.getByRole("menuitem", { name: "Coordinated strike…" }).press("Enter");
   const choose = key => page.locator(`[data-strike="${key}"]`);
   assert.match(await choose("count").textContent(), /2 hulls/);
   assert.equal(await choose("advanced").isVisible(), false);
   assert.deepEqual(calls, []);
-  await choose("target").selectOption(`track:${request.target.sourceHullId}:${request.target.contactId}`);
   await choose("arrival").fill("100");
   await choose("continueOther").click();
   assert.equal(await choose("continueOther").isVisible(), false);
-  await choose("prepare").press("Enter");
+  await choose("close").click();
+  await findMapObject(page, request.target.contactId);
+  const marker = await page.evaluate(id => {
+    const r = document.querySelector("#map").getBoundingClientRect();
+    const m = window.__systemUI.state.markers.find(m => m.kind === "contact" && m.id === id);
+    return { x: r.left + m.x, y: r.top + m.y };
+  }, request.target.contactId);
+  await page.mouse.click(marker.x, marker.y, { button: "right" });
+  await page.getByRole("menuitem", { name: "Plan coordinated strike" }).click();
   await page.waitForFunction(() => document.querySelector('[data-strike="status"]').textContent.includes("Ready to stage"));
   assert.equal(await choose("review").locator("li").count(), 2);
   assert.match(await choose("review").textContent(), /Timeout → coast/);

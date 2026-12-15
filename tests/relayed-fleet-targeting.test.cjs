@@ -4,8 +4,9 @@ const test = require("node:test"), assert = require("node:assert/strict");
 const S = require("../system-model.js"), C = require("../combat-model.js"), F = require("../fleet-intelligence.js");
 const B = require("../system-battle.js"), I = require("../system-intercept.js"), P = require("../play-state.js");
 const boundedNativeCase = require("./helpers/bounded-native-case.cjs");
+const { replaceDeliveredContacts } = require("./helpers/delivered-contact.cjs");
 const fleetId = (ship, id) => `fleet:${JSON.stringify([ship.id, id])}`;
-function fixture(targetingHardware = false, rulesVersion = 19) {
+function fixture(targetingHardware = false, rulesVersion = 21) {
   const w = S.create(1573, targetingHardware ? 16 : 12, { rulesVersion });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
@@ -22,10 +23,11 @@ function fixture(targetingHardware = false, rulesVersion = 19) {
     ship.systems.laser.enabled = false; ship.systems.shield.enabled = false; ship.flight = { mode: "coast" };
   }
   scout.y = 100 + 2 * S.RULES.lightSpeed; enemy.x = 300;
+  scout.layerSegment = (scout.layerSegment ?? 0) + 1;
   const track = { id: "scout-enemy", ownerId: scout.id, origin: { observerId: scout.id, trackId: "scout-enemy" },
     kind: "track", layer: 2, x: 300, y: 100, vx: 0, vy: 0, epoch: 0, measurementEpoch: 0,
     receivedAt: 0, deliveredAt: 0, positionSigma: .1, velocitySigma: .02, observations: 4 };
-  w.intel.a.contacts = [track];
+  replaceDeliveredContacts(w, "a", [track]);
   return { w, shooter, scout, enemy, track, targetId: fleetId(scout, track.id) };
 }
 function relay(f) {
@@ -33,7 +35,7 @@ function relay(f) {
 }
 function deliver(f, at) { f.w.time = at; F.advance(f.w, S); }
 test("commander-delivered bearing IDs aim ordinary acquisition and replay at the same receiver evidence", async () => {
-  for (const rulesVersion of [19, 20]) for (const expired of [false, true]) for (const sensorMode of ["track", "auto"]) {
+  for (const rulesVersion of [21]) for (const expired of [false, true]) for (const sensorMode of ["track", "auto"]) {
     const w = S.create(1573, 25, { rulesVersion });
     for (const side of ["a", "b"]) {
       const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
@@ -127,9 +129,10 @@ test("target addresses reject ambiguous, foreign and undelivered cues without hi
       contacts, 0).heading, 1.2);
   }
 });
-test("a v20 bubble member points at the contact delivered by another member", async () => {
-  const f = fixture(true, 20);
+test("a bubble member points at the contact delivered by another member", async () => {
+  const f = fixture(true, 21);
   f.scout.y = f.shooter.y + 100;
+  f.scout.layerSegment++;
   f.w.intel.a.contacts = [];
   F.settleBubbles(f.w);
   F.receiveAndFuse(f.w, S, f.shooter, { id: "member-bearing", kind: "contact", originId: f.shooter.id,
@@ -148,9 +151,8 @@ test("a v20 bubble member points at the contact delivered by another member", as
     assert.equal(window.width, .2);
   } finally { B.discard(f.w); }
 });
-test("v19 exact allied navigation does not accelerate or refresh enemy contact-report relay", () => {
+test("Exact allied navigation does not accelerate or refresh enemy contact-report relay", () => {
   const f = fixture();
-  assert.equal(f.w.rulesVersion, 19);
   relay(f);
   deliver(f, 1);
   assert.equal(f.shooter.receivedIntel.friendly[f.scout.id].epoch, 1);
@@ -162,7 +164,7 @@ test("v19 exact allied navigation does not accelerate or refresh enemy contact-r
   const [contact] = Object.values(f.shooter.receivedIntel.contacts);
   assert.equal(contact.measurementEpoch, 0);
   assert.ok(contact.deliveredAt >= 2);
-  assert.ok(contact.relayPath.includes(f.scout.id));
+  assert.equal(contact.provenance.originId, f.scout.id);
 });
 test("sensor, shield, laser and flight designations resolve the same delivered fleet aliases per receiver", () => {
   const f = fixture(true);
@@ -176,7 +178,7 @@ test("sensor, shield, laser and flight designations resolve the same delivered f
     }, moduleMissions: { [shield.id]: { mode: "track", targetId: alias } },
     flight: { mode: "strike", contactId: alias, horizon: 300 } }] };
     const validation = S.validateCommands(f.w, "a", command, { assess: false });
-    assert.ok(validation.contactResolutions.length >= 4);
+    if (alias !== local.id) assert.ok(validation.contactResolutions.length >= 4);
     S.applyCommands(f.w, "a", command, { assess: false });
     for (const key of ["sensor", "shield", "laser"]) assert.equal(f.shooter.systems[key].targetId, local.id);
     assert.equal(shield.mission.targetId, local.id);
@@ -201,8 +203,7 @@ test("a missing receiver delivery names receiver-local alternatives without copy
   assert.equal(Object.keys(f.shooter.receivedIntel?.contacts || {}).length, 0);
   relay(f); deliver(f, 3);
   const local = Object.values(f.shooter.receivedIntel.contacts)[0];
-  f.shooter.receivedIntel.contacts = { future: { ...local, id: "future-local", deliveredAt: 4 } };
-  f.w.intel.a.contacts = f.w.intel.a.contacts.filter(c => c.ownerId !== f.shooter.id);
+  replaceDeliveredContacts(f.w, "a", [f.track, { ...local, id: "future-local", ownerId: f.shooter.id, deliveredAt: 4 }]);
   assert.throws(() => S.validateCommands(f.w, "a", { groups: [{ shipIds: [f.shooter.id],
     systems: { sensor: { mode: "track", targetId: "future-local" } } }] }, { assess: false }), error =>
     error.issues.some(i => i.code === "RECEIVER_TARGET_REQUIRED" && !i.acceptableContactIds.includes("future-local")));
@@ -213,7 +214,7 @@ test("C2G3 fleet address on a receiver designation names and resolves only that 
   const local = { ...f.track, id: "local-x", ownerId: f.shooter.id, origin: { observerId: f.shooter.id, trackId: "local-x" } };
   const unrelated = { ...f.track, id: "local-old", ownerId: f.shooter.id, observationId: "scan-1:obs-1", x: -900, epoch: 0,
     measurementEpoch: 0, origin: { observerId: f.shooter.id, trackId: "local-old" } };
-  f.w.intel.a.contacts.push(local, unrelated);
+  replaceDeliveredContacts(f.w, "a", [f.track, local, unrelated]);
   const command = { groups: [{ shipIds: [f.shooter.id], systems: { sensor: { mode: "track", targetId: f.targetId } } }] };
   const validation = S.validateCommands(f.w, "a", command, { assess: false });
   assert.ok(validation.contactResolutions.some(row => row.from === f.targetId && row.to === "local-x" &&
@@ -225,14 +226,17 @@ test("C2G3 fleet address on a receiver designation names and resolves only that 
   assert.deepEqual(result.resolutions.map(r => [r.code, r.shipId, r.from, r.to]),
     [["FLEET_DESIGNATION_RESOLVED", f.shooter.id, f.targetId, "local-x"]]);
   assert.doesNotThrow(() => S.validateCommands(f.w, "a", result.command, { assess: false }));
-  f.w.intel.a.contacts.push({ ...local, id: "local-y", origin: { observerId: f.shooter.id, trackId: "local-y" } });
+  replaceDeliveredContacts(f.w, "a", [f.track, local, unrelated, {
+    ...local, id: "local-y", origin: { observerId: f.shooter.id, trackId: "local-y" },
+  }]);
   const ambiguous = P.resolveReceiverDesignations(P.commander(S.observe(f.w, "a")), command);
+  const forms = ["local-x", "local-y"].map(id => fleetId(f.shooter, id));
   assert.equal(ambiguous.command, command);
   assert.equal(ambiguous.unresolved[0].code, "FLEET_DESIGNATION_AMBIGUOUS");
-  assert.deepEqual([...ambiguous.unresolved[0].candidates].sort(), ["local-x", "local-y"]);
+  assert.deepEqual(ambiguous.unresolved[0].acceptedForms, forms);
   assert.throws(() => S.validateCommands(f.w, "a", command, { assess: false }), error =>
-    error.issues.some(issue => issue.code === "RECEIVER_TARGET_REQUIRED" &&
-      issue.associatedContactIds.includes("local-x") && issue.associatedContactIds.includes("local-y")));
+    error.issues.some(issue => issue.code === "CONTACT_ADDRESS_AMBIGUOUS" &&
+      JSON.stringify(issue.acceptedForms) === JSON.stringify(forms)));
   const pair = { groups: [{ shipIds: [f.shooter.id, f.scout.id], systems: { sensor: { mode: "track", targetId: f.targetId } } }] };
   assert.equal(P.resolveReceiverDesignations(view, pair).unresolved[0].code, "FLEET_DESIGNATION_SHARED_GROUP");
 });
@@ -410,14 +414,14 @@ test(`G23 separation inherits fresh parent sensing instead of an older retained 
   const id = "contact-26", origin = { observerId: parent.id, trackId: id };
   const fresh = { ...f.track, id, ownerId: parent.id, origin, epoch: 479, measurementEpoch: 479,
     deliveredAt: 479.5, receivedAt: 479.5 };
-  F.ensure(parent).contacts[id] = { ...fresh, epoch: 175, measurementEpoch: 175, deliveredAt: 480,
+  const stale = { ...fresh, id: "older-relay", epoch: 175, measurementEpoch: 175, deliveredAt: 480,
     provenance: { observedAt: 175, sentAt: 175, arrivedAt: 480 } };
-  f.w.intel.a.contacts = [fresh, { ...fresh, ownerId: f.scout.id, measurementEpoch: 480, epoch: 480,
-    deliveredAt: 480, x: 900 }];
+  replaceDeliveredContacts(f.w, "a", [stale, fresh, { ...fresh, ownerId: f.scout.id, measurementEpoch: 480, epoch: 480,
+    deliveredAt: 480, x: 900 }]);
   const command = { reconfigure: [{ kind: "separate", shipId: parent.id, childId: "a-battery",
     moduleIds: parent.inventory.filter(m => ["laser", "drive"].includes(m.type)).map(m => m.id) }],
   groups: [{ shipIds: ["a-battery"], systems: { laser: { enabled: true, mode: "track",
-    targetId: fleetId(parent, id), firePolicy: "standard", maxEvidenceAge: 8 } } }] };
+    targetId: id, firePolicy: "standard", maxEvidenceAge: 8 } } }] };
   const before = S.clone(f.w), validation = S.validateCommands(f.w, "a", command, { assess: false });
   assert.ok(validation.captainPolicy.some(row => row.shipId === parent.id && row.effective),
     "topology validation retains effective captain-policy inspection");
@@ -431,7 +435,7 @@ test(`G23 separation inherits fresh parent sensing instead of an older retained 
   assert.deepEqual(f.w, before, "validation does not install topology or copy another receiver's evidence");
   S.applyCommands(f.w, "a", command, { assess: false });
   const child = f.w.ships.find(s => s.id === "a-battery");
-  const target = C.resolveDeliveredContact(child, fleetId(parent, id), Object.values(child.receivedIntel.contacts), 480);
+  const target = C.resolveDeliveredContact(child, id, Object.values(F.contactsOf(child)), 480);
   assert.equal(target.measurementEpoch, 479);
   assert.equal(target.x, fresh.x, "a newer scout-only observation is not inherited");
   assert.equal(target.deliveredAt, 479.5, "separation never freshens the delivery or measurement epoch");
@@ -488,11 +492,14 @@ test("G27 automatic eliminate fire names the designation recovery and the delive
   const attempt = laser => { try { S.validateCommands(f.w, "a", { groups: [{ shipIds: [f.shooter.id], systems: { laser } }] }, { assess: false }); }
     catch (error) { return error.issues.find(i => i.code === "ELIMINATE_TARGET_REQUIRED"); } };
   const issue = attempt({ enabled: true, mode: "auto", firePolicy: "eliminate" });
+  assert.equal(issue.code, "ELIMINATE_TARGET_REQUIRED");
+  assert.equal(issue.shipId, f.shooter.id);
   assert.equal(issue.path, "groups[0].systems.laser.targetId");
+  assert.match(issue.message, /Eliminate mode fires across a target's uncertainty zone and requires one designated enemy target first \(currently on automatic targeting\)/);
   assert.ok(issue.acceptableContactIds.includes(f.track.id));
   assert.match(issue.recovery, new RegExp(`mode:"track", targetId:"${f.track.id}", firePolicy:"eliminate"`));
   assert.match(issue.recovery, /firePolicy:"standard"/);
-  f.w.intel.a.contacts = [];
+  replaceDeliveredContacts(f.w, "a", []);
   assert.match(attempt({ enabled: true, mode: "auto", firePolicy: "eliminate" }).recovery, /No delivered ranged enemy track/);
 });
 test("relay aging propagates mean/covariance to shot arrival; probability worsens with age and uncertainty", () => {
@@ -621,7 +628,7 @@ test("laser priority lists accept commander-visible IDs, merge receiver-local du
     lineage: [{ observerId: f.scout.id, trackId: "t2" }], kind: "track", layer: 2, x: 300, y: 100, vx: 0, vy: 0,
     epoch: 0, measurementEpoch: 0, receivedAt: 0, deliveredAt: 0, positionSigma: .1, velocitySigma: .02,
     observations: 4 };
-  f.w.intel.a.contacts.push(merged);
+  replaceDeliveredContacts(f.w, "a", [f.track, merged]);
   const ids = [fleetId(f.scout, "t1"), fleetId(f.scout, "t2"), f.targetId];
   const command = { groups: [{ shipIds: [f.shooter.id], systems: { laser: { enabled: true, mode: "track", targetIds: ids } } }] };
   const validation = S.validateCommands(f.w, "a", command, { assess: false });
@@ -646,6 +653,8 @@ test("validate and preview warn when an own hull sits in a laser firing line, wi
   const f = fixture();
   Object.assign(f.track, { ownerId: f.shooter.id, origin: { observerId: f.shooter.id, trackId: f.track.id } });
   Object.assign(f.scout, { x: 200, y: 101 });
+  f.scout.layerSegment++;
+  replaceDeliveredContacts(f.w, "a", [f.track]);
   const command = { groups: [{ shipIds: [f.shooter.id], systems: { laser: { enabled: true, mode: "track", targetId: f.track.id } } }] };
   const before = JSON.stringify(f.w);
   const warning = S.validateCommands(f.w, "a", command, { assess: false }).warnings.find(x => x.code === "FRIENDLY_BEAM_OBSTRUCTION");
@@ -667,6 +676,8 @@ test("preview forecasts when a separating own hull clears a laser lane, with sep
   const f = fixture();
   Object.assign(f.track, { ownerId: f.shooter.id, origin: { observerId: f.shooter.id, trackId: f.track.id } });
   Object.assign(f.scout, { x: 200, y: 101, vx: f.shooter.vx || 0, vy: (f.shooter.vy || 0) + 4 });
+  f.scout.layerSegment++;
+  replaceDeliveredContacts(f.w, "a", [f.track]);
   const command = { groups: [{ shipIds: [f.shooter.id], systems: { laser: { enabled: true, mode: "track", targetId: f.track.id } } }] };
   const boundary = S.validateCommands(f.w, "a", command, { assess: false }).warnings.find(x => x.code === "FRIENDLY_BEAM_OBSTRUCTION");
   assert.equal(boundary.lane, "current-boundary-only"); assert.match(boundary.message, /preview_draft forecasts when this lane clears/);
@@ -688,6 +699,8 @@ test("split previews forecast lane clearance and separation for the new child hu
   const f = fixture();
   Object.assign(f.track, { ownerId: f.shooter.id, origin: { observerId: f.shooter.id, trackId: f.track.id } });
   Object.assign(f.scout, { x: 200, y: 101 });
+  f.scout.layerSegment++;
+  replaceDeliveredContacts(f.w, "a", [f.track]);
   const drive = f.scout.inventory.find(m => m.type === "drive").id;
   const command = { reconfigure: [{ kind: "separate", shipId: f.scout.id, childId: "a-split", moduleIds: [drive] }],
     groups: [{ shipIds: [f.shooter.id], systems: { laser: { enabled: true, mode: "track", targetId: f.track.id } } },

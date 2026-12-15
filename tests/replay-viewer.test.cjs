@@ -258,7 +258,7 @@ test("combat effects use own receipts and visibility epochs, never opposing hidd
   const afterTransit = combatEffect({ type: "fire", time: .9, actorId: "a",
     originX: 1, originY: 2, predictedX: 30, predictedY: 40 }, 100, transiting, ships);
   assert.equal(beforeTransit.layer, 0); assert.equal(afterTransit.layer, 1);
-  const shield = combatEffect({ type: "shield", time: .75, actorId: "a", bodyId: "b", sourceId: "a" }, 100, frame, ships);
+  const shield = combatEffect({ type: "shield", time: .75, actorId: "a", bodyId: "b", sourceId: "a", energy: 1 }, 100, frame, ships);
   assert.equal(shield.side, "b"); assert.equal(shield.visibleAt, 101);
   assert.equal(shield.sourceId, undefined);
   const hidden = { ...fire, time: 100, truthOnly: true };

@@ -7,8 +7,21 @@ const Physical = require("./module-physics.js");
 const Catalogue = require("./fleet-catalogue.js");
 const Primitives = require("./system-primitives.js");
 
-const { TAU, RULES, COSTS } = Primitives;
+const { TAU, RULES, COSTS, SENSOR, matchLaw } = Primitives;
 const wrap = Combat.wrapAngle;
+
+function createHull(input, side, layer, pose, systems) {
+  const coldSignature = matchLaw().spectralLaw.coldSignature;
+  const inventory = Object.entries(input.modules).flatMap(([type, n]) => Array.from({ length: n }, (_, i) => ({
+    id: `${input.id}:${type}-${i + 1}`, type, hp: Plans.MODULE_PHYSICS[type].hp,
+    maxHp: Plans.MODULE_PHYSICS[type].hp, mass: Plans.MODULE_PHYSICS[type].mass,
+  })));
+  if (coldSignature !== null) for (const module of inventory) module.coldSignature = coldSignature;
+  Physical.allocate(inventory);
+  return { id: input.id, name: input.name, side, alive: true, inventory, layer, ...pose, systems,
+    flight: { mode: "coast", startedAt: 0 }, captureProgress: 0,
+    shieldBank: SENSOR.shieldCapacity * (input.modules.shield || 0), shieldLastHit: -1e9 };
+}
 
 function random(seed) {
   let x = seed >>> 0;
@@ -175,7 +188,7 @@ function initialFleetPlan(side, bearing, arrival = { layer: RULES.arrivalLayer, 
   };
   const budget = typeof context === "number" ? context :
     (context.rules?.budget ?? context.fleetBudget ?? (context.ships && !context.rules ? 75 : RULES.budget));
-  if (context.rules?.version >= 14 && context.deploymentBudgetPolicy === "exact-v1" &&
+  if ((context.deploymentBudgetPolicy === "exact-v1") &&
       Catalogue.defaults[budget])
     return Catalogue.instantiate(Catalogue.defaults[budget], finish(designs.slice(0, 1)),
       { side, costs: COSTS, budget, phase: "deployment" });
@@ -206,6 +219,6 @@ module.exports = {
   random, noise, normalNoise,
   catalog, bodyOrbitDiagnostics, validateBodyOrbits,
   moduleCount, mass, driveForce, acceleration, flightUsesEmergency, accelerationBound,
-  modules, cost, modelBody,
+  modules, cost, modelBody, createHull,
   FALLBACK_DESIGNS, FALLBACK_SPECIALISTS, FALLBACK_DART, initialFleetPlan,
 };

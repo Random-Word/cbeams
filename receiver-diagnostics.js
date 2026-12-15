@@ -3,11 +3,12 @@
   const api = factory(
     isNode ? require("./play-commands-core.js") : root.CbeamsPlayCommandsCore,
     isNode ? require("./ordinary-rules.js") : root.CbeamsOrdinaryRules,
+    isNode ? require("./contact-targeting.js") : root.ContactTargeting,
     isNode ? require("./json-snapshot.js") : null
   );
   if (isNode) module.exports = api;
   else root.CbeamsReceiverDiagnostics = api;
-})(typeof globalThis === "object" ? globalThis : this, function (Commands, OrdinaryRules, Snap) {
+})(typeof globalThis === "object" ? globalThis : this, function (Commands, OrdinaryRules, Targeting, Snap) {
   "use strict";
   const quoteText = s => Snap ? Snap.quoteText(s) : `"${String(s).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
   const keyText = v => Snap ? Snap.formatScalar(v) :
@@ -29,7 +30,7 @@
   const contactAge = (view, c) => finite(measurementEpoch(c)) && finite(view.time) ? Math.max(0, view.time - measurementEpoch(c)) : null;
   const ageState = age => age === null ? "unknown" : age <= 10 ? "current" : age <= 180 ? "aging" : "stale";
   const viewJamCeiling = view => view.rules.sensing?.jamCeiling ??
-    OrdinaryRules?.forVersion(view.rules.version)?.spectralLaw.jamCeiling ?? 15;
+    OrdinaryRules.law.spectralLaw.jamCeiling;
 
   function cueDirection(own, contact, time, observedAt = contact.measurementEpoch ?? contact.measurement?.epoch ??
       contact.provenance?.observedAt ?? contact.epoch) {
@@ -86,8 +87,9 @@
   }
 
   function defaultEngagementContacts(view, ship) {
+    const owner = ship.contactPictureOwnerId ?? ship.id;
     return (view.contacts || []).filter(c => !c.mergedInto && !c.supersededBy &&
-      (c.ownerId ?? c.receiverId ?? (view.scope === "receiver" ? ship.id : null)) === ship.id &&
+      (c.ownerId ?? c.receiverId ?? (view.scope === "receiver" ? owner : null)) === owner &&
       finite(c.deliveredAt) && c.deliveredAt <= view.time &&
       finite(measurementEpoch(c)) && measurementEpoch(c) <= view.time);
   }
@@ -109,28 +111,92 @@
     const hull = Commands.mergeMission(ship.systems?.sensor, patch?.systems?.sensor || {});
     const groups = patch ? hull.groups || [] : ship.effectiveSensors || hull.groups || [];
     const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
+    let auto;
     return (ship.inventory || []).filter(m => m.type === "sensor" && m.hp > 0 && !m.payloadId).map(m => {
-      const group = groups.find(g => g.moduleIds?.includes(m.id)) || groups.find(g => !g.moduleIds), s = group || hull;
+      const group = groups.find(g => g.moduleIds?.includes(m.id)) || groups.find(g => !g.moduleIds);
+      const s = Targeting.withPinFallback(group || hull, view.time, "sensor");
       const row = { moduleId: m.id, ...(group?.id ? { groupId: group.id } : {}), mode: s.mode ?? null };
       const status = s.mode === "off" || s.schedule?.duty === 0 ? "off" : s.active !== true ? "passive-only" : "active";
+      const authored = (s.mode === "track" || s.mode === "auto") && !!s.targetId;
+      if (authored || s.mode === "auto") {
+        row.cueOwner = Commands.moduleOwner(ship, m, authored ? "targetId" : "mode", patch, view.time);
+        row.effectiveWriter = Commands.ownerLabel(row.cueOwner);
+      }
       let heading = s.heading, width = s.width ?? 2 * Math.PI, cue = null;
-      if (s.mode === "track" && s.targetId) {
-        cue = canonical(view, s.targetId, ship.id);
+      if (authored) {
+        cue = canonical(view, s.targetId, helpers.canonicalContact ? ship.id : ship.contactPictureOwnerId ?? ship.id);
         const body = (view.bodies || []).find(b => b.id === s.targetId);
-        if (!cue && !body) return { ...row, status: "cue-not-on-receiver", cue: s.targetId, width };
+        row.authoredCue = true;
+        if (!cue && !body) return { ...row, status: "cue-not-on-receiver", cue: s.targetId, cueStatus: "unresolved", width };
+        row.cueStatus = cue ? (Targeting.expired(cue, view.time) ? "stale-pinned" : "delivered") : "public-body";
         const q = cue || body, age = view.time - (q.stateEpoch ?? q.epoch ?? view.time);
         heading = q.kind === "bearing" ? q.bearing ?? q.angle : Math.atan2(q.y + (q.vy || 0) * age - ship.y, q.x + (q.vx || 0) * age - ship.x);
       } else if (s.mode === "auto") {
-        cue = engagement(view, ship).find(c => c.kind === "track" && [c.x, c.y].every(finite));
+        if (auto === undefined) auto = Targeting.autoTrack(engagement(view, ship), ship.layer ?? 0, view.time) ?? null;
+        cue = auto;
+        row.cueStatus = cue ? "delivered" : "search";
         if (cue) {
-          width = Math.min(width, s.focusWidth ?? .7);
-          const age = view.time - (cue.stateEpoch ?? cue.epoch ?? view.time);
-          heading = Math.atan2(cue.y + (cue.vy || 0) * age - ship.y, cue.x + (cue.vx || 0) * age - ship.x);
+          width = Math.min(width, s.focusWidth || .7);
+          heading = Targeting.pointAt(ship, s, cue, view.time).heading;
         }
       }
       return { ...row, status, ...(finite(heading) ? { heading: wrap(heading) } : {}), width,
-        ...(s.mode === "track" && s.targetId ? { cue: s.targetId } : cue ? { cue: cue.id } : {}) };
+        ...(authored ? { cue: s.targetId } : cue ? { cue: cue.id } : {}) };
     });
+  }
+
+  function cueCard(view, ship, helpers) {
+    const layer = ship.layer ?? 0, contacts = helpers.engagementContacts(view, ship).filter(c => (c.layer ?? 0) === layer);
+    const now = view.time;
+    const apertures = sensorApertures(view, ship, {}, helpers);
+    const retired = helpers.retiredContacts?.(ship);
+    const origin = c => c?.origin?.observerId ?? c?.measurement?.originReceiverId ?? c?.sensorSourceId ?? c?.sourceId ?? null;
+    const state = (c, freshFor) => !c || (c.layer ?? 0) !== layer ? "none" : c.retiredAt != null || Targeting.expired(c, now) ||
+      (contactAge(view, c) ?? Infinity) > freshFor ? "stale" :
+      c.kind === "bearing" ? "bearing-only" : [c.x, c.y].every(finite) ? "ranged" : "none";
+    const fields = (part, type, targetId = part.targetId, width = part.width) => ({
+      mode: part.mode ?? null, targetId: targetId ?? null,
+      ...(type === "sensor" ? { width: finite(width) ? +width.toPrecision(6) : null, active: part.active === true } : { enabled: part.enabled !== false }),
+      ...(part.pinExpiresAt != null && { pinExpiresAt: part.pinExpiresAt }),
+    });
+    const card = { shipId: ship.id, sensor: [], laser: [] };
+    for (const m of ship.inventory || []) {
+      if (m.hp <= 0 || m.payloadId || m.type !== "sensor" && m.type !== "laser") continue;
+      const installed = Commands.moduleSettings(ship, m);
+      const effective = Targeting.withPinFallback(installed, now, m.type), fallback = effective !== installed;
+      const sensor = m.type === "sensor", aperture = sensor && apertures.find(a => a.moduleId === m.id);
+      const targetId = aperture ? aperture.cue ?? effective.targetId : effective.targetId;
+      const cue = helpers.canonicalContact(view, targetId, ship.id) ?? retired?.[targetId];
+      const age = cue ? contactAge(view, cue) : null;
+      const freshFor = sensor ? 180 : Math.min(effective.maxEvidenceAge ?? 180, effective.firePolicy === "eliminate" ? 180 : 8);
+      const writer = Commands.moduleOwner(ship, m, installed.targetId && ["track", "auto"].includes(installed.mode) ? "targetId" : "mode");
+      const rangeQualified = state(cue, freshFor);
+      const row = { standing: fields(ship.standingCues?.[m.id] ?? installed, m.type),
+        effective: fields(effective, m.type, targetId, aperture?.width), effectiveWriter: Commands.ownerLabel(writer),
+        rangeQualified, measurementAgeSeconds: r1(age),
+        autoFallbackActive: fallback };
+      if (sensor) {
+        row.originObserverId = origin(cue);
+        let echoAt = -Infinity;
+        if (cue) for (const c of contacts) {
+          if (origin(c) !== ship.id || measurementChannel(c) !== "targeter" ||
+              !((c.measurement?.sensorModuleIds ?? c.sensorModuleIds)?.includes(m.id) || c.exposureId?.startsWith(`${m.id}:`)) ||
+              !(Targeting.matches(c, cue.id) || Targeting.matches(cue, c.id))) continue;
+          echoAt = Math.max(echoAt, measurementEpoch(c));
+        }
+        row.lastOwnEchoAgeSeconds = r1(now - echoAt);
+      } else {
+        row.mismatch = !!(["track", "auto"].includes(effective.mode) && targetId &&
+          (rangeQualified === "bearing-only" || rangeQualified === "stale") &&
+          contacts.some(c => c.kind === "track" && state(c, freshFor) === "ranged"));
+      }
+      const key = keyText(row), rows = card[m.type];
+      const same = rows.find(entry => entry.key === key);
+      if (same) same.moduleIds.push(m.id);
+      else rows.push({ key, moduleIds: [m.id], ...row });
+    }
+    for (const row of [...card.sensor, ...card.laser]) delete row.key;
+    return card;
   }
 
   const noiseReports = new WeakMap();
@@ -189,7 +255,6 @@
 
   const receiverNoiseCache = new WeakMap();
   function buildReceiverNoiseDiagnostic(view, ship, helpers = {}) {
-    if (!(view.rules.version >= 18)) return null;
     const canonical = helpers.canonicalContact || defaultCanonicalContact;
     const engagement = helpers.engagementContacts || defaultEngagementContacts;
     const reports = ownNoiseReports(view, ship), fresh = reports.filter(c => contactAge(view, c) <= acquisitionFreshSeconds);
@@ -288,7 +353,7 @@
 
   return {
     measurementEpoch, measurementChannel, contactAge, ageState, viewJamCeiling,
-    cueDirection, contactDirection, apertureCoverage, sensorApertures,
+    cueDirection, contactDirection, apertureCoverage, sensorApertures, cueCard,
     ownNoiseReports, activeEchoBeams, jammedEchoReference, receiverNoiseDiagnostic,
     captainNoiseView
   };

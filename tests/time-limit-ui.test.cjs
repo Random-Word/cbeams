@@ -1,4 +1,5 @@
 "use strict";
+const { findMapObject } = require("./helpers/browser.cjs");
 const { launch } = require("./helpers/browser.cjs");
 const { acceptedTurn } = require("./helpers/accepted-turn.cjs");
 const { acceptedReplay } = require("./helpers/accepted-replay.cjs");
@@ -45,7 +46,7 @@ test("setup, public countdown, amber warning and terminal outcome work in real s
   assert.match(await page.textContent("#instrument-tip"), /Simulated time/);
   await page.fill("#executionWindow", "60");
   await page.selectOption("#opponent", "external");
-  const segments = await page.locator("#gameTimeLimitChoices label").evaluateAll(labels => labels.map(el => {
+  const segments = await page.locator("#gameTimeLimitChoices label:visible").evaluateAll(labels => labels.map(el => {
     const r = el.getBoundingClientRect(); return { top: r.top, height: r.height, width: r.width };
   }));
   assert.equal(new Set(segments.map(r => r.top)).size, 1);
@@ -81,10 +82,10 @@ test("setup, public countdown, amber warning and terminal outcome work in real s
   assert.equal(await page.locator("#timeLimitCountdown").evaluate(el => el.classList.contains("urgent")), false);
   await page.locator("#timeLimitCountdown").focus();
   assert.match(await page.textContent("#instrument-tip"), /Game ends at 12h simulated/);
-  assert.equal(await page.textContent("#commitPhase"), "PLANNING");
-  assert.doesNotMatch(await page.textContent("#phaseReadout"), /PLANNING|ASSEMBLY|DEPLOYMENT|SEALED/);
+  assert.match(await page.textContent("#commitState"), /^PLANNING · T0$/);
+  assert.match(await page.textContent("#phaseReadout"), /Planning · paused/);
   assert.match(await page.textContent("#objectiveScore"), /Extracted 0 \/ 2 · Opp 0/);
-  await page.selectOption("#mapObject", "a-1"); await page.click("#fitSelection");
+  await findMapObject(page, "a-1"); await page.click("#fitSelection");
   await page.locator("#map").focus();
   await shot("planning-countdown");
   for (let turn = 0; turn < 11; turn++) {
@@ -96,9 +97,10 @@ test("setup, public countdown, amber warning and terminal outcome work in real s
   assert.equal(await page.locator("#timeLimitCountdown").evaluate(el => getComputedStyle(el).color), "rgb(255, 189, 56)");
   await shot("countdown-amber");
   for (const side of ["a", "b"]) await call(side, "orders", { turn: 11, command: { duration: 3600, groups: [] } });
+  await acceptedTurn(() => call("a"), 12);
   await page.reload(); await page.waitForFunction(() => window.__systemUI?.state.view?.phase === "complete");
-  assert.match(await page.textContent("#phaseReadout"), /DRAW.*Time limit/);
-  assert.equal(await page.textContent("#commitPhase"), "COMPLETE");
+  assert.match(await page.textContent("#phaseReadout"), /DRAW.*TIME LIMIT/i);
+  assert.equal(await page.textContent("#commitState"), "COMPLETE");
   assert.match(await page.textContent("#objectiveScore"), /Extracted 0 \/ 2 · Opp 0/);
   assert.equal(await page.isVisible("#timeLimitCountdown"), false);
   assert.match(await page.textContent("#timeLimitOutcome"), /Extractions.*0.*0.*Materiel destroyed.*pts.*0.*0/s);

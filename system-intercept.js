@@ -6,21 +6,19 @@ const ContactTargeting = require("./contact-targeting.js");
 const Commands = require("./play-commands-core.js");
 const TERRAIN_MARGIN = .1, TRACK_MAX_AGE = 180, DEFAULT_ARM_RANGE = 100;
 const CORRECTION_MAX_AGE = 10, NO_THRUST = Object.freeze({ x: 0, y: 0 });
+const rangedKinds = ["track", "cargo"];
 const strikeArmingGate = flight => ({ rangeLimitKm: flight.armRange ?? DEFAULT_ARM_RANGE, maxAgeSeconds: TRACK_MAX_AGE });
-const physicalFuse = S => S.law?.warheadProximityPolicy === "physical-hull-v1";
 const moving = (q, time) => ({ x: q.x + q.vx * (time - q.epoch), y: q.y + q.vy * (time - q.epoch), vx: q.vx, vy: q.vy });
 const armed = ship => ship.inventory.some(m => m.type === "warhead" && m.hp > 0);
-const strikeDeadline = (flight, plan) => (flight.startedAt ?? plan.startedAt) +
+const strikeDeadline = (flight, plan, at) => (flight.startedAt ?? plan?.startedAt ?? at) +
   Commands.strikeGuidanceCapSeconds(flight);
 const passLead = (radial, vx, vy) => {
   const v2 = vx * vx + vy * vy;
   return v2 > 1e-18 ? radial / v2 : 0;
 };
 const predictiveFuse = (flight, S) => flight.mode === "strike" &&
-  ["closest-approach-v1", "strike-armed-v1"].includes(S.SENSOR.fusePolicy) &&
-  flight.fuseRadius === undefined;
-function strikeArming(ship, flight, time, contacts, S) {
-  if (S.SENSOR.fusePolicy !== "strike-armed-v1") return true;
+  flight.fuseRadius === undefined && flight.closestApproachFuse !== false;
+function strikeArming(ship, flight, time, target, S) {
   const plan = ship.interceptPlan, execution = plan.execution;
   const mode = flight.arm ?? "terminal";
   let state = execution.arming;
@@ -32,18 +30,14 @@ function strikeArming(ship, flight, time, contacts, S) {
       if (time >= state.startedAt + S.SENSOR.proximityArmingDelay - 1e-9)
         state.armedAt = state.startedAt + S.SENSOR.proximityArmingDelay;
     } else {
-      const target = Combat.resolveDeliveredContact(ship, state.contactId,
-        ContactTargeting.preserveBubbleScope(contacts, contacts.filter(c => ["track", "cargo"].includes(c.kind))), time);
-      if (target && [target.x, target.y, target.vx, target.vy, target.epoch].every(Number.isFinite) &&
-        target.epoch <= time) {
+      if (usableTrack(target, time) && target.epoch <= time) {
         const rangeLimitKm = flight.armRange ?? DEFAULT_ARM_RANGE;
-        const goal = S.flightGoal(ship, { mode: "coast", until: {
-          contactId: state.contactId, range: rangeLimitKm,
-        } }, [], time, contacts);
-        if (goal.reached) {
+        const dt = time - target.epoch;
+        const distance = Math.hypot(ship.x - target.x - target.vx * dt, ship.y - target.y - target.vy * dt);
+        if (distance <= rangeLimitKm) {
           state.armedAt = time;
-          state.pendingEvidence = { localContactId: goal.contactId, observedAt: goal.observedAt,
-            rangeKm: goal.distance, rangeLimitKm };
+          state.pendingEvidence = { localContactId: target.id ?? state.contactId, observedAt: Fleet.observationEpoch(target),
+            rangeKm: distance, rangeLimitKm };
         }
       }
     }
@@ -71,8 +65,7 @@ function closestApproachFuse(ship, flight, time, q, S, canDetonate = true) {
   const estimatedCurrentRange = execution.distance, lead = Math.max(0, tStar);
   const imminent = Number.isFinite(tStar) && tStar <= cadence;
   const inRange = Number.isFinite(estimatedMiss) && estimatedMiss <= threshold;
-  const physical = physicalFuse(S);
-  if (physical && tStar > cadence) execution.fuseAttempted = false;
+  if (tStar > cadence) execution.fuseAttempted = false;
   // Optional player gate: withhold the commanded detonation while the propagated sigma exceeds fuseMaxSigma.
   // A missing sigma is unknown, not small, so it withholds too. Physical proximity triggers are unaffected.
   const gate = Number.isFinite(flight.fuseMaxSigma) ? flight.fuseMaxSigma : null;
@@ -83,8 +76,7 @@ function closestApproachFuse(ship, flight, time, q, S, canDetonate = true) {
   const withhold = sigmaExceeded || ageExceeded;
   execution.predictedPass = { estimatedClosestApproachAt: time + Math.max(0, tStar), estimatedMiss, threshold,
     estimatedCurrentRange, timeToClosestApproach: lead,
-    fires: !physical && canDetonate && imminent && inRange && !withhold,
-    ...(physical ? { physicalProximityRequiredKm: blast } : {}),
+    fires: false, physicalProximityRequiredKm: blast,
     ...(gate !== null ? { fuseMaxSigma: gate } : {}),
     ...(ageGate !== null ? { fuseMaxAge: ageGate } : {}),
     ...(gate !== null || ageGate !== null ? { withheld: withhold } : {}) };
@@ -104,25 +96,15 @@ function closestApproachFuse(ship, flight, time, q, S, canDetonate = true) {
       ...(ageGate !== null ? { fuseMaxAge: ageGate, ageExceeded, sigmaExceeded } : {}) };
     return false;
   }
-  if (physical && execution.fuseAttempted) return false;
+  if (execution.fuseAttempted) return;
   execution.fuse = record;
-  if (physical) {
-    execution.fuseAttempted = true;
-    return false;
-  }
-  finish(execution, "detonation-commanded", time, true);
-  return true;
+  execution.fuseAttempted = true;
 }
 function terrainBlocker(ship, from, to, start, end, bodies, S) {
   if (S.Space.layer(ship) !== 0) return null;
-  if (S.law?.surfaceAvoidancePolicy === "commander-consent-v1")
-    return S.firstSurfaceHit(bodies, from, to, start, end - start,
-      ship.radius ?? Physical.radius(ship.inventory))?.body.id ?? null;
-  return bodies.find(b => Combat.sweptCircle(from, to,
-    S.bodyPose(bodies, b.id, start), S.bodyPose(bodies, b.id, end),
-    b.radius + (ship.radius ?? Physical.radius(ship.inventory)) + TERRAIN_MARGIN) !== null)?.id ?? null;
+  return S.firstSurfaceHit(bodies, from, to, start, end - start,
+    ship.radius ?? Physical.radius(ship.inventory))?.body.id ?? null;
 }
-const terrainClear = (...args) => terrainBlocker(...args) === null;
 // Why bounded candidates failed: diagnostic counts only, never a search input.
 function reject(S, reason, bodyId) {
   const r = S.rejections;
@@ -132,18 +114,40 @@ function reject(S, reason, bodyId) {
   return null;
 }
 function deliveredTarget(ship, flight, time, contacts, S) {
-  if (flight.mode === "strike") return Combat.resolveDeliveredContact(ship, S.strikeContactId(ship, flight),
-    ContactTargeting.preserveBubbleScope(contacts, contacts.filter(c => ["track", "cargo"].includes(c.kind))), time);
-  let latest;
-  const requested = flight.cargoId || flight.contactId;
-  const bound = Fleet.resolveContactId(ship, requested);
-  const id = contacts.find(c => !c.supersededBy && c.aliases?.includes(bound))?.id ?? bound;
-  for (const c of contacts) if ((c.id === id || c.mergedFrom?.includes(id) || c.aliases?.includes(id)) && !c.mergedInto &&
-    !c.supersededBy &&
-    ["track", "cargo"].includes(c.kind) && S.Space.sameLayer(ship, c) &&
-    (c.deliveredAt ?? c.epoch) <= time &&
-    (!latest || Fleet.observationEpoch(c) > Fleet.observationEpoch(latest))) latest = c;
-  return latest;
+  if (flight.cargoId) return S.receiverCargoFix(ship, flight.cargoId, time);
+  const id = flight.mode === "strike" ? S.strikeContactId(ship, flight) : flight.contactId;
+  return ContactTargeting.resolve(ship, id, contacts, time, rangedKinds);
+}
+function usableTrack(target, time) {
+  const observedAt = target && Fleet.observationEpoch(target);
+  return Number.isFinite(observedAt) && observedAt <= time && time - observedAt <= TRACK_MAX_AGE;
+}
+function waitingStrikeStep(ship, flight, time, S, nextDelivery) {
+  const plan = ship.interceptPlan, execution = plan?.execution;
+  const arming = execution?.arming?.shipId === ship.id ? execution.arming : undefined;
+  const armAt = flight.arm === "immediate" && arming?.armedAt == null ?
+    (arming?.startedAt ?? flight.startedAt ?? time) + S.SENSOR.proximityArmingDelay : Infinity;
+  const deadline = strikeDeadline(flight, plan, time);
+  let step = Infinity;
+  if (armAt > time + 1e-8) step = Math.min(step, armAt - time);
+  if (deadline > time + 1e-8) step = Math.min(step, deadline - time);
+  if (nextDelivery > time + 1e-8) step = Math.min(step, nextDelivery - time);
+  return step;
+}
+function strikeStep(ship, flight, time, contacts, engagementRange, S, nextDelivery) {
+  const plan = ship.interceptPlan;
+  if (plan?.execution?.terminalReason) return Infinity;
+  if (!usableTrack(deliveredTarget(ship, flight, time, contacts, S), time))
+    return waitingStrikeStep(ship, flight, time, S, nextDelivery);
+  const target = S.flightTarget(flight, [], time, contacts, null, ship);
+  if (!target) return .05;
+  const distance = Math.hypot(ship.x - target.x, ship.y - target.y);
+  const speed = Math.hypot(ship.vx - target.vx, ship.vy - target.vy);
+  const origin = (ship.flight.mode === "sequence" ? undefined : flight.startedAt) ?? plan?.startedAt ?? time;
+  const tick = distance < (flight.range ?? engagementRange) + speed * 35 ?
+    origin + (Math.floor((time - origin) * 20 + 1e-7) + 1) / 20 - time : Infinity;
+  const thrust = plan?.thrustUntil > time + 1e-8 ? plan.thrustUntil - time : Infinity;
+  return Math.min(.05, tick, thrust);
 }
 function finish(execution, reason, time, complete = false) {
   if (execution.terminalReason) return;
@@ -153,11 +157,11 @@ function finish(execution, reason, time, complete = false) {
 function terminalUpdate(ship, flight, time, target, S, contacts = []) {
   const plan = ship.interceptPlan, execution = plan.execution;
   if (execution.terminalReason) return;
-  const canDetonate = strikeArming(ship, flight, time, contacts, S);
+  const canDetonate = strikeArming(ship, flight, time, target, S);
   const observedAt = target && Fleet.observationEpoch(target);
-  if (!target || !Number.isFinite(observedAt) || time - observedAt > TRACK_MAX_AGE) {
+  if (!usableTrack(target, time)) {
     if (!armed(ship)) return finish(execution, "warhead-lost", time);
-    if (!S.acceleration(ship, flight.emergencyPower === true)) return finish(execution, "propulsion-lost", time);
+    if (!flight._breachBallistic && !S.acceleration(ship, flight.emergencyPower === true)) return finish(execution, "propulsion-lost", time);
     if (time >= strikeDeadline(flight, plan) - 1e-8) return finish(execution, "timeout", time);
     execution.phase = "waiting-for-track"; execution.trackWarning = target ? "track-too-old" : "none-yet";
     delete execution.heldGuidance;
@@ -173,42 +177,28 @@ function terminalUpdate(ship, flight, time, target, S, contacts = []) {
   if (predictiveFuse(flight, S)) {
     const finiteEstimate = Number.isFinite(target.x) && Number.isFinite(target.y) &&
       Number.isFinite(target.vx) && Number.isFinite(target.vy) && Number.isFinite(target.epoch);
-    if (closestApproachFuse(ship, flight, time, q, S, canDetonate && finiteEstimate)) return;
+    closestApproachFuse(ship, flight, time, q, S, canDetonate && finiteEstimate);
     if (time >= strikeDeadline(flight, plan) - 1e-8) return finish(execution, "timeout", time);
-    if (!S.acceleration(ship, flight.emergencyPower === true)) finish(execution, "propulsion-lost", time);
+    if (!flight._breachBallistic && !S.acceleration(ship, flight.emergencyPower === true)) finish(execution, "propulsion-lost", time);
     return;
   }
-  const previous = execution.sample;
-  // Sweep against THIS delivered estimate, never connect two different noisy fixes.
-  const sameEstimate = previous?.target && previous.target.id === target.id && previous.target.epoch === target.epoch &&
-    previous.target.x === target.x && previous.target.y === target.y && previous.target.vx === target.vx && previous.target.vy === target.vy;
-  const crossed = sameEstimate && time > previous.time && Combat.sweptCircle(previous, ship,
-    moving(target, previous.time), q, plan.completionRange) !== null;
-  execution.sample = { x: ship.x, y: ship.y, time,
-    target: { id: target.id, epoch: target.epoch, x: target.x, y: target.y, vx: target.vx, vy: target.vy } };
-  if (!physicalFuse(S) && canDetonate && (distance <= plan.completionRange || crossed)) {
-    execution.enteredAt ??= time;
-    return finish(execution, "reached-fuse-range", time, true);
-  }
   if (time >= strikeDeadline(flight, plan) - 1e-8) return finish(execution, "timeout", time);
-  if (!S.acceleration(ship, flight.emergencyPower === true))
+  if (!flight._breachBallistic && !S.acceleration(ship, flight.emergencyPower === true))
     finish(execution, "propulsion-lost", time);
 }
 // Engine fuse command for the current strike leg: an override radius and/or a
 // detonation epoch commanded during this guidance interval.
 function commandedFuse(ship, flight, time, S) {
-  if (!["closest-approach-v1", "strike-armed-v1"].includes(S.SENSOR.fusePolicy)) return null;
-  const leg = flight?.mode === "sequence" ? flight.legs?.[ship.flightProgress?.index ?? 0] : flight;
+  const leg = ship.flightProgress?.breachTerminal ??
+    (flight?.mode === "sequence" ? flight.legs?.[ship.flightProgress?.index ?? 0] : flight);
   const execution = ship.interceptPlan?.execution;
   const fuse = execution?.fuse;
   const cadence = S.guidanceCadence ?? .05;
   const current = fuse && Math.abs(fuse.commandedAt - time) <= 1e-9;
-  const strikeActive = leg?.mode === "strike" && (S.SENSOR.fusePolicy !== "strike-armed-v1" ||
-    current || !["complete", "failed"].includes(ship.flightProgress?.status) && execution?.status !== "failed");
+  const strikeActive = leg?.mode === "strike" && (current || !["complete", "failed"].includes(ship.flightProgress?.status) && execution?.status !== "failed");
   if (!strikeActive) return null;
   const arming = execution?.arming;
-  return { ...(S.SENSOR.fusePolicy === "strike-armed-v1" ? { arming:
-    arming?.shipId === ship.id && arming.armedAt !== null ? arming : null } : {}),
+  return { arming: arming?.shipId === ship.id && arming.armedAt !== null ? arming : null,
     ...(leg.fuseRadius !== undefined ? { fuseRadius: leg.fuseRadius } : {}),
     ...(current ? { at: Math.min(time + cadence, Math.max(time, fuse.detonateAt)), estimatedMiss: fuse.estimatedMiss } : {}) };
 }
@@ -217,15 +207,14 @@ function strikeReadiness(ship, flight, time, contacts, S) {
   const execution = ship.interceptPlan?.execution, reasons = [], at = flight?.startedAt ??
     ship.flightProgress?.startedAt ?? ship.interceptPlan?.startedAt;
   const requestedId = flight && S.strikeContactId(ship, flight);
-  const target = requestedId ? Combat.resolveDeliveredContact(ship, requestedId,
-    ContactTargeting.preserveBubbleScope(contacts, contacts.filter(c => ["track", "cargo"].includes(c.kind))), time) : null;
+  const target = requestedId ? deliveredTarget(ship, flight, time, contacts, S) : null;
   const epoch = target && Fleet.observationEpoch(target);
   const active = flight?.mode === "strike" && !["complete", "failed"].includes(ship.flightProgress?.status) &&
     !execution?.terminalReason;
   const mode = flight?.arm ?? "terminal", armRange = flight?.armRange ?? DEFAULT_ARM_RANGE;
   const arming = execution?.arming;
   const latched = arming?.shipId === ship.id && Number.isFinite(arming.armedAt) && arming.armedAt <= time;
-  const isArmed = active && (S.SENSOR.fusePolicy !== "strike-armed-v1" || latched);
+  const isArmed = active && latched;
   const age = Number.isFinite(epoch) ? time - epoch : null;
   const usable = target && Number.isFinite(age) && age >= 0 && age <= TRACK_MAX_AGE &&
     [target.x, target.y, target.vx, target.vy, target.epoch].every(Number.isFinite) && target.epoch <= time;
@@ -259,16 +248,14 @@ function strikeReadiness(ship, flight, time, contacts, S) {
   } else if (active && q && range > (flight.fuseRadius ?? S.SENSOR.proximityRange))
     reasons.push("outside-estimated-fuse-range");
   return { at: time, status: reasons.length ? "blocked" : "eligible", reasons,
-    requestedId: requestedId ?? null, localId: target?.id ?? null,
+    requestedId: requestedId ?? null, localId: target ? target.id ?? flight.cargoId ?? null : null,
     evidence: { observedAt: epoch ?? null, ageSeconds: age, maxAgeSeconds: TRACK_MAX_AGE },
     arming: { mode, armed: isArmed, armedAt: isArmed && latched ? arming.armedAt : null, armRangeKm: armRange,
       rangeKm: range, readyAt: mode === "immediate" && Number.isFinite(at) ? at + S.SENSOR.proximityArmingDelay : null },
     ...(pass ? { pass } : {}),
     authored: { fuseRadius: flight?.fuseRadius ?? null, fuseMaxSigma: flight?.fuseMaxSigma ?? null,
       ...(flight?.fuseMaxAge !== undefined ? { fuseMaxAge: flight.fuseMaxAge } : {}) },
-    basis: S.law?.warheadProximityPolicy === "physical-hull-v1" ?
-      "Current own strike and receiver-delivered estimate. Detonates only if a live non-allied hull is within 12 km; the preview has no physical detector results." :
-      "Current own strike and receiver-delivered estimate. Estimated trigger only, not a detonation or hit. Physical contact/proximity triggers and future survival unchecked." };
+    basis: "Current own strike and receiver-delivered estimate. Detonates only if a live non-allied hull is within 12 km; the preview has no physical detector results." };
 }
 function terminalForce(ship, flight, bodies, time, target, S, conditional) {
   const age = time - target.epoch;
@@ -337,7 +324,7 @@ function engagement(ship, target, time, S, knowledge = {}) {
     return facing;
   };
   const modules = ship.inventory.filter(m => m.type === "laser" && m.hp > 0).map(m => {
-    const mission = m.mission || ship.systems.laser;
+    const mission = ContactTargeting.withPinFallback(m.mission || ship.systems.laser, time);
     let candidateCache;
     if (mission.mode !== "track" && mission.width >= Math.PI * 2) {
       let hardware = memo.laserCandidates.get(m.id);
@@ -601,14 +588,14 @@ function solve(ship, target, flight, time, bodies, S, contacts = []) {
   const blockingBodyId = terrainCounts[0]?.[0] ?? null;
   const evidenceTarget = Object.fromEntries(["id", "kind", "layer", "x", "y", "vx", "vy", "epoch", "positionSigma", "velocitySigma"]
     .filter(key => target[key] !== undefined).map(key => [key, target[key]]));
+  if (flight.cargoId) Object.assign(evidenceTarget, { id: target.id ?? flight.cargoId, kind: "cargo" });
   const accounting = { searchedSteps: stepBudget - Math.max(0, evaluationBudget.remaining), stepBudget,
     searchBudgetExhausted: evaluationBudget.remaining <= 0 };
   return best ? { status: "found", ...best, ...completion(ship, flight, S), ...accounting, searchedCandidates: tested, startedAt: time, target: evidenceTarget,
     terrainMargin: TERRAIN_MARGIN,
     ...(flight.mode === "strike" ? { terminalGuidance: {
       law: "bounded-zem-v1", maxTrackAge: TRACK_MAX_AGE,
-      meaning: physicalFuse(S) ? "Entry is staging only. Detonates only if a non-allied hull is physically within 12 km." :
-        "Entry is the staging range, not mission completion. Home on latest receiver-delivered estimate until estimated fuse range; not a physical detonation guarantee.",
+      meaning: "Entry is staging only. Detonates only if a non-allied hull is physically within 12 km.",
     } } : {}),
     engagement: { current: engagement(ship, target, time, S, { bodies, contacts }),
       atEntry: engagement({ ...ship, ...best.arrival }, target, best.entry, S, { bodies, contacts }),
@@ -632,7 +619,7 @@ function guide(ship, flight, bodies, time, contacts, S) {
   const target = deliveredTarget(ship, flight, time, contacts, S);
   const signature = `${flight.mode}:${flight.startedAt}:${flight.contactId}:${flight.cargoId}:${strike ? "least-time" : flight.profile}${flight.emergencyPower === true ? ":emergency" : ""}${conditional ? ":if-needed" : ""}`;
   let plan = ship.interceptPlan;
-  const usable = target && time - Fleet.observationEpoch(target) <= TRACK_MAX_AGE;
+  const usable = usableTrack(target, time);
   if (plan?.signature === signature && plan.execution?.terminalReason) return { x: 0, y: 0 };
   if (strike && !usable) {
     if (!plan || plan.signature !== signature) plan = ship.interceptPlan = {
@@ -674,7 +661,7 @@ function guide(ship, flight, bodies, time, contacts, S) {
       time < held.until - 1e-8 && held.mass === S.mass(ship) &&
       held.acceleration === S.acceleration(ship, flight.emergencyPower === true)) return held.force;
   }
-  const waivedRoute = S.law?.surfaceAvoidancePolicy === "commander-consent-v1" && strike &&
+  const waivedRoute = strike &&
     (ship.systems?.surfaceAvoidance === false || flight.impactBodyId && plan.blockingBodyId === flight.impactBodyId);
   if (plan.status !== "found" && !waivedRoute || plan.execution?.terminalReason || plan.execution?.complete) return { x: 0, y: 0 };
   // A private track may change, but a paused plan's clock does not. Forecasts
@@ -695,8 +682,7 @@ function guide(ship, flight, bodies, time, contacts, S) {
   if (S.Space.layer(ship) === 0) {
     const next = S.integrate(bodies, ship, time, until - time, force, S.mass(ship));
     const blocker = terrainBlocker(ship, ship, next, time, until, bodies, S);
-    if (blocker !== null && !(S.law?.surfaceAvoidancePolicy === "commander-consent-v1" &&
-        (ship.systems?.surfaceAvoidance === false || blocker === flight.impactBodyId))) {
+    if (blocker !== null && !(ship.systems?.surfaceAvoidance === false || blocker === flight.impactBodyId)) {
       plan.execution.blockingBodyId = blocker;
       finish(plan.execution, "terrain-unsafe", time);
       return { x: 0, y: 0 };
@@ -741,4 +727,4 @@ function update(ship, flight, time, contacts, S) {
     }
   }
 }
-module.exports = { solve, guide, update, engagement, evaluate, commandedFuse, strikeReadiness, strikeArmingGate };
+module.exports = { solve, guide, update, engagement, evaluate, commandedFuse, strikeReadiness, strikeArmingGate, strikeStep };

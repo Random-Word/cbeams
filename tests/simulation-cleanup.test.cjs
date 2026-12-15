@@ -155,7 +155,6 @@ test("ablated module mass, geometry and signature disappear at the damage epoch 
   target.orders.laser.enabled = false;
   target.orders.navigation = { mode: "burn", heading: 0, power: 1, duration: 60, targetId: null };
   const sensor = target.modules.find(m => m.type === "sensor");
-  target.modules = [sensor, ...target.modules.filter(m => m !== sensor)];
   sensor.hp = .001;
   const oldMass = S.Physical.mass(target.modules), oldVx = target.vx, calls = [];
   const run = C.createInteractiveRun(c, { integrateBody(state, dt, time, force, mass, maxSpeed) {
@@ -169,7 +168,7 @@ test("ablated module mass, geometry and signature disappear at the damage epoch 
     assert.equal(destroyed[0].moduleId, sensor.id);
     const after = out.frame.bodies.find(b => b.id === target.id), lossAt = destroyed[0].time;
     assert.deepEqual(after.modules.map(m => m.id), target.modules.map(m => m.id));
-    assert.equal(after.modules[0].hp, 0);
+    assert.equal(after.modules.find(m => m.id === sensor.id).hp, 0);
     const newMass = oldMass - sensor.mass - sensor.structureMass;
     near(after.mass, newMass);
     near(after.radius ** 2, target.radius ** 2 - sensor.crossSection);
@@ -187,9 +186,12 @@ test("ablated module mass, geometry and signature disappear at the damage epoch 
 test("damage accounting survives split/merge, dead-only partitions and zero-mass transfers without creating mass or momentum", () => {
   const w = world(), ship = w.ships[0], dead = ship.inventory.find(m => m.type === "sensor");
   const original = S.mass(ship), velocity = { vx: 11.3, vy: -7.1 };
+  const placement = m => [m.lx / ship.radius, m.ly / ship.radius, m.lr / ship.radius];
+  const layout = new Map(ship.inventory.map(m => [m.id, placement(m)]));
   Object.assign(ship, velocity); dead.hp = 0;
   S.Topology.geometry(ship);
   near(S.mass(ship), original - dead.mass - dead.structureMass);
+  for (const m of ship.inventory) placement(m).forEach((value, i) => near(value, layout.get(m.id)[i]));
   const remaining = S.mass(ship), id = dead.id;
   const child = S.Topology.split(w, ship, [id], "a-history-only");
   assert.equal(child.alive, false); assert.equal(S.mass(child), 0); assert.equal(child.radius, 0);
@@ -198,6 +200,10 @@ test("damage accounting survives split/merge, dead-only partitions and zero-mass
   assert.equal(ship.vx, velocity.vx); assert.equal(ship.vy, velocity.vy);
   near(S.mass(ship), remaining);
   assert.equal(ship.inventory.find(m => m.id === id).hp, 0);
+  for (const m of ship.inventory) {
+    placement(m).forEach((value, i) => near(value, layout.get(m.id)[i]));
+    assert.ok(Math.hypot(m.lx, m.ly) + m.lr <= ship.radius + 1e-10);
+  }
   for (const m of ship.inventory) m.hp = 0;
   S.Topology.derive(ship);
   const other = w.ships[1]; other.inventory.forEach(m => { m.hp = 0; }); S.Topology.derive(other);
@@ -255,15 +261,15 @@ test("stored payload structure follows its own live hardware and cannot leave an
     } finally { run.close(); }
   }
 });
-test("strategic and tactical crash destruction immediately agree on own inertia, geometry and forecasts", async () => {
+test("strategic and tactical crash destruction agree at the spool endpoint on inertia, geometry and forecasts", async () => {
   const a = world({ drive: 2, capture: 1 }); a.time = 1;
   const b = S.clone(a), ship = a.ships[0], beforeCrash = { x: ship.x, y: ship.y };
   const flight = { mode: "crash-translate", toLayer: 1 };
   for (const w of [a, b]) S.applyCommands(w, "a", { groups: [{ shipIds: [ship.id], flight }] });
-  const preview = S.preview(a, "a", { groups: [] }, { horizon: 1 });
+  const preview = S.preview(a, "a", { groups: [] }, { horizon: 10 });
   await B.enter(b, S, [[b.ships[0].id, b.ships[1].id]]);
-  S.moveShips(a, 1);
-  await B.advance(b, S, 1);
+  S.moveShips(a, 10);
+  await B.advance(b, S, 10);
   const strategic = a.ships[0], tactical = b.ships[0];
   for (const key of ["hullMass", "radius", "signature", "vx", "vy", "x", "y", "layer"]) near(tactical[key], strategic[key], 1e-8);
   assert.equal(S.mass(tactical), S.mass(strategic));
@@ -271,10 +277,10 @@ test("strategic and tactical crash destruction immediately agree on own inertia,
   const endpoint = preview.paths.find(p => p.id === ship.id).points.at(-1);
   for (const key of ["x", "y", "vx", "vy", "layer"]) near(endpoint[key], strategic[key], 1e-8);
   const lost = strategic.inventory.find(m => m.hp <= 0), history = a.moduleHistory[lost.id];
-  assert.ok(history.some(p => p.time === 1 && p.layer === 2 && p.alive));
-  assert.ok(history.some(p => p.time === 1 && p.layer === 1 && !p.alive));
-  assert.ok(b.moduleHistory[lost.id].some(p => p.time === 1 && p.layer === 2 && p.alive));
-  assert.ok(b.moduleHistory[lost.id].some(p => p.time === 1 && p.layer === 1 && !p.alive));
+  assert.ok(history.some(p => p.time === 11 && p.layer === 2 && p.alive));
+  assert.ok(history.some(p => p.time === 11 && p.layer === 1 && !p.alive));
+  assert.ok(b.moduleHistory[lost.id].some(p => p.time === 11 && p.layer === 2 && p.alive));
+  assert.ok(b.moduleHistory[lost.id].some(p => p.time === 11 && p.layer === 1 && !p.alive));
   const oldPhoton = C.retardedSample(history, { layer: 2, x: beforeCrash.x + 1000, y: beforeCrash.y }, 10.5, 100);
   assert.equal(oldPhoton.alive, true); near(oldPhoton.epoch, .5, 1e-8);
 });
@@ -308,9 +314,9 @@ test("system receipt adapter and ordinary full-diagnostic runs produce identical
       } };
     },
   } : require(createRequire(path.resolve(__dirname, "../system-battle.js")).resolve(name))).api;
-  const a = world(), target = a.ships[1], sensor = target.inventory.find(m => m.type === "sensor");
-  sensor.hp = .001;
-  target.inventory = [sensor, ...target.inventory.filter(m => m !== sensor)];
+  const a = world(), target = a.ships[1];
+  // Weaken the exposed hardware; inventory order no longer guarantees loss.
+  for (const m of target.inventory) if (m.type !== "capture") m.hp = .001;
   target.systems.laser.enabled = false;
   a.ships[0].vx = 1; target.vx = -1;
   const b = S.clone(a);

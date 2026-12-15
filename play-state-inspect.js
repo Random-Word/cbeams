@@ -1,8 +1,10 @@
 (function (root, factory) {
-  const api = factory();
+  const isNode = typeof module === "object" && module.exports;
+  const api = factory(isNode ? require("./wake-rules.js") : root.CbeamsWakeRules,
+    isNode ? require("./captain-schema.js") : root.CbeamsCaptainSchema);
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.CbeamsPlayStateInspect = api;
-})(typeof globalThis === "object" ? globalThis : this, function () {
+})(typeof globalThis === "object" ? globalThis : this, function (WakeRules, CaptainSchema) {
   "use strict";
   function create(ctx, deps) {
 function tacticsGuide(registry, snapshotId) {
@@ -10,45 +12,44 @@ function tacticsGuide(registry, snapshotId) {
       registry?.has("orders") ? registry.example("open_program_editor", { snapshotId }) : undefined;
     return {
       topic: "tactics", guide: "/strategy-guide.html#skirmish-tactics",
-      text: "Cheap hardware against concentration: advice to try, adapt or reject, not required orders or guaranteed counters.",
-      scope: "Ordinary v18 now includes delivered-cv-v1 passive cross-fixes (main f9820a2d); sweeps ran at 6998f610 before cross-fixes. They do not validate passive defense on the newer build. Current observation rules take precedence.",
+      text: "Optional v21 field notes: adapt or ignore. Escort your extractors, decide which freezes to break, and stage escapes before coupling finishes. Spread passive observers, acquire local range and concentrate fire where it helps the relic race. Read findings for match evidence and recipes for illustrative orders.",
+      scope: "Give Dec 9-10 Tournament v3, especially the post-MD-1-fix reruns, the most weight for current play. Dec 2 informs relic priorities; Dec 3-4 and the scripted sweep illustrate combat geometry and failure modes, not current win rates. Current match rules and delivered evidence take precedence.",
+      mechanics: {
+        rulesVersion: 21, jamCeiling: deps.Spectral.LAW.jamCeiling, maxTaskBands: deps.Spectral.LAW.maxTaskBands,
+        objectives: "Two extractions win. At timeout compare relics, then destroyed non-warhead hardware. Both sides share 3,600 s of site work. Eligible opposition freezes unfinished work. Pickup takes 300 s of coupling; a tie won't resolve by waiting. Extra slots add capacity and redundancy, not speed.",
+        damage: "Hex-lattice hit geometry favors bow weapons/shields, stern drives, flank sensors and interior capture/warheads. Hit selection samples the transverse shot lane; uniform drive stripping is obsolete. Use off-axis fire to bypass a shield or reach different hardware.",
+        sensing: "Cargo-* fixes cue search, not weapons. Check sensorHealth and geometry before using systems.sensor.excludeFromFusion; local search and active echoes stay live. Restore fusion after recovery. Expired pins restore full-circle search width; leaving track mode clears stale targets.",
+        ew: "Cloak-vessel/hide-identity can cover up to seven bands for self or a same-layer ally. Displace can bias a bearing by up to ±0.35 rad; project can create passive phantoms. None removes active echo (0.18 cross-section per live module). Verify effective module missions against hull and group settings.",
+        flight: "Pickup does not change standing flight. Loaded hulls cannot use gateways. Ballistic and breach solvers stage passes; terminal arming and guidance need local range. An armed warhead needs a live non-allied hull within 12 km. The breach-intercept 10 s spool emits strength-15 drive signatures in both layers.",
+        officers: "MD-1 defaults to 10 calls per hull per own turn, 3 protected for configured reserve signals. Tactical options pair hold-fire with weapons-free, use laser-synced shields on laser hulls and keep passive search full-circle. Shield withdrawal estimates use selected banks. Deliberate squadron docks report member-merged and drop old station directives.",
+      },
       evidence: {
-        label: "Final corrected deterministic controller sweeps at 6998f610, before passive cross-fixes; 8 seeds per cell; not guarantees. Not model-played games or player AARs.",
-        source: "Deathball R4: v18 at 6998f610, corrected delivered-position planner",
-        harnessRevision: "c111b86549163feaf3440c0bfa6ad2967ef3d59b", duels: 408, cells: 51, v17SanityDuels: 8, seedsPerCell: 8,
-        setup: "skirmish-v2 moon dig; 300 simulated seconds per duel; defender hull: 16 drives, 1 sensor, 20 lasers, 19 shields, 2 captures (122 points), plus a 3-point reserve.",
-        caveats: [
-          "One orbit/approach geometry family; attacker under-spent deployment under a harness waiver. Real exact-v1 deployment must spend the full budget.",
-          "The measured passive defender had one sensor and no second separated bearing origin. Its losses do not establish wins against current multi-receiver passive cross-fix defenses.",
-          "The spotter had to approach for current round-trip ranging and often died drawing fire; costs include support.",
-          "Fixed jammer headings drifted off target; final results use jammer-owned delivered track pointing. A commander-pinned cue created blinders; final auto results use native revisits.",
-          "The corrected planner fits orbital direction/phase from multiple delivered positions. The former seed-5 miss was a harness error, not an engine weakness: the engine held fire on a 32 km own estimated pass outside the 24 km maximum trigger margin. Corrected B/Bfuse seed-5 effect ranges are 4.410/2.602 km; both kill.",
-          "An in-margin own estimate can still command a blast outside the real target's effect range. Quieter/slower CBcold wins 3/8 against each active posture versus CB's 5/8, 4/8 and 5/8; lower emissions alone do not ensure survival.",
-          "Earlier report Warhead \"deathball\" counter test: cheap cold or concealed craft vs a-1 used source 42833baf before round-trip ranging; its earlier-v18 echo ranges and win counts are not current. Support trajectories also changed, so this is not a one-variable comparison."
-        ],
+        tournamentV3: { source: "elo-tournament-2026-12-09", dates: "Dec 9-10, 2026", games: 25,
+          originalGames: 16, postMd1FixReruns: 9, models: 8, debriefs: 50, md1Fix: "b0fda90f3",
+          rerunOutcomes: "Six reached two extractions in 56-123 min of wall play. The other three extracted cargo and reached t=13,800-21,000 s without finishing.",
+          confidence: "Best live evidence here for current decisions. Repeated matchups do not isolate balance or the effects of a fix." },
+        tournament: { source: "elo-tournament-2026-12-02", games: 16, models: 8, debriefs: 32,
+          confidence: "Historical evidence for relic priority, clock and coverage. Its zero dart kills and drive-stripping outcomes predate spatial damage, new salvos and EW." },
+        salvoSweep: { source: "salvo-scaling-sweep (c7826f0d8)", primaryDuels: 162, extraDuels: 54,
+          confidence: "Scripted trials against 21-70 point laser defenders. Repeatable in the tested fixtures; not a live win-rate estimate." },
+        liveTrials: { source: "Dec 3-4 missile mirrors and EW Skirmish v3", games: 5, debriefs: 10,
+          confidence: "Direct examples of geometry, timing and order failures; small sample and no isolated balance comparison." },
       },
       findings: [
-        { attack: "One concealed payload + spotter (B/Bdrift/Bfuse)", points: 9, defenderCostRatio: 13.6,
-          defense: "Native auto active / narrow auto focus / delivered-threat evasion", kills: 0, trialsPerCell: 8 },
-        { attack: "Concealed coasting payload + spotter (Bdrift)", points: 9, defenderCostRatio: 13.6,
-          defense: "Passive sensor, auto lasers", kills: 8, trials: 8, defensivePulses: 0 },
-        { attack: "Concealed coasting payload + spotter (Bdrift)", points: 9, defenderCostRatio: 13.6,
-          defense: "Sensor-off / laser-off turtle", kills: 8, trials: 8, defensivePulses: 0 },
-        { attack: "Concealed boost/coast/strike payload + spotter (B/Bfuse)", points: 9, defenderCostRatio: 13.6,
-          defense: "Passive sensor or sensor-off turtle", kills: 8, trialsPerCell: 8 },
-        { attack: "Concealed payload + spotter + off-angle tracked 45-degree jammer (CB)", points: 16, defenderCostRatio: 7.6,
-          defense: "Native auto active / explicit narrow auto focus / delivered-threat evasion",
-          kills: [5, 4, 5], trialsPerDefense: 8 },
-        { attack: "Quieter/slower concealed payload + spotter + tracked jammer (CBcold)", points: 16, defenderCostRatio: 7.6,
-          defense: "Native auto active / narrow auto focus / delivered-threat evasion", kills: [3, 3, 3], trialsPerDefense: 8 },
-        { attack: "Tracked jammer formations (CB/CBcold)", points: 16, defenderCostRatio: 7.6,
-          defense: "Passive sensor or sensor-off turtle", kills: 8, trialsPerCell: 8 },
-        { attack: "Three concealed payloads + shared spotter (E3D)", points: 19, defenderCostRatio: 6.4,
-          defense: "Native auto active / narrow auto focus / evasion", kills: [3, 3, 2], trialsPerDefense: 8 },
-        { attack: "Three concealed payloads + shared spotter (E3D)", points: 19, defenderCostRatio: 6.4,
-          defense: "Passive sensor or sensor-off turtle", kills: 8, trialsPerDefense: 8 },
-        { measurement: "Bdrift first echo delivered against native auto active", rangeKm: [463, 493], medianKm: 480,
-          meaning: "Measured same-time geometry at delivery, not a sensor cutoff; the corrected active-defense sweep stopped all eight." },
+        { source: "Tournament v3", lesson: "Break a freeze to score; keep it to deny", observation: "A 1-0 leader won at timeout by freezing both remaining digs. After one withdrawal, the rival cut remaining work from 2,709 s to 1,022 s.",
+          application: "Try single-slot extractors at 2-3 sites with close escorts. If you need a frozen site, bring armed support or pivot early. Leaving a near-complete dig hands its progress to the rival. Preserve live coupling. A completed empty search on a public site means the relic is gone; retask." },
+        { source: "Tournament v3", lesson: "Plan for pickup through scoring", observation: "Carriers that loaded first did not always score first.",
+          application: "Stage a star-radial escape or departure watch before coupling ends. Preview carrier and follower clearance; confirm departure after pickup. Keep spare drives or a coupled zero-offset donor after emergency burns. Deny pickup or intercept ahead; a 500-600 s lead near the 600 km/s cap is hard to close." },
+        { source: "Tournament v3", lesson: "Separate observers; mass armed escorts", observation: "Carriers died when escorts bound for the same site were out of range or behind terrain.",
+          application: "Split probes early for cross-fix baselines. Cue active range at the observing hull. Mass lasers with synced shields or off-axis jammers against escorted freezers. Withhold squadron focus-fire until shooters have fresh, tight local range." },
+        { source: "Tournament v3", lesson: "Delegate first and protect the planning bank", observation: "Some hulls lost propulsion before a commander could intervene.",
+          application: "Install JS reflexes, with hold-site or whileExtracting:\"hold\" on diggers. Give MD-1 separate axes for compatible options and reserve calls for critical signals. Leave Luna for exceptions. Give Layer 2 reserves jobs and review triggers. Use the three mid-window wakes for plan changes; continue unchanged hulls." },
+        { source: "Dec 2 Tournament v2", lesson: "A relic lead beats a hardware lead", observation: "Astra went 4-0 despite trailing 141-168 in destroyed points. In r2-g1 it won 2-1 in relics while trailing 0-42 on hardware.",
+          application: "Judge a fleet by its scoring and denial paths; hardware decides only when extractions tie at timeout." },
+        { source: "Dec 3-4 scripted salvo sweep", lesson: "Salvo screening paid in these fixtures", observation: "Breach-fit (shielded lead, two darts, three off-angle probes, jammer) killed 3/3 per tier in the primary T1-T8 sweep, trading 3-9 for 17-37 points. Extras gave 2/3 to 3/3 through T6 but 0/3 against the T7 55-point multi-ship screen.",
+          application: "Coast killed 3/3 at T1-T2 and 2-3/3 against holding T3-T7, but 0/3 against evasive T6-T8. Slow or unjammed coast each scored 0/3 at T2. Fit support for the defender you expect." },
+        { source: "Dec 3-4 live trials", lesson: "Keep terminal range or recover", observation: "In the missile mirrors, 117-228 km sigma or orbit reversals defeated timed passes with a 12 km blast. Coupling-window attacks killed b-3 in the first mirror and b-1/b-2 in rematch 3.",
+          application: "Keep fresh range at each dart through terminal approach. Try slow or coupling windows and gateway emergences; recover a bad pass rather than launching on stale evidence." },
       ],
       usage: [
         ...(registry ? registry.has("orders") ? [
@@ -60,7 +61,7 @@ function tacticsGuide(registry, snapshotId) {
       recipes: [
         { id: "payload", name: "Cold payload approach", status: "Mechanics verified; this illustrative recipe has no measured win rate.",
           hardware: "2 drives + warhead + deceiver, with support supplying active range or qualified local passive cross-fixes.",
-          notes: "Boost/correct on a previewed intercept, then coast under tracked concealment of drive/warhead/deceiver; conceal does not hide echoes. The 200km coast gate needs a finite timeout; stale/missing evidence waits and expiry stops later legs. New strike-armed-v1 defaults to terminal arming at fresh own target range ≤armRange (100km,12–2000 allowed); coast is safe. Immediate arming takes 0.5s from strike start. Mid-course decoys cannot trigger safe payloads; near-target decoys can. Armed v18 strikes without fuseRadius command at own estimated closest approach within 12 + min(positionSigma,12) km (≤24), in this guidance interval or already passed. No hit confirmation. Blast reaches 12km plus hull radius, through shields and into allies.",
+          notes: "Preview boost/correction, then coast under tracked concealment; active echoes remain. The 200 km coast gate waits on stale evidence and stops later legs on timeout. Warheads are inert outside strike. Terminal arming needs fresh delivered range within armRange (default 100 km, allowed 12-2000); immediate arms after 0.5 s. An estimated closest approach can request detonation but does not confirm a hit: the physical gate needs a live non-allied hull within 12 km. Blast bypasses shields and can hit allies.",
           command: { groups: [{ shipIds: ["OWN_PAYLOAD"],
             flight: { mode: "sequence", legs: [
               { mode: "burn", heading: 0, power: 1, duration: 20 },
@@ -70,9 +71,9 @@ function tacticsGuide(registry, snapshotId) {
             systems: { deceiver: { effect: "conceal", mode: "track", targetId: "DELIVERED_TARGET",
               width: 0.7853981633974483, signalTargetId: "self", concealBands: ["drive", "warhead", "deceiver"] } },
           }] } },
-        { id: "jammer", name: "Off-angle tracked jammer", status: "Tracked jammer support measured in CB; this station recipe is illustrative.",
-          hardware: "CB used 3 drives + 2 deceivers, separate from payload and spotter.",
-          notes: "Place off the payload's approach bearing as seen by the defender; track a contact delivered to the jammer, not a hidden pose. Native auto narrows onto one cued track; if it chooses the jammer, an off-angle payload can lie outside that beam. Cue diversion is a hypothesis, not an isolated explanation of CB wins. Narrow transmit pointing keeps jam on the defender; off-axis sidelobe noise is weaker and transmit gain does not cancel receive-window rejection. Preview body clearance and maintain alignment.",
+        { id: "jammer", name: "Off-angle tracked jammer", status: "The sweep tested jammer support; this station recipe is illustrative.",
+          hardware: "Separate drives + deceivers, not the payload or its ranging probe.",
+          notes: "Place off the payload bearing as seen by the defender. Track a contact delivered to the jammer. Narrow transmission raises in-arc jam; narrow receiving beams reject off-axis jam but retain sidelobe noise. If the defender cues the jammer, the payload may sit outside that beam. The sweep did not isolate cue diversion. Preview body clearance.",
           command: { groups: [{ shipIds: ["OWN_JAMMER"],
             flight: { mode: "station", bodyId: "PUBLIC_BODY", offset: { x: 0, y: 3000 } },
             systems: { deceiver: { effect: "jam", mode: "track", targetId: "DELIVERED_TARGET", width: 0.7853981633974483 } },
@@ -87,9 +88,9 @@ function tacticsGuide(registry, snapshotId) {
                 signalTargetId: "self", concealBands: ["drive", "laser", "deceiver"] },
               laser: { enabled: true, mode: "auto", priority: "time-to-impact" } },
           }] } },
-        { id: "probe", name: "Off-angle passive probes", status: "Placement, relay and receiver-local v18 cross-fixes verified; tactical effectiveness is a hypothesis.",
+        { id: "probe", name: "Off-angle passive probes", status: "Illustrative geometry; v21 trials support separated observers, not this exact fit.",
           hardware: "Two separated light drives + sensor hulls, or one probe plus another passive receiver.",
-          notes: "The north (+y) probe looks south; the west (-x) probe looks east toward the public body. Maintain non-parallel viewing geometry and fresh delivered bearings on the same source. Each receiver needs at least 2 separated origins, at least 3 unique rays per origin and at least 6 total within an 8 s observation window; counts alone do not guarantee a fix. Inspect a localized passive-cross-fix contact ID and covariance before using it for guidance or fire. Poor geometry cannot supply confident range; ambiguity revokes a previous fix. Original rays relay, not derived fixes; duplicates add no ray or freshness. Weapon uncertainty gates still apply.",
+          notes: "The north probe looks south; the west probe looks east. Seek non-parallel bearings on the same source within the 8 s fit window. Check local association, covariance and age before guidance or fire. Original rays relay without renewing age; derived fits stay local. Check sensorHealth and changing geometry before excluding a conflicting receiver; restore fusion after recovery.",
           command: { groups: [{ shipIds: ["OWN_PROBE"],
             flight: { mode: "station", bodyId: "PUBLIC_BODY", offset: { x: 0, y: 20000 } },
             systems: { sensor: { mode: "fixed", active: false, heading: -1.5707963267948966, width: 0.7853981633974483,
@@ -118,15 +119,15 @@ function tacticsGuide(registry, snapshotId) {
         return { ...recipe, ...(example ? { example } : {}) };
       }),
       counterplay: [
-        "360-degree active sweep trades reach for coverage: round-trip echo falls as 1/R^4; gain caps at 8, so a narrow cued transmitter/receiver ranges sqrt(8) farther than full-circle at matching hardware/duty. Native auto revisits; pinning one track is not equivalent to auto focus.",
-        "Conceal suppresses emitted bands, not active reflection. Active beams also reveal the sensor to distant passive receivers. Mix coverage with fresh cues; no scan mode guarantees payload defense.",
-        "Jam acts on passive and active receivers. A narrow receiver rejects an off-axis jammer relative to in-beam signal but cannot remove its sidelobe noise. At jam ceiling 15, active echo ranges halve; closing still burns through.",
+        "A 360-degree active sweep trades reach for coverage: round-trip echo falls as 1/R^4; gain caps at 8, so a narrow cue ranges sqrt(8) farther at matching hardware and duty. If the cue misses, widen the active search and keep a separate broad passive watch.",
+        "Conceal suppresses emitted bands but leaves active reflection. Active beams reveal the sensor to distant passive receivers. Keep fresh local range at each firing hull or dart; a lone bearing or wide passive cross-fix cannot substitute for a fire-quality track.",
+        `Jam acts on passive and active receivers. The residual jam ceiling is ${deps.Spectral.LAW.jamCeiling}x thermal; at saturation the echo range is about 30% of clean range at matching gains. A narrow receiver rejects off-axis jam but retains sidelobe noise. Close echoes can burn through.`,
         "Home-on-jam sharpens the jammer's bearing and reveals its deceiver type, not range by itself. Other resolved jammers can blur it. Cue an active look or build a qualified local cross-fix from fresh separated passive rays; an unfused bearing alone cannot authorize laser fire or strike.",
-        `Delegate evasion before execution with prepared responses or watch options and the required flight authority (rules officers).${editor ? ` Author the program with ${editor}.` : ""} A wake or prose wish alone is not an evasion order; the commander cannot react inside its minimum window. Reactions use delivered evidence, can arrive too late under jam, and may abandon excavation.`,
+        `Delegate before execution: use JS reflexes, budget MD-1 watch options and reserve Luna for exceptions within granted authority.${editor ? ` Author the program with ${editor}.` : ""} Use captainFlightLock for plotted salvos when needed. A wake grants no new authority; verify capture flight and tasks after a dodge.`,
       ],
-      sources: ["spec.html#tactics-expressibility", "spec.html#closest-approach-trigger", "spec.html#active-round-trip",
-        "spec.html#jam-windows", "spec.html#home-on-jam", "spec.html#passive-cross-fix", "combat-model.js passiveCrossFixes/PASSIVE_CROSS_FIX",
-        "spectral-law.js", "module-physics.js", "system-model.js", "play-commands.js"],
+      sources: ["strategy-guide.html#tournament-v3", "strategy-guide.html#limits", "spec.html#rules-v21", "spec.html#spatial-module-damage",
+        "spec.html#closest-approach-trigger", "spec.html#active-round-trip", "spec.html#jam-windows",
+        "spec.html#home-on-jam", "spec.html#passive-cross-fix", "spec.html#squadron-captains"],
       topics: [...ctx.topics],
     };
   }
@@ -153,8 +154,7 @@ function rules(view, topic = "basics", registry) {
         topics: ["navigation", "capture", "combat", "officers"], guide: "/spec.html#tactics-expressibility" };
     }
     const r = view.rules;
-    const physicalFuseGuide = r.version === 21 ?
-      "An armed warhead detonates only with a live non-allied hull within 12 km. The integral detector ignores concealment, jamming and decoys; delivered closest approach is only a timing request. Surface impact destroys the hull without triggering a blast. " : "";
+    const physicalFuseGuide = "An armed warhead detonates only with a live non-allied hull within 12 km. The integral detector ignores concealment, jamming and decoys; delivered closest approach is only a timing request. Surface impact destroys the hull without triggering a blast. ";
     const floor = r.minimumCommanderWindow ?? ctx.minimumCommanderWindow;
     const address = { snapshotId: ctx.snapshot(view) || "SNAPSHOT_ID" };
     const ownHull = view.own[0]?.id ?? "OWN_SHIP_ID", publicBody = view.bodies?.[0]?.id ?? "PUBLIC_BODY_ID";
@@ -179,7 +179,7 @@ function rules(view, topic = "basics", registry) {
         (skirmish ? "Both fleets start in realspace (layer 0) near the public site. " :
           "Arrive in layer 2; reach bodies through separate adjacent 2→1 and 1→0 gateways. ") +
         (view.scope === "commander" ? ctx.formationBrief : ctx.receiverFormationBrief) + " " + (view.scope === "commander" ?
-          `For body approach use ${approachExample}. It expands to capture-band orbit → capture → hold orbit, with separate goal timeouts; from layer 1/2 it first prepends explicit translate legs through the shortest public gateway chain (optional gateways:[nodeId per descent], transitTimeout default 7200s). A hull capture leg steers toward its body only within layer 0 (no gateway routing); a moduleMissions capture task never steers and works only while its hull's own flight holds capture geometry. Capture defaults per hull: hulls with a live empty capture module get capture tasked, other members orbit only; explicit capture:false makes every listed hull orbit only (no capture tasked). The plan summary capture column states which. Each member has an independent arrival clock, no shared barrier. Preview every member for altitude, capture-speed residual, arrival epoch, delta-v and surface impacts. No propellant resource is modeled. This is not obstacle-avoiding route search; plot an outward waypoint/burn first if needed. Flight facet:feasibility gives conditional rated braking/arming bounds; brake-then-station and coast-then-strike expand to ordinary editable guidance, never certified safe staging. ` : "") +
+          `For body approach use ${approachExample}. It expands to capture-band orbit → capture → hold orbit, with separate goal timeouts; from layer 1/2 it first prepends translate legs through public gateways (optional gateways:[nodeId per descent], transitTimeout default 7200s). A hull capture leg steers toward its body only in layer 0; a moduleMissions capture task never steers. Capture defaults to orbit-only on hulls without a live empty capture module; capture:false requests orbit-only for every member. Each hull has its own arrival clock. Preview altitude, speed residual, delta-v and clearance per hull. This is not obstacle-avoiding route search. Flight facet:feasibility gives conditional braking/arming bounds; station with brakeFirst and strike with coastSeconds add ordinary staging legs, not guaranteed clearance. ` : "") +
         "Normal gateways preserve local velocity and have no docking-speed limit. Scales 1,.25,.0625 shorten routes, not the local 600 km/s cap. Cargo carriers cannot translate. Coast/burn are timed; goal legs require timeout and only advance on success; a failed leg stops later legs. Final timed burn coasts. Preview horizon is separate from turn duration. No quantum endpoint or catapult. Intercept least-time always finishes at entered-weapon-range, regardless of hardware; combat-flyby seeks laser opportunities, rendezvous matches velocity. Explicit mode:strike requires a live warhead and propulsion, including on freshly separated hulls; it homes on latest receiver-delivered ranged estimates to estimated fuse range (normally 6 km), not the 2,000 km staging range. Estimated entrance is not confirmed detonation. Missing or >180s-old tracks pause strike guidance until a usable own or relayed track arrives; the original timeout still applies. No ordinary collision damage is modeled; unarmed strike is rejected.",
       survey: `All planets and moons are hypotheses until delivered evidence qualifies or refutes them. Qualification needs ${r.surveyDwell ?? 120} effective evidence seconds and ${r.surveyDwell ?? 120} seconds span from recent (1800s) consistent observations. Evidence progress is not probability or a failed search. Narrow 45° sensing reaches roughly 100000 km versus ${ctx.nominalCoverage.radiusKm} km at 360° (reference, not a guaranteed detection). Survey can accumulate on flybys; orbit completion is not required.${r.defaultFleetPreset ? ` Orbit altitude defaults to ${r.orbitAltitude} km above the surface; an explicitly higher orbit does not guarantee survey range or resolution.` : ""} Inspect survey for exact candidates, qualified fixes, invalidations and local search results.`,
       capture: `Body capture independently requires a live empty capture module, layer 0, delivered site qualification, altitude ≤${r.captureAltitude ?? 160}km, velocity residual ≤${r.captureSpeed ?? 8}km/s against the body or either local circular orbit, ${r.excavationDwell ?? 3600}s shared excavation, then ${r.captureDwell ?? 300}s coupling. Missing evidence and bad geometry may coexist. Opposing eligible active extractors at the same site stop unfinished excavation; departure resumes unit-rate work, other sites are independent. Additional capture modules add slots, not excavation speed. Tied opposing coupling has no tiebreak. Contest is delivered own-operation state, not opposing identity or progress. Rows awaiting operating conditions list unmet own-state conditions and a recovery. Standalone capture can wait for evidence; sequence capture requires it. Loose cargo needs delivered mobile ID, ≤100km and ≤1km/s for20s. Destroyed carriers drop recoverable cargo. Impacts at planets, moons or the star return relics to an orbital site there; relics cannot be destroyed. ${secure ? "The mobile defender wins on site when excavation and coupling secure this relic; no edge flight." : `Extract cargo beyond ${r.outerRadius ?? 4000000}km in realspace; scoring clears cargo, not ship.`} No docking-speed restriction applies to gateways.`,
@@ -188,27 +188,26 @@ function rules(view, topic = "basics", registry) {
         (view.scope === "receiver" ? "Stage delegated own-hull edits when available. Submit staged actions or retain orders; neither seals a fleet turn." :
           !available("orders") ? "Assemble and validate the fleet before sealing deployment. Flight and system tasking start in planning." :
           ctx.orderLifecycle + " Any edit invalidates validation. Validate the exact draft ID at the same snapshot. Review unchanged coasters and own-state warnings; laser legality is not fire permission. Requested rollout is an upper bound; read actual elapsed time and interrupts."),
-      officers: `Decisions inside the${floor}s commander window belong to captains. With configured officers, undelegated hulls use captain-default: material own damage/shield depletion, fresh delivered enemy entry inside nominal2000km reach, received-fire onset, lost capability or capture geometry wake the captain. Quiet hulls do not wake. mode:'hold' disables model wakes, retaining reflexes; fleet hold:[ids] only acknowledges unchanged orders. ` +
+      officers: `Decisions inside the${floor}s commander window belong to captains. Standing (JS + MD-1 + Luna): JS handles reflexes, then MD-1 reviews material exceptions even without an authored watch. MD-1 can request Luna; unhandled faults go to Luna. Contact watch (MD-1 + Luna): assign compatible watch.options to distinct axes, up to six. MD-1 chooses or retains each axis in one call. The hull applies the combined order only if all choices agree and pass authority checks. A deterministic program defaults to at least30s between routine MD-1 checks; watch.decisionSeconds sets an explicit interval. Acknowledged damage and capability loss do not keep a timer running. Hold (commander only): mode:'hold' disables model wakes, not deterministic JS or reflexes; fleet hold:[ids] just acknowledges unchanged orders. Active squadron blocks handle routine member alerts; the leader reviews plan failures. Quiet hulls do not wake. ` +
         (view.scope === "receiver" ?
           "When assigned planning compilation, open the program editor, compile the verbatim directive, and submit the result for commander review. You do not seal fleet turns. " :
           "In planning, use the advanced program editor to stage verbatim orders (up to4000 characters). Validate to start compilation or adopt the recorded program; seal installs the reviewed revision. ") +
-        "Planning compilation has a150s default wall deadline and costs no simulated time or execution wakes. Pending or failed compilation leaves installed flight, systems and reflexes in force. Commander entries win matching IDs. Three tiers: deterministic reflexes first; Decision1 chooses executable standing options or an eligible captain wake; captain uses own-hull tools within intent and authority. MD1 skips a no-op-only watch. Missing fresh tracks mean unavailable hooks, not an empty region. Reviews default15s (tool5–600) on changed triggers and while one stays live. In execution, tool rounds cost5 simulated seconds, including reads/submission; parallel calls count once, maximum10 rounds. Actions apply at wake +rounds×5s. Default per-hull rolling60s allowances: routine1, urgent2, separate. Own material damage, fresh enemy threat and objective risk use urgent; routine continuation cannot spend it. Failed invocations spend their lane. Suppressed wakes coalesce in notices.captainActivity and exceptional notices.wakeBudget; trace shows remaining lanes and next availability. Pending recorded actions still fence another wake. New commander orders supersede pending actions. Options {id,label,chooseWhen,action} use receiver-local hooks; change gives concrete orders. Structured wakes fire when newly met; text wakes ask yes/no. At most16 options/wakes/points and64 bound alternatives. Missing or physically blocked actions are not offered. Shield-low uses shieldBelow; shield-draining uses secondsToEmpty from own measured depletion. evade-and-shield with orders omitted installs deterministic reflexes without model compilation. Escapes require public-body clearance, then rank sampled exit from delivered enemy nominal reach and range gain; beam-only evidence ranks away displacement with range unknown. Inspect officers policy for setting owners/epochs, trigger overrides and separate installed/staged/pending changes. Validation warns when a response can overwrite an explicit module schedule. Boundary hull rows confirm installation and compile state. standing/directive/history facets retain exact intent, program and trace. Latency: reflex no model; MD1 ~2–3s wall/0s sim; execution captain ~25–60s wall/5–50s sim. Simulation pauses during officer wall time.",
+        "Planning compilation has a150s default wall deadline and costs no simulated time or execution wakes. Pending or failed compilation leaves installed flight, systems and reflexes in force. Commander entries win matching IDs. Three tiers: deterministic reflexes first; Decision1 chooses executable standing options or an eligible captain wake; captain uses own-hull tools within intent and authority. MD-1 skips a no-op-only watch. Missing fresh tracks mean unavailable hooks, not an empty region. Reviews occur on changed triggers and while one stays live; watch.decisionSeconds is 15–600s. MD-1 defaults to 10 calls per hull per own turn; watch.reserveDecisions protects 3 by default for configured watch.reserveSignals. MD-1 exhaustion does not suppress ready structured Luna wakes. In execution, tool rounds cost5 simulated seconds, including reads/submission; parallel calls count once, maximum10 rounds. Actions apply at wake +rounds×5s. Default per-hull rolling60s Luna allowances: routine1, urgent2, separate. Own material damage, fresh enemy threat and objective risk use urgent; routine continuation cannot spend it. Failed invocations spend their lane. Suppressions appear in notices.wakeBudget or notices.md1Budget and officers trace. Pending recorded actions still fence another wake. New commander orders supersede pending actions. Options {id,label,chooseWhen,action} use receiver-local hooks; change gives concrete orders. Structured wakes fire when newly met; text wakes ask yes/no. At most16 options/wakes/points and64 bound alternatives. Missing or physically blocked actions are not offered. Shield-low uses shieldBelow; shield-draining uses secondsToEmpty from own measured depletion. evade-and-shield with orders omitted installs deterministic reflexes without model compilation. Escapes require public-body clearance, then rank sampled exit from delivered enemy nominal reach and range gain; beam-only evidence ranks away displacement with range unknown. Inspect officers policy for setting owners/epochs, trigger overrides and separate installed/staged/pending changes. Validation warns when a response can overwrite an explicit module schedule. Boundary hull rows confirm installation and compile state. standing/directive/history facets retain exact intent, program and trace. Latency: reflex no model; warm MD-1 ~0.3–1s wall/0s sim; execution captain ~25–60s wall/5–50s sim. Simulation pauses during officer wall time.",
       cadence: view.scope === "receiver" ? `Ship decisions occur during execution under standing-order authority, including first material own failures. The commander has a ${floor} s minimum for each nonterminal window, even in combat; only terminal game end or match stop may end earlier. Keep reacting in-turn without waiting for that floor. Existing flight and mission clocks continue unless an authorized change replaces them. A captain submission is not an extra fleet planning turn.` :
         view.source.decisionCadence === "fixed-planning" ?
-          `Fixed planning executes ${r.fixedPlanningWindow ?? 600}-second windows. ${floor} seconds is available only from current delivered imminent brief-pass eligibility; commandLimits.durations lists your current legal choices. Rollout accepts continueWindows from 1 to 6 for finite mutual continuation consent; both sides must consent and significant delivered changes stop continuation at a boundary. These are execution windows, not extra planning decisions. Explicitly list unchanged commandable hulls in continue, or acknowledge deliberate reserve in hold; neither restarts standing orders. Read requested/agreed/actual durations.` :
+          `Fixed planning uses a ${r.fixedPlanningWindow ?? 600}-second sync grid. continueWindows counts your next 1–6 grid marks; only your own eligible events can bring your decision forward. commandLimits.durations lists your legal choices, including ${floor} seconds for an eligible brief flyby if a mid-window wake remains. Explicitly list unchanged commandable hulls in continue or acknowledge deliberate reserve in hold; neither restarts standing orders. Read requested/agreed/actual durations.` :
           `Planning is paused. Execution requests default to ${view.source.commandLimits?.defaultDuration ?? r.strategicTurn ?? 900}s and allow up to ${view.source.commandLimits?.maxDuration ?? r.maxStrategicTurn ?? 3600}s at this boundary. Read requested/agreed/actual durations; no automatic continuation.` + ctx.interruptBrief,
     };
     text.combat += ` ${ctx.laserTargeting} Track mode accepts targetIds:[A,B,C], 1–64 fleet or receiver-local IDs in priority order; omit targetId to use A, or make A equal targetId; null clears. Each hull resolves every ID to its own delivered track; IDs naming the same merged track keep its first position (TARGET_PRIORITY_MERGED note). Validation names each hull's own/relayed age or none-yet source and warns LASER_TARGET_UNRESOLVED for a hull holding no delivered track for its targets. Changing the primary targetId or leaving track mode clears an inherited list unless explicitly supplied. Without a list, an explicit target permits only itself and its enemy interposer chain, not arbitrary unrelated contacts. Validate/preview warn FRIENDLY_BEAM_OBSTRUCTION when another own hull is predicted in a firing line (lasers withhold fire there); the warning suggests a separation.`;
     text.combat += " Friendly-beam obstruction reports the representative own blocker, fix/evaluation epochs, actual/required angular and lateral clearance, and additional separation in km. Move that hull off the line or change the firing line and preview again; the conservative swept envelope is not a future clearance guarantee. Conditional previews check the same gate when receiver-friendly navigation exists, otherwise explicitly mark it unchecked.";
-    text.navigation += " " + (r.version >= 19 ? ctx.tacticsBrief.replace("Friendly/contact references need fresh receiver-delivered navigation.",
-      "Friendly references use exact current allied kinematics; enemy references need fresh receiver-delivered evidence.") : ctx.tacticsBrief) +
+    text.navigation += " " + (ctx.tacticsBrief.replace("Friendly/contact references need fresh receiver-delivered navigation.",
+      "Friendly references use exact current allied kinematics; enemy references need fresh receiver-delivered evidence.")) +
       " Own-ship rendezvous supports emergencyPower with the same heat/burnout risk as other powered legs. Waypoint x,y,vx,vy are barycentric local coordinates at actual leg activation: linear motion, not a body's curved orbit. Use orbit/capture bodyId for body-relative work. Timeout diagnostics report unmet residuals and limits; a precise cover orbit must match circular velocity and any requested phase, unlike a capture-band handoff.";
-    if (r.version >= 19) text.navigation += " All same-side hull IDs, layers, positions, velocities, radii and ended state are exact now, across layers, without radio delay or navigation uncertainty growth. This does not share allied module health/damage or future maneuvers." +
-      (r.version >= 20 ? " Allied hull chains share a contact picture: same-layer links join below150,000 local km and drop above180,000. Separate bubbles receive reports after processing plus nearest-member light delay; splitting preserves old knowledge, never refreshes its age. Fire control and strike arming use each acting hull's own geometry." :
-        " Enemy evidence and contact-report relays retain light delay, relay paths and jamming.");
+    text.navigation += " All same-side hull IDs, layers, positions, velocities, radii and ended state are exact now, across layers, without radio delay or navigation uncertainty growth. This does not share allied module health/damage or future maneuvers." +
+      (" Allied hull chains share a contact picture: same-layer links join below150,000 local km and drop above180,000. Separate bubbles receive reports after processing plus nearest-member light delay; splitting preserves old knowledge, never refreshes its age. Fire control and strike arming use each acting hull's own geometry.");
     if (view.scope === "commander") {
-      text.navigation += ` Use ${hullExample({ action: "match-site-velocity", bodyId: publicBody }, "match-site-velocity")} to plot orbit hold:station at this hull's current body-relative altitude/map angle. Zero barycentric velocity does not match a moving site. Preview clearance/convergence, then validate/seal. Capture geometry shows site-relative velocity and the minimum station/circular-orbit residual against its limit.`;
-      text.orders += ` Direct jamming: ${hullExample({ action: "jamming", setting: { targetId: publicBody, width: .35 } }, "choose the jamming action", jammer)} (use an own deceiver hull and a public or delivered target ID, or heading in radians instead), then validate/seal. Default continuous, no captain required, flight clocks retained. Explicit schedule:{period,duty,phase} repeats at absolute match-time phase; phase is not one-shot startAt. Conditional jam uses prepared captain responses and is not a screen until fired. Existing deceiver groups are retasked; use the deceiver action's groups for independent groups. Inspect ship facet:jamming for effective owners, next windows, conditional noise-floor bounds and gaps in coverage.`;
+      text.navigation += ` Use ${hullExample({ action: "orbit", hold: "station", bodyId: publicBody }, "orbit with hold:station")} to match the body's motion at the hull's current altitude and map angle. Zero barycentric velocity does not match a moving site. Preview clearance and convergence.`;
+      text.orders += ` Jam via ${hullExample({ action: "deceiver", settings: { mode: "jam", targetId: publicBody, width: .35 } }, "choose deceiver mode:jam", jammer)} or use heading in radians. A schedule repeats on absolute match time; omit it for continuous jamming. Set enabled:false to silence the emitter. Flight is unchanged. Existing groups are retasked unless you replace assignments. Inspect ship facet:jamming for owners, windows and coverage gaps.`;
       text.officers += " Hardware loss/transfer rechecks coverage: CAPTAIN_COVERAGE_DEGRADED names ineligible entries and eligible/prepared counts. Authored orders remain installed; restoring hardware re-admits them. Inspect ship facet:effective-captain; its correctiveCall stages prune-captain to remove unsupported entries/permissions, then validate/seal. No prepared reflex means default/model coverage only. Own captain.damage distinguishes observed ownership-interval loss, the commander window ledger and transferred carried history. Prepared fire responses bypass providers at the next own review.";
       text.combat += " inspect contact facet:audit (optional shipId receiver) pages alias/local address, priority, original evidence/probability epochs, current first gate/lane and sensor cue owner in compact rows; fire-control expands those same cells. inspect orders facet:effective-orders separates intentional commander groups/modules, installed presets and captain amendments, with recorded restoration eligibility; later commander edits keep their fields.";
       text.combat += " Contact facet:apertures pages authored cue/local alias, own-module return, freshest delivered evidence, standing fire gate and applied writer. Optional shipId selects a receiver. ACQUISITION_BLOCKED promotes sustained missing measurements before damage; unknown pulse counts stay unknown. Explicit sensor groups shadow hull settings. Designation and extra bearings alone do not supply range.";
@@ -229,27 +228,17 @@ function rules(view, topic = "basics", registry) {
       ` Contact-free cold plot: ${example("ballistic_aim", { ...address, shipId: ownHull, bodyId: publicBody, coastSeconds: 240 }, "request a ballistic preview")} returns an explicit gravity-aware boost; coast until:{contactId:'any-contact',range:2000}, then strike contactId:'gate'. Public bodyId/range gates use surface distance by default; after one, nearest-contact waits for receiver-delivered range. Full preview checks clearance; guided orbit/approach legs burn and are not cold coasts.`;
     if (view.scope === "commander" && available("inspect_preview")) text.navigation +=
       " Preview routeSafety unifies clearance/coverage, capture eligibility, exposure, arming and objective gap. preArmRisk names unarmed exposure to delivered laser evidence. For a staged direct strike, preview_draft with shipId or inspect_preview facet:route. For v21 strikes, read the route result first: the physical trigger is not evaluated and guidance runout is conditional. Predictive nominalPass uses the held estimate and age/sigma gates at evaluatedAt; not-sampled means no sample. Fixed-radius heldTargetGeometry is not a pass, hit or arming gate. blastRadiusKm is damage range, not an arming gate. No preview predicts survival.";
-    if (r.signatureLaw) {
+    {
+      const { jamCeiling: cap, maxTaskBands } = deps.Spectral.LAW;
       text.combat = text.combat.replace("Cold signature is allocated across physical modules (original grouping baseline .3).",
-        "Rules v18 module signatures: every live module has one band by kind (drive, sensor, laser, shield, deceiver, capture, warhead, quantum-endpoint) and emits cold .05 in it, so bigger hulls are louder; activity brightens its own band. " +
+        "Every live module emits cold .05 in its kind's band (drive, sensor, laser, shield, deceiver, capture, warhead, quantum-endpoint); activity brightens its own band. " +
         "Unresolved nearby emitters add band vectors before sensing, so a distant return reports the summed spectrum, not member counts. Admitted passive returns may carry spectrum: present, weak or not-detected with an upper bound (never proof of absence); fused contact bands decay with age. " +
-        "Deceiver effect:'conceal' hides concealBands (default ['deceiver']) and may add projectBands (capture/warhead capped at cold level); at most 3 bands, power split across them. Concealment cannot hide active-sensor reflections, which carry no spectrum; jam raises the noise floor of every passive or active aperture inside its cone (shorter detection and band classification, wider bearings; a narrower jam cone is stronger inside it; a receiver hears a jammer in its own window at full strength but rejects one off its axis by its window gain; noise falls with jammer range and is capped, so passive sensing burns through at ~1/4 and active ranging at ~1/2 of the unjammed range) but makes the jammer's own deceiver band loud and never masks it. Home-on-jam: a jammer's own jam sharpens its passive bearing, so jamming reveals the jammer's bearing and type, never its range. " +
+        `Deceiver conceal splits power across up to ${maxTaskBands} disjoint concealBands and projectBands. Cloak-vessel minimizes the steady return from self or a same-layer ally; hide-identity prioritizes its warhead, capture, laser and shield bands. Clear manual lists when using either preset. Focused displace shifts passive bearings; bearingOffset sets a signed cap in radians. Project adds a separate passive phantom at bearingOffset (default +.15 rad), with projectBands (default drive and laser). It provides no active echo. The ew-screen squadron block points these effects at a leader-delivered threat. Relic beacons, capture activity and warhead flashes cannot be altered. Jam raises the noise floor inside its transmit cone, up to ${cap} thermal units above the floor of 1. Home-on-jam sharpens passive bearing and reveals type, never range. Inspect a ship's sensing facet for sensorHealth. systems.sensor.excludeFromFusion removes that hull's passive rays from shared fixes without disabling local reception or active echoes. ` +
         "Active ranging is a round trip: the echo falls with the square of both the outbound and return range (1/R⁴ for one hull), so it reaches far less than passive detection of the same hull's emission. A narrow cued beam concentrates transmit power and receive gain; a wide or 360° sweep ranges about √8 times shorter. The echo grows with the target's live hardware (range ∝ fourth root of live module count; destroyed modules reflect nothing). Echoes lose to jam with range, so every active receiver has a burn-through range. Going active is conspicuous: the beam is a sensor-band emission (brighter in a narrow beam) that enemy passive receivers inside it detect many times farther than it can range them.");
       text.combat = text.combat.replace("Active sensors add a directed retarded passive signature within their emitter cone (sensorPower/10). ", "");
-      if (r.version >= 21) {
-        const law = deps.OrdinaryRules?.forVersion(r.version)?.spectralLaw;
-        const cap = r.sensing?.jamCeiling ?? law?.jamCeiling;
-        text.combat = text.combat.replace("at most 3 bands, power split across them",
-          "up to 7 disjoint bands, sharing one power budget. allocation:'cloak-vessel' reduces own steady return; 'hide-identity' prioritizes warhead, capture, laser and shield, falling back to cloak-vessel. Both are self-only and replace manual lists")
-          .replace("is capped, so passive sensing burns through at ~1/4 and active ranging at ~1/2 of the unjammed range",
-            `is capped at ${cap} thermal units after summing sources (thermal floor 1); a receiver outside the transmit cone gets no jam`);
-      }
-      text.officers += " Rules v18: contact-band {band,minConfidence,maxAgeSeconds,rangeKm?,closing?} works as a wake, option precondition or prepared response when:'contact-band' (contactBand field); action refs accept nearestBand:<module kind>. Default captains also wake on a closing warhead-band contact; that is a wake, not an automatic evasion.";
+      text.officers += " contact-band {band,minConfidence,maxAgeSeconds,rangeKm?,closing?} works as a wake, option precondition or prepared response when:'contact-band' (contactBand field); action refs accept nearestBand:<module kind>. Default captains also wake on a closing warhead-band contact; that is a wake, not an automatic evasion.";
     }
-    if (r.fusePolicy === "strike-armed-v1") text.combat +=
-      " Warheads are inert outside strike. arm:'terminal' (default) latches at fresh own delivered ranged target distance ≤armRange (default100km,12–2000); bearings, stale/future or foreign evidence cannot arm. arm:'immediate' arms 0.5s after this strike leg starts. Ends/replacements disarm; regrouping never transfers arming. Armed triggers: proximity, contact, estimated closest approach (or fuseRadius:1–12); fuseMaxSigma:1–2000 km withholds the estimated trigger while own σ exceeds it. Mid-course decoys cannot trigger safe payloads; near-target decoys can.";
-    if (r.fusePolicy === "strike-armed-v1") text.combat +=
-      " Optional fuseMaxAge:1–180s caps original measurement age for predictive detonation only (default off); state propagation/relays do not refresh it. Age/sigma gates do not disarm physical proximity/contact. Modeled sigma is not a maximum-thrust reachability envelope.";
+    text.combat += " Warheads are inert outside strike. arm:'terminal' (default) latches at fresh own delivered ranged target distance ≤armRange (default100km,12–2000); bearings, stale/future or foreign evidence cannot arm. arm:'immediate' arms 0.5s after this strike leg starts. Ends/replacements disarm; regrouping never transfers arming. Detonation requires a physical opposing hull in fuse reach. A delivered estimate can schedule a fuse check but cannot trigger a blast on its own. Optional fuseRadius:1–12 sets the fixed proximity radius. fuseMaxSigma:1–2000 km and fuseMaxAge:1–180s (default off) gate predicted checks, not physical proximity. Propagation and relays do not refresh measurement age.";
     if (view.publicRelicSites?.length) {
       text.survey = "Public starting sites already qualify without hidden search. Their permanent list is not current occupancy. Own authenticated pickup or completed empty-search evidence can refute a new pickup. Other body/mobile sensing remains receiver-local.";
       text.capture = text.capture.replace("delivered site qualification", "public starting-site knowledge or delivered site qualification")
@@ -275,7 +264,7 @@ function rules(view, topic = "basics", registry) {
       text[topic] += " The ship captain-timeline receipt joins directive authority, module owners, reflex gates and returns. " +
         (view.scope === "receiver" ? "The commander can reapply authored hull values through module/group shadows; inspect the receipt before requesting that review. " :
           `${hullExample({ action: "resolve-shadows", setting: true }, "Resolve shadows")} reapplies authored hull values through groups/module overrides without removing independent groups or reflexes; validate and seal. `) +
-        "Regroup transfers obey the receiver's captain, not the source's program: CAPTAIN_REGROUP_SHADOWED names changed fields. Jam-blocked ranging reports original own noise, conditional burn-through and delivered home-on-jam bearings only. Point/intercept watch verbs offer an unprotected sensor cue or a bounded 10s quarter-power closing burn only within existing authority; closing interrupts the route, does not promise detection and has no automatic return.";
+        "Regroup transfers obey the receiver's captain, not the source's program: CAPTAIN_REGROUP_SHADOWED names changed fields. Jam-blocked ranging reports original own noise, conditional burn-through and delivered home-on-jam bearings only. Point/intercept watch verbs offer a sensor cue or a bounded 10s quarter-power closing burn only within existing authority; closing interrupts the route, does not promise detection and has no automatic return.";
     if (["orders", "officers"].includes(topic))
       text[topic] += ` Named JS doctrines: ${example("open_program_editor", view.scope === "receiver" ? {} : address, "open the advanced editor when available")}. ` +
         (view.scope === "receiver" ? "Use the editor within delegated authority." : "Author for named hulls; validation dry-runs every doctrine and seal installs.") +
@@ -293,7 +282,7 @@ function rules(view, topic = "basics", registry) {
         contingency: {
         ...(contingencyExample ? { example: contingencyExample } : {}),
         alternatives: "damage with minHpLoss, or shield-draining with secondsToEmpty; inspect ship modules for your exact IDs.",
-        effects: "A program with only prepared responses needs no model compilation or wakes. Only named fields change at the next own review when the trigger fires; flight, capture and other module schedules continue. The change persists until another order changes it; re-arming does not restore schedules. Validation lists each reflex's trigger and write scope. Inspect officers policy for each module's owner and conditional overrides.",
+        effects: "Prepared responses need no model compilation or calls to run. MD-1 reviews material exceptions and can request Luna judgment unless held. A response changes only its named fields at the next own review when its trigger fires. Re-arming does not restore schedules. Validation lists trigger and write scope; inspect officers policy for owners and overrides.",
       } } : {}),
       ...(view.publicRelicSites?.length && ["basics", "objectives", "capture", "survey"].includes(topic) ? { publicRelicSites: view.publicRelicSites } : {}),
       constants: topic === "combat" ? { emissions: emissions || null } : ctx.pick(r, topic === "capture" ? ["captureAltitude", "captureSpeed", "excavationDwell", "captureDwell", "excavationContest", "looseCaptureRange", "looseCaptureSpeed", "looseCaptureDwell", "outerRadius"] :
@@ -308,7 +297,7 @@ function defencePatch(ship, command) {
         systems: { ...out.systems, ...Object.fromEntries(Object.entries(g.systems || {})
           .map(([type, fields]) => [type, { ...out.systems?.[type], ...fields }])) },
         moduleMissions: { ...out.moduleMissions, ...Object.fromEntries(Object.entries(g.moduleMissions || {})
-          .map(([id, fields]) => [id, fields === null ? null : { ...out.moduleMissions?.[id], ...fields }])) } }), {});
+          .map(([id, fields]) => [id, fields === null ? null : { ...out.moduleMissions?.[id], ...deps.Commands.normalizeModuleTask(fields) }])) } }), {});
   }
 function defenceSummary(view, ship, command = {}) {
     const patch = defencePatch(ship, command), program = patch.captain || ship.captain?.program;
@@ -318,21 +307,20 @@ function defenceSummary(view, ship, command = {}) {
       reserve: banks.length ? banks.slice(0, 4).map(m => [m.id, ctx.rounded(m.shieldCharge / (m.shieldCapacity ?? view.rules.shieldCapacity))]) : null,
       ...(banks.length > 4 ? { omittedBanks: banks.length - 4 } : {}),
       triggers: responses.slice(0, 3).map(r => [r.id, r.when, r.shieldBelow ?? r.secondsToEmpty ?? r.coverageBelow ?? r.cover?.reserveFraction ?? null,
-        r.shieldBasis ?? null, r.evasion ? `lateral ${r.evasion.power}×${r.evasion.duration}s; resume` :
+        r.shieldBasis ?? null, r.evasion ? `${r.evasion.direction || "lateral"} ${r.evasion.power}×${r.evasion.duration}s` :
           r.orders?.systems?.shield?.strategy ?? "module/flight writes: inspect defence",
         r.revert ? `restore ${r.revert.restore || "orders"} after ${r.revert.afterSeconds}s quiet` :
           r.cover?.return || r.escape?.return ? deps.CaptainOrders.returnLabel(r.cover?.return || r.escape?.return) :
-          r.cover?.resume ? `resume after ${r.cover.clearSeconds}s quiet` : r.evasion ? "prior flight unless superseded" :
+          r.cover?.resume ? `resume after ${r.cover.clearSeconds}s quiet` : r.evasion?.return === false ? "no automatic return" :
+          r.evasion ? "prior flight unless superseded" :
           r.cover || r.escape ? deps.CaptainOrders.returnLabel(null) : "until superseded"]),
       ...(responses.length > 3 ? { omittedTriggers: responses.length - 3 } : {}),
       inspect: { kind: "officers", id: ship.id, facet: "defence" } };
   }
-function reflexWarnings(view, command = {}, plan) {
+function reflexWarnings(view, command = {}, plan, { draftId, compact = false } = {}) {
     if (view.source.phase === "deployment" || plan) return [];
-    const ships = plan ? (plan.ships || []).map(s => ({ ...s, inventory: Object.entries(s.modules || {}).flatMap(([type, count]) =>
-      Array.from({ length: count }, (_, i) => ({ id: `${s.id}:${type}-${i}`, type, hp: 1 }))) })) : view.own;
     const groups = new Map();
-    for (const ship of ships) {
+    for (const ship of view.own) {
       if (ship.alive === false || !ship.inventory?.some(m => m.hp > 0)) continue;
       const patch = defencePatch(ship, command), program = patch.captain || ship.captain?.program;
       if (program?.responses?.length) continue;
@@ -342,19 +330,33 @@ function reflexWarnings(view, command = {}, plan) {
       if (requiresFlightChangePermission) validPresets = deps.CaptainOrders.reflexPresets(ship, { allowFlightChange: true });
       const recommended = validPresets.includes("hold-site") ? "hold-site" :
         validPresets.includes("evade-on-fire") ? "evade-on-fire" : validPresets[0];
-      const key = JSON.stringify([recommended, validPresets, requiresFlightChangePermission]);
+      const key = JSON.stringify([recommended, compact ? null : validPresets, requiresFlightChangePermission]);
       if (!groups.has(key)) groups.set(key, { ships: [], validPresets, recommended, requiresFlightChangePermission });
       groups.get(key).ships.push(ship.id);
     }
-    return [...groups.values()].map(({ ships, validPresets, recommended, requiresFlightChangePermission }) => ({
-      code: "NO_PREPARED_REFLEXES", shipIds: ships, blocking: false, validPresets,
+    const change = ({ ships, recommended, requiresFlightChangePermission }) => ({
+      hulls: ships, actions: [{ action: "captain", program: { presets: [requiresFlightChangePermission ?
+        { name: recommended, params: { allowFlightChange: true } } : recommended] } }],
+    });
+    const stage = changes => ({ tool: "orders", arguments: {
+      snapshotId: ctx.snapshot(view), ...(draftId ? { draftId } : {}), stage: true, changes,
+    } });
+    const rows = [...groups.values()];
+    if (compact && rows.length) {
+      // A turn notice can combine compatible edits, but must never opt a site holder into departure.
+      const safe = rows.filter(row => row.recommended && !row.requiresFlightChangePermission);
+      const shipIds = rows.flatMap(row => row.ships);
+      return [{ code: "NO_PREPARED_REFLEXES", shipIds, [ctx.reviewSubjects]: shipIds, blocking: false,
+        ...(safe.length ? { correctiveCall: stage(safe.map(change)) } : {}),
+        recovery: "Stage only to replace policy on listed hulls. validate_draft gives presets and departure permissions." }];
+    }
+    return rows.map(({ ships, validPresets, recommended, requiresFlightChangePermission }) => ({
+      code: "NO_PREPARED_REFLEXES", shipIds: ships, [ctx.reviewSubjects]: ships, blocking: false, validPresets,
       message: "No prepared reflexes; model wakes may arrive after hull loss." +
         (requiresFlightChangePermission ? " Listed presets require explicit site-departure permission." : ""),
       ...(requiresFlightChangePermission ? { validWithParams: { allowFlightChange: true } } : {}),
-      ...(recommended ? { correctiveCall: { tool: "set_captain_orders", ships, preset: recommended,
-        ...(requiresFlightChangePermission ? { params: { allowFlightChange: true } } : {}),
-        snapshotId: plan ? "<planning snapshot after deployment>" : ctx.snapshot(view) } } : {}),
-      recovery: recommended ? `${plan ? "At the first planning snapshot: " : ""}review the corrective call, validate_draft, seal_draft. Nothing is auto-applied.` :
+      ...(recommended ? { correctiveCall: stage([change({ ships, recommended, requiresFlightChangePermission })]) } : {}),
+      recovery: recommended ? "Review before replacing captain policy. Stage with correctiveCall, then validate_draft and seal_draft." :
         "No parameter-free defensive preset fits this hardware; explicitly prepare receiver-local systems responses or retain orders.",
     }));
   }
@@ -481,13 +483,15 @@ function effectiveSchedules(view, ship, command = {}) {
         trigger: ctx.pick(r, ["when", "minHpLoss", "shieldBelow", "shieldBasis", "secondsToEmpty", "coverageBelow", "pressureSeconds", "contactBand"]),
         rearm: state?.rearm || deps.CaptainOrders.rearmLabel(r),
         ...(state?.rearmProgress ? { rearmProgress: state.rearmProgress } : {}),
-        ...(r.evasion ? { evasion: state?.evasion || r.evasion, recovery: { afterSeconds: r.evasion.duration,
-          restores: "prior flight and clocks unless superseded", cooldown: r.evasion.cooldown, maxCount: r.evasion.maxCount } } : {}),
+        ...(r.evasion ? { evasion: state?.evasion || r.evasion, recovery: {
+          ...(r.evasion.return === false ? { restores: "no automatic return" } :
+            { afterSeconds: r.evasion.duration, restores: "prior flight and clocks unless superseded" }),
+          cooldown: r.evasion.cooldown, maxCount: r.evasion.maxCount } } : {}),
         ...(r.revert ? { recovery: { ...ctx.pick(r.revert, ["afterSeconds", "quiet", "shieldAtLeast", "shieldBasis"]),
           restores: r.revert.restore || "explicit recovery orders", owner: r.revert.restore === "pre-response" ?
             "recorded owners; restoration rows distinguish newer edits" : `response:${r.id}` } } : {}) };
       const evasionFields = r.evasion ? [["flight.mode", "burn"], ["flight.power", r.evasion.power], ["flight.duration", r.evasion.duration],
-        ["flight.heading", "±90° from fresh received beam bearing; else fresh delivered enemy ranged estimate"]] : [];
+        ["flight.heading", `${r.evasion.direction === "away" ? "away from" : "±90° from"} fresh received beam bearing; else fresh delivered enemy ranged estimate`]] : [];
       return chunk(base, [...effects(r.orders), ...evasionFields, ...effects(r.revert?.orders, "recovery.")].map(([path, value]) =>
         ({ path, value: ctx.bytes(value) <= 700 ? value : { inspect: { kind: "officers", id: ship.id, facet: "policy" }, path } })));
     });
@@ -793,10 +797,10 @@ function officerCurrentRows(view, ship, command = {}, boundary = null, moduleId 
           restore, field === "expectedHitFloor" ? "Probability floor is a rule selected by firePolicy, not a configurable captain threshold." : null,
           write || outcome ? { ...(write ? { responseId: write.id, at: write.at, status: write.status } : {}),
             ...(outcome ? { latestRecordedApplication: outcome } : {}) } : null,
-          { source: program?.authoritySource || "unspecified", system: program?.authority?.systems?.includes(m.type) || false,
-            moduleFields: program?.authority?.moduleMissions || false,
-            nextSource: nextProgram?.authoritySource || null, nextSystem: nextProgram?.authority?.systems?.includes(m.type) || false,
-            nextModuleFields: nextProgram?.authority?.moduleMissions || false }];
+          { source: program?.authoritySource || "unspecified", system: program?.authority?.systems?.includes(m.type),
+            moduleFields: program?.authority?.moduleMissions,
+            nextSource: nextProgram?.authoritySource || null, nextSystem: nextProgram?.authority?.systems?.includes(m.type),
+            nextModuleFields: nextProgram?.authority?.moduleMissions }];
         const key = JSON.stringify([m.type, field, row.slice(1)]);
         if (!fieldRows.has(key)) fieldRows.set(key, { type: m.type, field, modules: [], row });
         fieldRows.get(key).modules.push(m.id);
@@ -980,6 +984,7 @@ function captainOrderTimeline(view, ship, command = {}) {
           ...(row.gate ? { gate: row.gate, recovery: row.recovery } : {}) }]))).values()];
     const summary = { record: "captain-timeline", purpose: "effective-control-receipt", shipId: ship.id, at: view.time,
       autonomy: deps.CaptainOrders.autonomySummary(packet.own, program).line,
+      ...deps.CaptainOrders.effectivePreview(program, probe, patch),
       installedRevision: ship.captain?.revision ?? null, staged: !!patch?.captain,
       hardware: command.reconfigure?.length ? "post-reconfiguration for staged predicates/branches" : "current",
       ...(patch?.captain || command.reconfigure?.length ? { boundary: {
@@ -1042,7 +1047,7 @@ function captainOrderTimeline(view, ship, command = {}) {
     while (ctx.bytes(summary) > 2500 && summary.last?.applied?.writes.length > 1) {
       summary.last.applied.writes.pop(); summary.last.applied.omittedWrites++;
     }
-    const transitions = entries.map(e => ({
+    const transitions = entries.map(e => e.source === "doctrine:log" ? doctrineLogRow(e) : ({
       record: "transition", at: e.lastAt ?? e.at, ...(e.lastAt !== undefined ? { firstAt: e.at, reviews: e.reviews } : {}),
       id: e.id, programRevision: e.programRevision, trigger: e.trigger, status: e.status, reason: e.reason,
       evidence: e.latestInputs || e.inputs || null,
@@ -1063,12 +1068,23 @@ function captainOrderTimeline(view, ship, command = {}) {
       { record: "trace-coverage", retained: entries.length, omitted: (ship.captain?.trace || ship.captainTrace)?.omitted || 0 }]
       .flatMap(row => ctx.boundedInspectionRows(row));
   }
+function doctrineLogRow(entry) {
+    return { record: "doctrine-log", at: entry.at, doctrineId: entry.doctrineId, key: entry.key, message: entry.reason,
+      changedOrders: entry.changedOrders, ...(entry.applied ? { applied: entry.applied } : {}) };
+  }
+function effectiveMd1Policy(program, limit) {
+    const { limit: cap, reserve, reserveSignals } = CaptainSchema.md1Policy(program, limit);
+    return { limit: cap, reserveDecisions: reserve, reserveSignals: reserveSignals.slice(),
+      decisionSeconds: program ? CaptainSchema.watchDecisionSeconds(program) : null };
+  }
 function captainTimeline(view, ship, includeCurrent = true) {
     const clocks = captainClocks(view, ship), program = ship.captain?.program || view.source.standingOrders;
-    const transitions = ((ship.captain?.trace || ship.captainTrace)?.entries || []).map(e => ({
+    const md1 = ship.captain?.md1Budget ?? view.source.captainTask?.md1Budget ?? ship.captainMd1Budget;
+    const transitions = ((ship.captain?.trace || ship.captainTrace)?.entries || []).map(e => e.source === "doctrine:log" ? doctrineLogRow(e) : ({
       record: "transition", ...e, ...(ctx.finite(e.lastAt) ? { firstAt: e.at, at: e.lastAt,
         inputs: e.latestInputs || e.inputs, clocks: e.latestClocks || e.clocks,
-        ...(e.latestWakeBudget ? { wakeBudget: e.latestWakeBudget } : {}) } : {})
+        ...(e.latestWakeBudget ? { wakeBudget: e.latestWakeBudget } : {}),
+        ...(e.latestMd1Budget ? { md1Budget: e.latestMd1Budget } : {}) } : {})
     })).sort((a, b) => b.at - a.at);
     if (ship.alive === false || ship.inventory && !ship.inventory.some(m => m.hp > 0)) return transitions;
     const setting = (scope, fields, owner) => Object.entries(fields || {}).map(([field, value]) =>
@@ -1082,7 +1098,9 @@ function captainTimeline(view, ship, includeCurrent = true) {
       shown.push(row);
       card.omittedRows--;
     }
-    return [card, ...transitions,
+    return [card, ...(md1 ? [{ record: "md1-budget", at: view.time, ...md1,
+      reserveDecisions: md1.reserve, decisionSeconds: program ? CaptainSchema.watchDecisionSeconds(program) : null }] : []),
+      ...transitions,
       ...(ship.captain?.wakeBudget || ship.captainWakeBudget ?
         [{ record: "wake-budget", at: view.time, ...(ship.captain?.wakeBudget || ship.captainWakeBudget) }] : []),
       { record: "current-flight", at: view.time, owner: ship.flightOwner || { kind: "commander" },
@@ -1108,16 +1126,18 @@ function parseInspectRequest(view, args, context) {
     for (const k of Object.keys(args)) if (!["kind", "id", "facet", "cursor", "snapshotId", "baselineId", "bodyId", "referenceId", "draftHash", ...Object.keys(ctx.eventFilterFields)].includes(k)) throw ctx.error(k, "Unknown inspection field.", ["kind", "id", "facet", "cursor", "snapshotId", "baselineId", "bodyId", "referenceId", "draftHash", ...Object.keys(ctx.eventFilterFields)]);
     const { kind, cursor = 0 } = args, requestedFacet = args.facet ?? "summary";
     let { id } = args, addressedReceiver = null;
-    if (kind === "contact" && typeof id === "string" && id.startsWith("receiver:")) {
-      let address;
-      try { address = JSON.parse(id.slice(9)); } catch {}
-      if (!Array.isArray(address) || address.length !== 2 || !address.every(v => typeof v === "string"))
-        throw ctx.error("id", "Use a receiver-qualified address from contact facet:addresses or lookup.");
-      [addressedReceiver, id] = address;
-      if (args.shipId !== undefined && args.shipId !== addressedReceiver)
-        throw ctx.error("shipId", "shipId conflicts with the receiver-qualified contact address.");
+    if (id === undefined && view.own.length === 1 &&
+        (kind === "ship" && requestedFacet === "doctrine" || kind === "officers" && requestedFacet === "trace"))
+      id = view.own[0].id;
+    if (kind === "contact" && typeof id === "string") {
+      const ref = ctx.parseReference(id);
+      if (!ref) throw ctx.error("id", "Use a delivered address from contact facet:addresses or lookup.");
+      if (ref.scope === "receiver") addressedReceiver = ref.memberId;
     }
-    if (!ctx.kinds.includes(kind)) throw ctx.error("kind", "Unknown inspection kind.", ctx.kinds);
+    const kinds = view.scope === "receiver" ? ctx.receiverKinds : ctx.kinds;
+    if (!kinds.includes(kind)) throw ctx.error("kind", "Unknown inspection kind in this scope.", kinds);
+    if (kind === "squadron" && (view.scope !== "commander" || view.source.phase === "deployment"))
+      throw ctx.error("kind", "Squadron inspection is available to the owning commander after deployment.");
     const allowedFacets = ctx.kindFacets[kind].filter(f => view.scope !== "receiver" || ctx.receiverFacets.includes(f));
     const facet = !allowedFacets.includes(requestedFacet) && ctx.facetAliases[kind]?.[requestedFacet] || requestedFacet;
     const retry = { kind: requestedFacet === "escape" && ["ship", "flight"].includes(kind) ? "officers" : kind,
@@ -1142,8 +1162,8 @@ function parseInspectRequest(view, args, context) {
     if (kind === "events" && id && facet === "history" && args.snapshotId === undefined) throw ctx.error("snapshotId", "Exact event-group members require the addressed snapshotId.");
     const filter = ctx.pick(args, Object.keys(ctx.eventFilterFields));
     // For contacts, shipId names the receiving hull whose delivered address should be shown.
-    let contactReceiver = addressedReceiver ??
-      (kind === "contact" && Object.keys(filter).length === 1 && typeof filter.shipId === "string" ? filter.shipId : null);
+    let contactReceiver =
+      (kind === "contact" && Object.keys(filter).length === 1 && typeof filter.shipId === "string" ? filter.shipId : addressedReceiver);
     if (kind === "contact" && facet === "summary" && contactReceiver === null && id &&
         view.own.some(s => s.id === id) && !view.contacts.some(c => ctx.matchesContact(c, id))) {
       contactReceiver = id; id = undefined;
@@ -1166,10 +1186,106 @@ function parseInspectRequest(view, args, context) {
     let data, comparison, grouped, payloadAssessment;
     return { args, kind, cursor, requestedFacet, facet, id, addressedReceiver, currentDraft, draftFacet, filter, contactReceiver, operationWindow };
   }
+  function strikeTimeline(view, req, ship) {
+    const now = view.time, finite = ctx.finite, round = value => finite(value) ? Math.round(value * 100) / 100 : null;
+    const bodies = view.bodies, selected = req.id ? [ship()] : view.own, rows = [];
+    let apertures;
+    const duty = s => {
+      if (!s || s.duty >= 1) return true;
+      const phase = ((now - s.phase) % s.period + s.period) % s.period;
+      return s.duty > 0 && (phase < s.period * s.duty - 1e-9 || s.period - phase < 1e-9);
+    };
+    const covered = (x, y, layer) => {
+      apertures ??= view.own.filter(s => s.alive !== false && [s.x, s.y].every(finite)).flatMap(s =>
+        ctx.sensorApertures(view, s).flatMap(a => {
+          if (!["active", "passive-only"].includes(a.status)) return [];
+          const settings = s.effectiveSensors?.find(g => g.moduleIds?.includes(a.moduleId)) ??
+            deps.Commands.moduleSettings(s, s.inventory.find(m => m.id === a.moduleId));
+          return settings.enabled !== false && duty(settings.schedule) ? [{ ...a, ship: s }] : [];
+        }));
+      return apertures.some(a => {
+        const s = a.ship;
+        if ((s.layer ?? 0) !== layer) return false;
+        const dx = x - s.x, dy = y - s.y, span = dx * dx + dy * dy, angle = Math.atan2(dy, dx) - a.heading;
+        if (a.width < 2 * Math.PI - 1e-9 &&
+            !(Math.abs(Math.atan2(Math.sin(angle), Math.cos(angle))) <= a.width / 2)) return false;
+        return layer !== 0 || !bodies.some(b => {
+          const rx = b.x - s.x, ry = b.y - s.y;
+          const f = span > 0 ? Math.max(0, Math.min(1, (rx * dx + ry * dy) / span)) : 0;
+          return Math.hypot(rx - f * dx, ry - f * dy) <= b.radius;
+        });
+      });
+    };
+    for (const hull of selected) {
+      const progress = hull.flightProgress, flight = ctx.active(hull), mode = flight.mode;
+      if (hull.alive === false || ["complete", "completed", "failed"].includes(progress?.status) ||
+          !["strike", "breach-intercept"].includes(mode)) continue;
+      const terminal = progress?.breachTerminal ?? flight, plan = hull.interceptPlan, execution = plan?.execution;
+      const requested = progress?.targetBinding?.contactId ?? execution?.arming?.contactId ??
+        terminal.contactId ?? flight.contactId;
+      const targetLayer = mode === "breach-intercept" ? flight.toLayer ?? 0 : hull.layer ?? 0;
+      const track = requested && ctx.resolveReceiverContact(view, requested, hull.id, { localOnly: true, layer: targetLayer }).contact;
+      const stateEpoch = track?.stateEpoch ?? track?.epoch;
+      const ranged = track && ["track", "cargo"].includes(track.kind) && [track.x, track.y, track.vx, track.vy, stateEpoch].every(finite);
+      const body = bodies.find(b => b.id === flight.bodyId);
+      const target = ranged ? track : body ?? flight.point;
+      const age = track ? ctx.contactAge(view, track) : null, localLayer = hull.layer ?? 0;
+      const spoolAt = progress?.breachSpool?.startedAt;
+      const spoolLeft = localLayer === targetLayer ? 0 : finite(spoolAt) ?
+        Math.max(0, spoolAt + deps.Physical.BREACH_SPOOL_SECONDS - now) : null;
+      const vx = target?.vx ?? 0, vy = target?.vy ?? 0;
+      const since = ranged ? now - stateEpoch : flight.point ? now - (flight.startedAt ?? now) : 0;
+      let x = target?.x + vx * since, y = target?.y + vy * since;
+      if (body && target === body && mode === "breach-intercept") {
+        const scales = view.rules.layerScales ?? [1, .25, .0625], ratio = scales[targetLayer] / scales[localLayer];
+        const angle = Math.atan2(hull.y * ratio - y, hull.x * ratio - x), r = body.radius + (hull.radius ?? 0) + 100;
+        x += r * Math.cos(angle); y += r * Math.sin(angle);
+      }
+      let passAt = null, miss = null;
+      const currentPass = ranged && finite(age) && age <= 180 && ctx.passOf(execution, view.rules.blastRadius);
+      if (finite(currentPass?.estimatedClosestApproachAt) && currentPass.estimatedClosestApproachAt >= now) {
+        passAt = currentPass.estimatedClosestApproachAt; miss = currentPass.estimatedMissKm;
+      } else if (spoolLeft !== null && (!ranged || finite(age) && age <= 180) &&
+          [x, y, hull.x, hull.y, hull.vx, hull.vy].every(finite)) {
+        const scales = view.rules.layerScales ?? [1, .25, .0625], ratio = scales[targetLayer] / scales[localLayer];
+        const dx = x + vx * spoolLeft - (hull.x + hull.vx * spoolLeft) * ratio;
+        const dy = y + vy * spoolLeft - (hull.y + hull.vy * spoolLeft) * ratio;
+        const dvx = vx - hull.vx, dvy = vy - hull.vy, v2 = dvx * dvx + dvy * dvy;
+        const lead = v2 > 1e-12 ? Math.max(0, -(dx * dvx + dy * dvy) / v2) : 0;
+        passAt = now + spoolLeft + lead;
+        miss = Math.hypot(dx + dvx * lead, dy + dvy * lead);
+      }
+      const inventory = hull.inventory ?? [], warhead = inventory.some(m => m.type === "warhead" && m.hp > 0);
+      const arming = execution?.arming;
+      rows.push({ shipId: hull.id, mode, targetId: track?.id ?? flight.bodyId ?? (flight.point ? "point" : requested ?? null),
+        shielded: inventory.some(m => m.type === "shield" && m.hp > 0 && !m.payloadId &&
+          deps.Commands.moduleSettings(hull, m).enabled !== false),
+        armed: warhead && terminal.mode === "strike" && arming?.shipId === hull.id && finite(arming.armedAt) && arming.armedAt <= now,
+        armMode: warhead ? terminal.arm ?? "terminal" : null,
+        etaSeconds: passAt === null ? null : round(passAt - now), estimatedPassAt: round(passAt), estimatedMissKm: round(miss),
+        positionSigmaKm: ranged ? round(deps.Commands.strikePositionSigma(track, now, view.rules.sensing?.assumedAcceleration)) : null,
+        trackAgeSeconds: round(age), sensorCoverage: [x, y].every(finite) ? covered(x, y, targetLayer) : null });
+    }
+    rows.sort((a, b) => (a.etaSeconds ?? Infinity) - (b.etaSeconds ?? Infinity) || a.shipId.localeCompare(b.shipId));
+    const strikeTimeline = [];
+    let end = req.cursor;
+    while (end < rows.length && strikeTimeline.length < 8) {
+      strikeTimeline.push(rows[end]);
+      if (strikeTimeline.length > 1 && ctx.bytes(strikeTimeline) > 2800) { strikeTimeline.pop(); break; }
+      end++;
+    }
+    return { strikeTimeline, total: rows.length, omitted: Math.max(0, rows.length - end),
+      meaning: "Installed own flight only. ETA is a delivered-estimate or coast closest approach, not a detonation time. An unscheduled spool or missing/stale track can leave ETA unknown. Coverage is current same-layer sensor aperture and public line of sight, not guaranteed detection, future duty or relay.",
+      next: end < rows.length ? { kind: "flight", facet: "strikes", ...(req.id && { id: req.id }), cursor: end,
+        snapshotId: ctx.snapshot(view) } : null };
+  }
   function inspectTacticalFacet(view, req, ship, context) {
     const { args, kind, cursor, requestedFacet, facet, id, addressedReceiver, currentDraft, draftFacet, filter, contactReceiver } = req;
     let data, comparison, grouped, payloadAssessment;
-    if (kind === "contact" && facet === "picture") {
+    if (kind === "flight" && facet === "strikes") {
+      data = strikeTimeline(view, req, ship);
+    }
+    else if (kind === "contact" && facet === "picture") {
       if (view.scope !== "commander") throw ctx.error("facet", "The display picture requires a commander observation.");
       const receiver = contactReceiver !== null && view.own.find(s => s.id === contactReceiver);
       if (contactReceiver !== null && !receiver) throw ctx.error("shipId", "Choose an own receiving hull.", view.own.map(s => s.id));
@@ -1221,8 +1337,8 @@ function parseInspectRequest(view, args, context) {
           a.cue && ctx.canonicalContact(view, a.cue, s.id)?.id === row.localId).map(a => {
           const m = s.inventory.find(m => m.id === a.moduleId);
           return { moduleId: m.id, targetId: a.cue, width: a.width, status: a.status,
-            selection: a.mode === "auto" ? "automatic-acquisition-projection" : "authored-track",
-            owner: deps.Commands.moduleOwner(s, m, a.mode === "auto" ? "mode" : "targetId") };
+            selection: a.authoredCue ? "authored-track" : "automatic-acquisition-projection",
+            cueStatus: a.cueStatus, effectiveWriter: a.effectiveWriter, owner: a.cueOwner };
         });
         return { receiverId: row.receiverId, fleetId: row.fleetId, localId: row.localId,
           aliases: row.aliases.slice(0, 2), omittedAliases: row.omittedAliases + Math.max(0, row.aliases.length - 2),
@@ -1275,6 +1391,17 @@ function parseInspectRequest(view, args, context) {
     }
     else if (kind === "ship" && facet === "captain-timeline" && id) {
       data = captainOrderTimeline(view, ship(), context.command || view.source.ownPending || {});
+    }
+    else if (kind === "ship" && facet === "doctrine") {
+      if (!id) data = view.own.map(s => ({ shipId: s.id, inspect: { kind, id: s.id, facet } }));
+      else {
+        const s = ship(), state = s.doctrineState ?? s.captain?.doctrineState;
+        const trace = s.captain?.trace || s.captainTrace;
+        data = [...(trace?.entries || []).filter(e => e.source === "doctrine:log").map(doctrineLogRow).reverse(),
+          ...deps.CaptainOrders.doctrineSummaries(s.captain?.program || view.source.standingOrders, state)
+            .map(doctrine => ({ record: "installed-doctrine", ...doctrine })),
+          { record: "trace-coverage", omittedTraceEntries: trace?.omitted || 0 }];
+      }
     }
     else if (kind === "ship" && facet === "jamming") {
       data = ctx.jammingSummary(view, ship(), context.command || view.source.ownPending);
@@ -1332,16 +1459,23 @@ function parseInspectRequest(view, args, context) {
       data.omitted = Math.max(0, all.length - end);
       data.next = end < all.length ? { kind, ...(id ? { id } : {}), facet, cursor: end, snapshotId: ctx.snapshot(view) } : null;
     }
+    else if (kind === "ship" && facet === "cues") {
+      data = (id ? [ship()] : view.own.filter(s => s.alive !== false)).map(s => ctx.cueCard(view, s))
+        .filter(row => id || row.sensor.length || row.laser.length);
+    }
     else if (kind === "ship" && facet === "sensing") {
       const all = (id ? [ship()] : view.own.filter(s => s.alive !== false)).flatMap(s =>
         ctx.sensingDiagnostics(view, s));
       data = { at: view.time, rows: [], total: all.length, omitted: all.length - cursor,
-        explicitCues: all.filter(row => row.mode === "track" && row.cue).length,
+        explicitCues: all.filter(row => row.authoredCue).length,
         meaning: "Live sensor hardware and own settings, including uncued, automatic, passive and off modes. Explicit track cues add conditional SNR/uncertainty diagnostics; missing measurements are unknown." };
       // Own-group bearing coverage (own settings only); a named hull reports its own group.
       if (!cursor) {
-        const coverage = ctx.sensorCoverage(view);
-        data.coverage = { ...coverage, rows: id ? coverage.rows.filter(r => r.shipIds.includes(id)) : coverage.rows,
+        const receiverHealth = s => s.sensorHealth && { ...s.sensorHealth, anomalies: ctx.sensorTrustAnomalies(s, view) };
+        data.sensorHealth = id ? receiverHealth(ship()) : view.own
+          .filter(s => s.alive !== false && s.sensorHealth && s.inventory?.some(m => m.type === "sensor" && m.hp > 0))
+          .map(s => ({ shipId: s.id, ...receiverHealth(s) }));
+        data.coverage = { ...ctx.sensorCoverage(view, { shipId: id ?? undefined }),
           ...(view.scope === "receiver" ? { scope: "own hull only; allied sensor settings are not delivered" } : {}) };
       }
       let end = cursor;
@@ -1356,6 +1490,19 @@ function parseInspectRequest(view, args, context) {
     else return { handled: false };
     return { handled: true, data, comparison, grouped, payloadAssessment };
   }
+  function effectiveWriters(ship, time) {
+    const Commands = deps.Commands, writers = { flight: Commands.ownerLabel(ship.flightOwner) };
+    for (const type of ["shield", "sensor", "laser"]) {
+      const owners = new Set();
+      for (const m of ship.inventory || []) if (m.type === type && m.hp > 0) {
+        for (const field of Object.keys(Commands.moduleSettings(ship, m)))
+          owners.add(Commands.ownerLabel(Commands.moduleOwner(ship, m, field, null, time)));
+      }
+      writers[type] = owners.size < 2 ? owners.values().next().value ?? null :
+        { writers: [...owners].slice(0, 4), omitted: Math.max(0, owners.size - 4) };
+    }
+    return writers;
+  }
   function inspectUnitFacet(view, req, ship, context) {
     const { args, kind, cursor, requestedFacet, facet, id, addressedReceiver, currentDraft, draftFacet, filter, contactReceiver } = req;
     let data, comparison, grouped, payloadAssessment;
@@ -1366,7 +1513,7 @@ function parseInspectRequest(view, args, context) {
         if (kind === "ship") {
           const own = ctx.captainOwnState({ ...view, own: [s] });
           Object.assign(row, { posKm: own.positionKm, velKmS: own.velocityKmS, hp: [own.hp, own.maxHp],
-            cargo: ctx.captureSlots(view, s).loaded, task: deps.Commands.taskSummary(s, view.time).task });
+            cargo: ctx.captureSlots(view, s).loaded, task: deps.Commands.taskSummary(s, view.time, view).task });
         } else if (kind === "flight") {
           const leg = ctx.active(s);
           Object.assign(row, { mode: leg.mode, targetId: leg.bodyId ?? leg.shipId ?? leg.contactId ?? null,
@@ -1481,7 +1628,16 @@ function parseInspectRequest(view, args, context) {
       if (facet === "summary") {
         const own = ctx.captainOwnState({ ...view, own: [ship()] });
         Object.assign(data, { posKm: own.positionKm, velKmS: own.velocityKmS, hp: [own.hp, own.maxHp],
-          task: deps.Commands.taskSummary(ship(), view.time).task });
+          task: deps.Commands.taskSummary(ship(), view.time, view).task });
+      }
+      if (["summary", "full"].includes(facet)) {
+        const s = ship(), program = view.scope === "receiver" ? view.source.standingOrders : s.captain?.program;
+        data.effectiveWriters = effectiveWriters(s, view.time);
+        const deceivers = ctx.effectiveDeceivers(view, s);
+        if (deceivers.length) data.effectiveDeceivers = deceivers;
+        data.captainFlightLocked = deps.Commands.captainFlightLocked(s, view.time);
+        const doctrines = deps.CaptainOrders.doctrineSummaries(program, s.doctrineState ?? s.captain?.doctrineState);
+        if (doctrines.length) data.doctrines = doctrines;
       }
     }
     else if (kind === "flight" && facet === "routes") {
@@ -1492,6 +1648,8 @@ function parseInspectRequest(view, args, context) {
     else if (kind === "flight") {
       const selected = ship(), terminal = facet === "history" ? null : ctx.terminalReadiness(view, selected);
       data = facet === "history" ? selected.trail || [] : { flight: selected.flight, progress: selected.flightProgress ?? null,
+        effectiveWriters: effectiveWriters(selected, view.time),
+        captainFlightLocked: deps.Commands.captainFlightLocked(selected, view.time),
         recovery: selected.flightRecovery || selected.captain?.flightRecovery || null,
         status: ctx.flightStatus(selected, view.time), geometry: ctx.geometry(view, selected), goal: ctx.mission(view, selected).goal,
         operationReadiness: selected.operationReadiness ?? null,
@@ -1509,7 +1667,13 @@ function parseInspectRequest(view, args, context) {
       const owner = view.own.find(s => s.id === id || s.inventory?.some(m => m.id === id));
       if (!owner) throw ctx.error("id", "Choose a visible own ship or physical module ID.",
         view.own.flatMap(s => [s.id, ...(s.inventory || []).map(m => m.id)]));
-      data = owner.id === id ? owner.inventory || [] : { shipId: owner.id, module: owner.inventory.find(m => m.id === id) };
+      const deceivers = ctx.effectiveDeceivers(view, owner);
+      const moduleRow = m => {
+        const effectiveDeceiver = deceivers.find(row => row.moduleId === m.id);
+        return effectiveDeceiver ? { ...m, effectiveDeceiver } : m;
+      };
+      data = owner.id === id ? (owner.inventory || []).map(moduleRow) :
+        { shipId: owner.id, module: moduleRow(owner.inventory.find(m => m.id === id)) };
     }
     else if (["orders", "officers"].includes(kind) && facet === "defence") data = defenceTable(view, ship(), context.command || view.source.ownPending);
     else if (["orders", "officers"].includes(kind) && facet === "schedules") data = effectiveSchedules(view, ship(), context.command || view.source.ownPending);
@@ -1525,14 +1689,24 @@ function parseInspectRequest(view, args, context) {
         columns: ["moduleId", "type", "effective", "writer", "shadows", "conditional", "blocked"] };
       overview.mustSee = table.notices.slice(0, 3).map(n => ctx.pick(n, ["code", "moduleIds", "responseId", "reason", "field", "recovery"]));
       overview.omittedNotices = Math.max(0, table.notices.length - 3);
-      data = [overview, ...table.rows.map(row => ({ record: "module-table", ...row })),
+      data = [overview, ...table.rows.map(row => {
+        const { targetId, targetIds } = row.effective;
+        const staleCues = [...new Set([targetId, ...(targetIds || [])])].flatMap(id => {
+          const c = id && ctx.canonicalContact(view, id, projected.id);
+          if (!c || !deps.Targeting.expired(c, view.time)) return [];
+          const field = targetIds?.includes(id) ? "targetIds" : "targetId";
+          return [{ targetId: id, localId: c.id, cueStatus: "stale-pinned", evidenceAgeSeconds: ctx.contactAge(view, c),
+            effectiveWriter: typeof row.writer === "string" ? row.writer : row.writer[field] }];
+        });
+        return { record: "module-table", ...row, ...(staleCues.length ? { staleCues } : {}) };
+      }),
         ...deps.Commands.effectiveOrderDiff(projected, { patch, program, time: view.time }).filter(r => !["module", "hull"].includes(r.record)),
         ...effectiveSchedules(view, ship(), { groups: [{ ...(patch || {}), shipIds: [ship().id] }] }).filter(r => r.record === "restoration")];
     }
     else if (kind === "orders") data = { effectiveOrders: deps.Commands.effectiveOrderTable(ship(), {
       patch: defencePatch(ship(), context.command || view.source.ownPending),
       program: ctx.stagedProgram(ship(), (context.command || view.source.ownPending)?.groups || []), time: view.time }),
-      ...ctx.pick(ship(), ["flight", "systems", "damageResponse", "captain"]),
+      ...ctx.pick(ship(), ["flight", "systems", "docking", "captain"]),
       moduleOrders: (() => { const groups = ((context.command || view.source.ownPending)?.groups || []).filter(g => g.shipIds?.includes(ship().id));
         return deps.Commands.moduleOrderPreview(ship(), groups.at(-1) || null, ctx.stagedProgram(ship(), groups)); })(),
       shieldTimeline: ctx.shieldTimeline({ ...view, own: [ship()] }, context.command || view.source.ownPending || {})[0] ?? null };
@@ -1587,10 +1761,12 @@ function parseInspectRequest(view, args, context) {
                 const program = ctx.draftedCaptain(subject, command, view.time)?.program || installed;
                 const policy = ctx.captainPolicyProbe(view, subject, program, authored, command, fleet, unavailable);
                 const { packet, review, patch } = policy;
+                const effectivePreview = deps.CaptainOrders.effectivePreview(program, subject, patch);
                 return facet === "rehearsal" ? (() => {
                   const forecast = ctx.officerFlightForecast(subject, program, policy);
                   const apertures = ctx.sensorApertures(view, subject, { groups: patch ? [patch] : [] });
                   return { status: patch ? "draft-not-installed" : "installed", pure: true,
+                    ...effectivePreview,
                     effective: deps.Commands.effectivePolicy(subject, { program, patch, time: view.time }),
                     authority: program?.authority,
                     responses: deps.CaptainOrders.rehearse(program, packet, review),
@@ -1618,14 +1794,19 @@ function parseInspectRequest(view, args, context) {
                         { status: "server-preview-required", recovery: "Use the server rehearsal for receiver-local physical return forecasts." },
                     ...(forecast ? { control: forecast.control, hazards: forecast.hazards, latency: forecast.latency } : {}) };
                 })() :
-                  { status: draft ? "draft-not-installed" : "installed", ...ctx.captainPolicyCard(view, subject, program, authored, policy) };
+                  { status: draft ? "draft-not-installed" : "installed",
+                    ...(effectivePreview.conflicts.length ? effectivePreview : {}),
+                    ...ctx.captainPolicyCard(view, subject, program, authored, policy),
+                    ...(program?.watch && program.mode !== "hold" ? {
+                      md1Budget: effectiveMd1Policy(program, subject.captain?.md1Budget?.limit ??
+                        view.source.captainTask?.md1Budget?.limit ?? subject.captainMd1Budget?.limit) } : {}) };
               })() : facet === "policy-detail" ? (() => {
                 const installed = view.scope === "receiver" ? view.source.standingOrders : s.captain?.program;
                 const authored = view.scope === "receiver" ? view.source.fleetDirective?.program : s.captain?.fleetDirective?.program;
                 const command = context.command || view.source.ownPending;
                 const next = ctx.draftedCaptain(s, command, view.time);
                 const draft = next?.policyChanged || next?.briefingStaged ? next.program : null;
-                const patch = command?.groups?.find(g => g.shipIds?.includes(s.id));
+                const patch = command?.groups?.some(g => g.shipIds?.includes(s.id)) ? defencePatch(s, command) : undefined;
                 const program = draft || installed, contacts = [...view.contacts.filter(c => view.scope === "receiver" || c.ownerId === s.id),
                   ...Object.values(s.receivedIntel?.contacts || {})];
                 const bound = program?.watch && deps.CaptainOrders?.bindActions(program, { time: view.time,
@@ -1634,12 +1815,24 @@ function parseInspectRequest(view, args, context) {
                 const readiness = bound ? { basis: "receiver-local hooks; physical gates rechecked at execution",
                   boundOptions: bound.actions.length, omitted: bound.omitted,
                   ...(bound.actions.length ? {} : { reason: "No executable watch option until its missing receiver-local hooks or physical gates are available." }) } : null;
-                return { effective: { ...deps.Commands.effectivePolicy(s, { program, patch, time: view.time }),
+                return { ...deps.CaptainOrders.effectivePreview(program, s, patch),
+                  effective: { ...deps.Commands.effectivePolicy(s, { program, patch, time: view.time }),
                   ...(readiness ? { watchReadiness: readiness } : {}) },
                   installed: ctx.resolvedPolicy(s, installed, authored || installed, "installed"),
                   draft: draft ? ctx.resolvedPolicy(s, draft, next.directive.program,
                     next.policyChanged ? "draft-not-installed" : view.source.submitted ? "sealed" : "staged") : null };
-              })() : facet === "summary" ? ctx.captainStatus(s, context.command || view.source.ownPending, true) : { ...s.captain, routing: s.officerRouting };
+              })() : facet === "summary" ? ctx.captainStatus(view, s, context.command || view.source.ownPending, true) : { ...s.captain, routing: s.officerRouting };
+      if (["summary", "full", "policy", "policy-detail"].includes(facet)) {
+        const lastIntervention = deps.CaptainOrders.lastIntervention(s, view.source.turnReport);
+        const { program: proposedProgram, ...watchReview } = s.captain?.watchReview || {};
+        data = { ...data,
+          ...(facet !== "policy" ? { policyCard: data.policyCard || deps.CaptainOrders.compactPolicyCard(s.captain?.program ?? view.source.standingOrders, {
+            installed: true, compilation: s.captain?.compilation, conversation: s.officerRouting?.available?.conversation,
+            doctrineState: s.doctrineState ?? s.captain?.doctrineState }) } : {}),
+          ...(lastIntervention ? { lastIntervention } : {}),
+          ...(watchReview.status ? { watchReview: { ...watchReview,
+            ...(watchReview.status === "proposal" ? { proposedProgram: JSON.stringify(proposedProgram) } : {}) } } : {}) };
+      }
     }
     else return { handled: false };
     return { handled: true, data, comparison, grouped, payloadAssessment };
@@ -1647,7 +1840,16 @@ function parseInspectRequest(view, args, context) {
   function inspectWorldFacet(view, req, ship, context) {
     const { args, kind, cursor, requestedFacet, facet, id, addressedReceiver, currentDraft, draftFacet, filter, contactReceiver, operationWindow } = req;
     let data, comparison, grouped, payloadAssessment;
-    if (kind === "survey") {
+    if (kind === "wakes") {
+      if (view.scope !== "commander") throw ctx.error("kind", "Wake rules are private to the fleet commander.");
+      const { wakeRules, commandLimits } = view.source;
+      data = !wakeRules ? { available: false, reason: "Wake rules apply only in fixed planning." } : {
+        wakeRules: ctx.clone(wakeRules),
+        ...ctx.pick(commandLimits, ["midWindowWakesRemaining", "maxMidWindowWakes", "nextSyncAt"]),
+        maxRules: WakeRules.MAX_RULES, minSeverity: WakeRules.SEVERITIES,
+        catalog: WakeRules.catalog,
+      };
+    } else if (kind === "survey") {
       if (id && !view.bodies.some(b => b.id === id))
         throw ctx.error("id", "Choose a public body ID.", view.bodies.map(b => b.id));
       if (facet === "full" || facet === "history") data = id ? {
@@ -1677,11 +1879,11 @@ function parseInspectRequest(view, args, context) {
         const resolution = ctx.resolveReceiverContact(view, id, receiver.id, { localOnly: true });
         local = resolution.contact;
         const retry = { kind: "contact", shipId: receiver.id, facet: "addresses" };
-        if (resolution.via === "ambiguous-delivered-alias" || resolution.candidates.length > 1) {
+        if (resolution.ambiguous) {
           const failure = ctx.error("id", "The requested receiver address is ambiguous.",
             resolution.candidates.length ? resolution.candidates.slice(0, 8) : undefined);
           Object.assign(failure.issues[0], { code: "CONTACT_ADDRESS_AMBIGUOUS", receiverId: receiver.id,
-            omittedAlternatives: Math.max(0, resolution.candidates.length - 8), retry,
+            ...ctx.referenceDetails(resolution), retry,
             recovery: "Choose an exact local ID. Shared lineage does not identify a unique hypothesis." });
           throw failure;
         }
@@ -1697,13 +1899,17 @@ function parseInspectRequest(view, args, context) {
         }
         if (!local) {
           const failure = ctx.error("id", "The requested receiver holds no delivered contact for this address.");
-          Object.assign(failure.issues[0], { code: "CONTACT_ADDRESS_UNAVAILABLE", receiverId: receiver.id, retry,
+          Object.assign(failure.issues[0], { code: "CONTACT_ADDRESS_UNAVAILABLE", receiverId: receiver.id,
+            ...(addressedReceiver && addressedReceiver !== receiver.id ? { path: "shipId" } : {}),
+            ...ctx.referenceDetails(resolution), retry,
             recovery: "Inspect the requested receiver's own delivered addresses. An unavailable address is not evidence of absence." });
           throw failure;
         }
-      } else if (id && !ctx.fleetPicture(view).rows.some(g => g.id === id || g.members.some(c => c.id === id))) {
-        const failure = ctx.error("id", "No delivered contact resolves this address.");
-        Object.assign(failure.issues[0], { code: "CONTACT_ADDRESS_UNAVAILABLE",
+      } else if (id && !ctx.resolveReceiverContact(view, id).contact) {
+        const resolution = ctx.resolveReceiverContact(view, id);
+        const failure = ctx.error("id", "No unique delivered contact resolves this address.");
+        Object.assign(failure.issues[0], { code: resolution.ambiguous ? "CONTACT_ADDRESS_AMBIGUOUS" : "CONTACT_ADDRESS_UNAVAILABLE",
+          ...ctx.referenceDetails(resolution),
           retry: { kind: "contact", facet: "addresses" },
           recovery: "Inspect delivered addresses. An unavailable address is not evidence of absence." });
         throw failure;
@@ -1717,64 +1923,45 @@ function parseInspectRequest(view, args, context) {
     }
     else if (kind === "contact") {
       const picture = view.scope === "commander" ? ctx.fleetPicture(view) : null;
-      const groups = id ? picture?.rows.filter(g => g.id === id ||
-        id.startsWith("fleet:") && g.members.some(c => ctx.matchesContact(c, id))) : [];
-      const group = groups?.length ? { ...groups[0], members: [...new Set(groups.flatMap(g => g.members))] } : null;
       const stores = view.scope === "receiver" ? [view.source.intelligence || {}] :
         view.own.map(s => s.receivedIntel || {});
-      const exact = id ? view.contacts.filter(c => c.id === id) : [];
-      let matches = exact.length ? exact : view.contacts.filter(c => !id || ctx.matchesContact(c, id) ||
-        stores.some((s, i) => s.contactAliases?.[id] === c.id &&
-          (view.scope === "receiver" || c.ownerId === view.own[i].id)) ||
-        c.aliases?.includes(id) || c.mergedFrom?.includes(id));
-      if (contactReceiver !== null) {
-        const receiver = view.own.find(s => s.id === contactReceiver);
-        if (!receiver) throw ctx.error("shipId", "For contacts, shipId names an own receiving hull.", view.own.map(s => s.id));
-        const owned = c => ctx.receiverHoldsContact(view, receiver, c);
-        if (id) {
-          const resolution = ctx.resolveReceiverContact(view, id, receiver.id);
-          if (resolution.candidates.length > 1) {
-            const failure = ctx.error("id", "Multiple delivered local hypotheses resolve this address.", resolution.candidates.slice(0, 8));
-            Object.assign(failure.issues[0], { code: "CONTACT_ADDRESS_AMBIGUOUS",
-              receiverId: receiver.id, omittedAlternatives: Math.max(0, resolution.candidates.length - 8),
-              recovery: "Choose an explicit receiver-local ID; shared lineage does not authenticate one target.",
-              retry: { kind: "contact", id, facet: "addresses" } });
-            throw failure;
-          }
-          const local = resolution.contact;
-          if (!local) {
-            const addresses = (group?.members || matches).map(c => `${c.ownerId ?? c.receiverId}:${c.id}`).slice(0, 8);
-            throw Object.assign(ctx.error("shipId", `Receiver ${receiver.id} holds no delivered address for ${id}.`), {
-              issues: [{ code: "CONTACT_ADDRESS_UNAVAILABLE", path: "shipId", message: `Receiver ${receiver.id} holds no delivered address for ${id}.`,
-                ...(addresses.length ? { alternatives: addresses } : {}),
-                recovery: group || matches.length ? `Omit shipId to inspect ${JSON.stringify(id)} as delivered, or use facet:'addresses' to list receiver-local IDs.` :
-                  "Inspect {kind:'contact'} without shipId for current fleet IDs." }] });
-          }
-          matches = [local];
-        } else matches = view.contacts.filter(owned);
-      }
-      if (id && !group && !matches.length) {
-        const failure = ctx.error("id", "No delivered contact resolves this address.", view.contacts.slice(0, 8).map(c => c.id));
-        Object.assign(failure.issues[0], { omittedAlternatives: Math.max(0, view.contacts.length - 8),
-          recovery: "Inspect {kind:'contact',facet:'lookup'} for current fleet/local links; use a returned receiver-qualified address. An unknown address is not evidence that a target was destroyed.",
-          retry: { kind: "contact", facet: "lookup" } });
+      const receiver = contactReceiver === null ? null : view.own.find(s => s.id === contactReceiver);
+      if (contactReceiver !== null && !receiver) throw ctx.error("shipId", "For contacts, shipId names an own receiving hull.", view.own.map(s => s.id));
+      const resolution = id ? ctx.resolveReceiverContact(view, id, contactReceiver) : null;
+      if (resolution && !resolution.contact && !(facet === "addresses" && resolution.entries.length)) {
+        const failure = ctx.error("id", resolution.ambiguous ? "Multiple delivered hypotheses resolve this address." :
+          (receiver && addressedReceiver && receiver.id !== addressedReceiver ?
+            "shipId conflicts with the receiver-qualified contact address; no shared delivered contact." :
+            "No delivered contact resolves this address."));
+        const details = ctx.referenceDetails(resolution);
+        Object.assign(failure.issues[0], { code: resolution.ambiguous ? "CONTACT_ADDRESS_AMBIGUOUS" : "CONTACT_ADDRESS_UNAVAILABLE",
+          ...details, alternatives: details.acceptedForms, recovery: "Choose an acceptedForms address or inspect contact facet:lookup.",
+          retry: { kind: "contact", facet: "lookup", ...(receiver ? { shipId: receiver.id } : {}) } });
         throw failure;
       }
-      const selected = group && contactReceiver === null ? group.members : matches;
+      const matches = resolution ? receiver && resolution.contact ? [resolution.contact] :
+        [...new Set(resolution.entries.map(row => row.contact))] :
+        receiver ? view.contacts.filter(c => ctx.receiverHoldsContact(view, receiver, c)) : view.contacts;
+      const fleetAddress = ctx.parseReference(id)?.scope === "fleet";
+      const group = resolution && !resolution.ambiguous && !receiver && fleetAddress && picture?.rows.find(g =>
+        g.id === id || g.members.length === matches.length && g.members.every(c => matches.includes(c)));
+      // A named fleet display group can be opened as a list of evidence, never
+      // as permission to select one of its unqualified members for orders.
+      const selected = group && !view.own.some(s => s.contactPictureOwnerId !== undefined) ? group.members : matches;
       data = facet === "addresses" ? selected.flatMap(c => {
-        const receivers = view.own.filter(s => (!contactReceiver || s.id === contactReceiver) &&
-          ctx.receiverHoldsContact(view, s, c)).map(s => s.id);
+        const receivers = resolution && !group ? resolution.entries.filter(row => row.contact === c).map(row => row.receiverId) :
+          view.own.filter(s => (!contactReceiver || s.id === contactReceiver) && ctx.receiverHoldsContact(view, s, c)).map(s => s.id);
         if (!receivers.length) receivers.push(null);
         return receivers.map(receiverId => ({ receiverId,
         contactId: c.id, status: ctx.contactState(view, c), evidenceAge: ctx.contactAge(view, c),
-        address: receiverId ? `receiver:${JSON.stringify([receiverId, c.id])}` : null,
+        address: receiverId ? ctx.referenceAddress("receiver", receiverId, c.id) : null,
         inspect: { kind: "contact", id: c.id, ...(receiverId ? { shipId: receiverId } : {}), facet: "full" },
         designationEligible: c.weaponEvidence?.designationEligible === true }));
       }) :
         facet === "lineage" ? selected.flatMap(c => ["lineage", "lineageOrigins", "aliases", "mergedFrom"].flatMap(collection =>
           (c[collection] || []).map((value, index) => ({ contactId: c.id, receiverId: c.ownerId ?? c.receiverId ?? null,
             collection, index, value })))) :
-        group && contactReceiver === null && facet === "full" ? group.members.map(c => ({ ...(ctx.originalContacts.get(c) || c),
+        group && contactReceiver === null && facet === "full" ? selected.map(c => ({ ...(ctx.originalContacts.get(c) || c),
           ...ctx.presentAge(ctx.originalContacts.get(c) || c, c), receiverId: c.ownerId ?? c.receiverId ?? null })) :
         group && contactReceiver === null ? [{ ...ctx.fleetContactRow(view, group, false, Infinity), ...(group.representative.kind === "bearing" ?
           { rangeDiagnosis: ctx.bearingRangeDiagnosis(view, group.representative, { includeRanging: true }) } : {}) }] :
@@ -1789,20 +1976,28 @@ function parseInspectRequest(view, args, context) {
             at: ctx.finite(ctx.measurementEpoch(c)) ? ctx.measurementEpoch(c) + 180 : null, evidenceRetained: true } } : {}) } : ctx.contactRow(view, c);
         const diagnosed = id && facet !== "full" && c.kind === "bearing" ?
           { ...row, rangeDiagnosis: ctx.bearingRangeDiagnosis(view, c, { includeRanging: true }) } : row;
-        if (facet === "full" && contactReceiver !== null && view.scope === "commander" &&
-            (c.ownerId ?? c.receiverId) !== contactReceiver) diagnosed.receiverId = contactReceiver;
+        if (facet === "full" && contactReceiver !== null &&
+            (c.ownerId ?? c.receiverId) !== contactReceiver) {
+          diagnosed.ownerId = diagnosed.receiverId = contactReceiver;
+          delete diagnosed.fireControl;
+        }
         return id && c.id !== id ? { ...diagnosed, resolution: { code: "CONTACT_ALIAS_RESOLVED", from: id, to: c.id,
           ...(contactReceiver !== null ? { receiverId: contactReceiver } : {}) } } : diagnosed;
       });
       if (facet === "history") data.push(...stores.flatMap(s => Object.values(s.retiredContacts || {}))
         .filter(c => !id || c.id === id || matches.some(m => m.id === c.supersededBy))
         .map(c => ({ ...c, status: "retired" })));
+      if (facet === "full" || facet === "history") for (const row of data) {
+        const crossFix = ctx.projectedCrossFix(row);
+        if (crossFix) row.crossFix = crossFix;
+        if (row.status !== "retired" && (row.stale || row.sweptClear) && !row.pinnedBy) row.pinnedBy = ctx.contactPins(view, row);
+      }
       if (facet === "full") {
         const risks = ctx.payloadHypotheses(view);
         data = data.map(row => {
           const c = selected.find(c => c.id === row.id && (c.ownerId ?? c.receiverId) === (row.ownerId ?? row.receiverId));
           const risk = risks.find(r => r.contactId === row.id);
-          return { ...row, ...(c?.crossFix ? { rangeQualification: ctx.passiveRangeQualification(view, c) } : {}),
+          return { ...row, ...(c && row.crossFix ? { rangeQualification: ctx.passiveRangeQualification(view, c) } : {}),
             ...(risk ? { payloadRisk: { status: risk.status, detail: { kind: "contact", id: row.id, shipId: risk.receiverId, facet: "payload-risk" } } } : {}) };
         });
       }
@@ -1877,7 +2072,8 @@ function parseInspectRequest(view, args, context) {
         facet === "groups" ? id ? board.hullGroups.find(g => g.id === id)?.ships : board.hullGroups :
         id ? board.sites.find(s => s.bodyId === id) : board;
       if (id && !data) throw ctx.error("id", "Choose a public site or own hull-group ID.", [...board.sites.map(s => s.bodyId), ...board.hullGroups.map(g => g.id)]);
-      if (!id && !["groups", "threats"].includes(facet)) data = { ...board,
+      if (!id && !["groups", "threats"].includes(facet)) data = {
+        ...(view.source.phase === "planning" ? { overview: ctx.strategicOverview(view, context) } : {}), ...board,
         sites: board.sites.map(site => ({ ...site, enemyEvidence: site.enemyEvidence.slice(0, 2),
           ownTasks: site.ownTasks.slice(0, 4), ownCargo: site.ownCargo.slice(0, 4), ownLosses: site.ownLosses.slice(0, 4),
           omitted: { enemyEvidence: Math.max(0, site.enemyEvidence.length - 2),
@@ -1902,7 +2098,7 @@ function parseInspectRequest(view, args, context) {
     else if (kind === "rules") data = facet === "summary" && !id ? {
       topics: ctx.topics, next: { tool: "get_rules", arguments: { topic: "basics" } },
       facets: { tool: "inspect", arguments: { kind: "rules", facet: "facets" } } } : facet === "facets" ? Object.fromEntries(
-      Object.entries(ctx.kindFacets).filter(([kind]) => view.scope === "commander" || kind !== "board")
+      Object.entries(ctx.kindFacets).filter(([kind]) => view.scope === "commander" || ctx.receiverKinds.includes(kind))
         .map(([kind, values]) => [kind, values.filter(f => view.scope !== "receiver" || ctx.receiverFacets.includes(f))])) :
       rules(view, id || "basics");
     else return { handled: false };
@@ -1958,7 +2154,7 @@ function parseInspectRequest(view, args, context) {
     }
     if (kind === "evidence" && facet === "full") data = agentEvidence(data);
     const response = { schemaVersion: 1, snapshotId: ctx.snapshot(view), kind, ...(id ? { id } : {}), facet,
-      ...(addressedReceiver ? { address: { requestedId: args.id, receiverId: addressedReceiver, requestedLocalId: id } } : {}),
+      ...(addressedReceiver ? { address: { requestedId: args.id, receiverId: addressedReceiver, requestedLocalId: ctx.parseReference(id).localId } } : {}),
       ...(facet !== requestedFacet ? { facetAlias: { requested: requestedFacet, used: facet } } : {}), data: data ?? null };
     if (kind === "officers" && facet === "current") {
       response.columns = officerCurrentColumns; response.at = view.time;
@@ -1980,7 +2176,7 @@ function parseInspectRequest(view, args, context) {
     }
     if (kind === "officers" && facet === "trace") {
       response.current = { kind, id, facet: "current", snapshotId: ctx.snapshot(view) };
-      response.history = { kind, id, facet, cursor: Math.max(0, data.findIndex(r => r.record === "transition")), snapshotId: ctx.snapshot(view) };
+      response.history = { kind, id, facet, cursor: Math.max(0, data.findIndex(r => ["transition", "doctrine-log"].includes(r.record))), snapshotId: ctx.snapshot(view) };
     }
     if (kind === "contact" && view.scope === "commander") {
       response.counts = ctx.fleetPicture(view).counts;
@@ -2019,7 +2215,7 @@ function parseInspectRequest(view, args, context) {
       const items = []; let next = cursor;
       while (next < data.length && items.length < (facet === "routes" ? 3 : grouped ? 8 : 16)) {
         items.push(data[next]);
-        if ((["schedules", "defence", "defense", "departure", "effective-orders", "trace", "captain-timeline", "effective-captain", "current", "lookup", "picture", "apertures", "noise"].includes(facet) ? ctx.bytes(items) > (facet === "picture" ? 2400 : 2800) :
+        if ((["schedules", "defence", "defense", "departure", "effective-orders", "trace", "doctrine", "captain-timeline", "effective-captain", "current", "lookup", "picture", "apertures", "noise", "cues"].includes(facet) ? ctx.bytes(items) > (facet === "picture" ? 2400 : 2800) :
           kind === "changes" ? ctx.bytes(items) > 10000 : JSON.stringify(items).length > 10000) && items.length > 1) { items.pop(); break; }
         next++;
       }
@@ -2027,7 +2223,7 @@ function parseInspectRequest(view, args, context) {
       if (kind === "events" || kind === "changes") response.omitted = Math.max(0, data.length - next);
       response.next = next < data.length ? { kind, ...(id ? { id } : {}), facet, cursor: next, ...filter,
         ...(facet === "routes" ? { bodyId: args.bodyId || ctx.active(ship()).bodyId, snapshotId: ctx.snapshot(view) } : {}),
-        ...(kind === "events" || kind === "changes" || kind === "board" || kind === "contact" || ["schedules", "defence", "defense", "departure", "effective-orders", "trace", "captain-timeline", "effective-captain", "current", "noise"].includes(facet) ? { snapshotId: ctx.snapshot(view) } : {}),
+        ...(kind === "events" || kind === "changes" || kind === "board" || kind === "contact" || ["schedules", "defence", "defense", "departure", "effective-orders", "trace", "doctrine", "captain-timeline", "effective-captain", "current", "noise", "cues"].includes(facet) ? { snapshotId: ctx.snapshot(view) } : {}),
         ...(contactReceiver ? { shipId: contactReceiver } : {}),
         ...(draftFacet && currentDraft?.hash ? { draftHash: currentDraft.hash } : {}),
         ...(kind === "changes" && comparison.baselineId ? { baselineId: comparison.baselineId } : {}) } : null;
@@ -2054,6 +2250,28 @@ function parseInspectRequest(view, args, context) {
   function inspect(view, args = {}, context = {}) {
     const req = parseInspectRequest(view, args, context);
     const { id } = req;
+    if (req.kind === "squadron") {
+      const active = view.source.squadrons || [];
+      const staged = (context.command ?? view.source.ownPending)?.squadrons || [];
+      const mutationId = row => row.createId ?? row.id ?? row.squadron?.id;
+      const snapshotId = ctx.snapshot(view), base = { kind: "squadron", facet: req.facet, snapshotId };
+      if (id !== undefined) {
+        const installed = active.find(row => row.id === id);
+        const draft = staged.filter(row => mutationId(row) === id);
+        if (!installed && !draft.length) throw ctx.error("id", "Choose an installed or staged own squadron ID.");
+        return { ...base, id, data: { active: installed ?? null, staged: draft } };
+      }
+      const rows = [...active.map(({ id, name, leaderId, activePhase, enabled, members, status, blocks }) =>
+        ({ id, name, leaderId, activePhase, enabled, memberCount: members.length,
+          ...(blocks?.some(b => b.type === "custom") ? { customBlocks: blocks.filter(b => b.type === "custom")
+            .map(b => ({ id: b.id, name: b.params.name, config: b.params.config })), customErrors: status?.customErrors } : {}),
+          ...(status?.escalationHold ? { escalationHold: status.escalationHold } : {}) })),
+      ...staged.map(row => ({ id: mutationId(row), op: row.op ?? row.kind, name: row.name ?? row.squadron?.name,
+        phase: row.phase ?? row.activePhase ?? row.squadron?.activePhase }))];
+      const next = req.cursor + 8;
+      return { ...base, data: { activeCount: active.length, stagedCount: staged.length, rows: rows.slice(req.cursor, next) },
+        next: next < rows.length ? { ...base, cursor: next } : null };
+    }
     const ship = () => {
       const value = view.own.find(s => s.id === id);
       if (!value && view.scope === "commander" && view.source.phase === "deployment") {

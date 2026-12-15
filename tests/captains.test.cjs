@@ -1,15 +1,16 @@
 "use strict";
+const { replaceDeliveredContacts } = require("./helpers/delivered-contact.cjs");
 const test = require("node:test"), assert = require("node:assert/strict");
 const S = require("../system-model.js"), C = require("../captain-model.js");
 const P = require("../captain-strategies.cjs"), B = require("../system-battle.js");
 const Orders = require("../captain-orders.js");
 
-function world() {
-  const w = S.create(1573, 12, { rulesVersion: 19, decisionCadence: "fixed-planning" });
+function world(modules = { drive: 2, capture: 1, sensor: 1, laser: 1 }) {
+  const w = S.create(1573, 12, { rulesVersion: 21, decisionCadence: "fixed-planning" });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.ships = plan.ships.slice(0, 1); plan.speed = 0;
-    plan.ships[0].modules = { drive: 2, capture: 1, sensor: 1, laser: 1 };
+    plan.ships[0].modules = { ...modules };
     plan.ships[0].systems.laser.enabled = false;
     S.deploy(w, side, plan);
   }
@@ -32,10 +33,10 @@ test("captain observations share immutable public gateway geometry without cachi
 });
 test("captain publications detach mutable hull/contact state and retain copy-on-write trace epochs", async () => {
   const w = world(), ship = w.ships[0], r = runtime();
-  w.intel.a.contacts = [{ id: "local", ownerId: ship.id, kind: "track", epoch: 0, x: 100, y: 100, vx: 0, vy: 0,
-    covariance: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]] }];
+  replaceDeliveredContacts(w, "a", [{ id: "local", ownerId: ship.id, kind: "track", epoch: 0, x: 100, y: 100, vx: 0, vy: 0,
+    covariance: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]] }]);
   const view = C.observation(w, S, ship);
-  view.contacts[0].covariance[0][0] = 99;
+  assert.throws(() => { view.contacts[0].covariance[0][0] = 99; }, TypeError);
   view.own.inventory[0].hp = 0;
   assert.equal(w.intel.a.contacts[0].covariance[0][0], 1);
   assert.ok(ship.inventory[0].hp > 0);
@@ -158,6 +159,40 @@ test("action templates bind finite receiver-local hooks, audit omissions and pre
   const unpowered = { ...p, own: { ...p.own, inventory: p.own.inventory.map(m => m.type === "drive" ? { ...m, hp: 0 } : m) } };
   assert.equal(Orders.bindActions(program, unpowered, () => {}).actions.length, 0);
 });
+test("tactical watch protects own lasers, keeps passive coverage wide, and can release a fire hold", () => {
+  const w = world({ drive: 2, capture: 1, sensor: 1, laser: 1, shield: 1, deceiver: 1 }), ship = w.ships[0];
+  const setup = { systems: { laser: { enabled: true, mode: "fixed", heading: 1 },
+    sensor: { mode: "fixed", width: .7, active: true } } };
+  const apply = orders => S.applyCommands(w, "a", { groups: [{ shipIds: [ship.id], ...orders }] }, { assess: false });
+  apply(setup);
+  const config = { prefix: "watch", systems: ["shield", "sensor", "deceiver", "laser"], evade: true, target: true };
+  const options = Orders.tacticalOptions(ship, config);
+  const program = Orders.compile({ orders: "Keep station and manage emissions.", options }, ship);
+  const bind = () => {
+    const packet = { ...C.observation(w, S, ship), standingOrders: program };
+    return Orders.bindActions(program, packet, orders => C.authorize({ kind: "propose", orders }, packet)).actions;
+  };
+  const select = name => bind().find(option => option.target === `watch-${name}`);
+  apply(select("steady").decision.orders);
+  assert.equal(ship.systems.shield.strategy, "sync-open");
+  assert.equal(ship.systems.shield.syncSystem, "laser");
+  apply(select("passive").decision.orders);
+  assert.equal(ship.systems.sensor.mode, "fixed");
+  assert.equal(ship.systems.sensor.width, Math.PI * 2);
+  assert.equal(ship.systems.sensor.active, false);
+  assert.equal(ship.systems.sensor.targetId, null);
+  const hold = select("hold-fire");
+  apply(hold.decision.orders);
+  assert.equal(ship.systems.laser.enabled, false);
+  const release = select("weapons-free");
+  assert.equal(release.axis, hold.axis);
+  apply(release.decision.orders);
+  assert.equal(ship.systems.laser.enabled, true);
+  assert.equal(ship.systems.laser.mode, "fixed");
+  assert.equal(ship.systems.laser.heading, 1);
+  const unarmed = { ...ship, inventory: ship.inventory.filter(m => m.type !== "laser") };
+  assert.equal(Orders.tacticalOptions(unarmed, config).find(o => o.id === "watch-steady").change.systems.shield.strategy, "steady");
+});
 test("structured wakes use own telemetry and delivered ranged evidence, with dwell, coalescing and rearming", () => {
   const own = { id: "own", layer: 0, x: 0, y: 0, inventory: [
     { id: "drive", type: "drive", hp: 10, maxHp: 10 }, { id: "shield", type: "shield", hp: 10, maxHp: 10, shieldCharge: 20, shieldCapacity: 100 }] };
@@ -187,7 +222,7 @@ test("each action family binds patches accepted by ordinary receiver-local engin
   const p = C.observation(w, S, ship);
   p.contacts = [{ id: "received-target", kind: "track", layer: 0, x: ship.x + 10000, y: ship.y,
     vx: 0, vy: 0, epoch: 0, deliveredAt: 0, fireControl: { eligible: true, reasons: [] } }];
-  w.intel.a.contacts = p.contacts.map(c => ({ ...c, ownerId: ship.id }));
+  replaceDeliveredContacts(w, "a", p.contacts.map(c => ({ ...c, ownerId: ship.id })));
   p.intelligence.friendly = [{ id: "received-friendly", layer: 0, x: ship.x + 2000, y: ship.y, vx: 0, vy: 0, epoch: 0 }];
   p.own.incomingBeams = { groups: [{ bearing: .25, lastAt: 0 }] };
   p.fleetDirective = { flight: { mode: "capture", bodyId: body.id } };
@@ -202,11 +237,16 @@ test("each action family binds patches accepted by ordinary receiver-local engin
     { verb: "point", system: "shield", target: "bearing:incoming" },
   ];
   for (const action of actions) {
+    const activeFlight = p.own.flight, laserWasEnabled = p.own.systems.laser.enabled;
+    if (action.verb === "abandon-capture") p.own.flight = { mode: "capture", bodyId: body.id };
+    if (action.verb === "hold-fire") p.own.systems.laser.enabled = true;
     p.standingOrders = Orders.compile({ orders: "Use only delivered navigation and authorized hardware.",
       points: [{ id: "safe", name: "Safe", layer: 0, x: ship.x + 3000, y: ship.y, vx: 0, vy: 0 }],
       options: [{ id: "act", label: action.verb, chooseWhen: "Commander criterion", action }] }, ship);
     C.validateProgram(p.standingOrders);
     const bound = Orders.bindActions(p.standingOrders, p, orders => C.authorize({ kind: "propose", orders }, p));
+    p.own.flight = activeFlight;
+    p.own.systems.laser.enabled = laserWasEnabled;
     assert.deepEqual(bound.omitted, [], JSON.stringify(action));
     assert.equal(bound.actions.length, 1, JSON.stringify(action));
     assert.doesNotThrow(() => S.validateCommands(w, "a",
@@ -226,8 +266,9 @@ test("each action family binds patches accepted by ordinary receiver-local engin
       preset === "evade-and-return" ? { trigger: "incoming-beams", allowFlightChange: true, budget: {
       maxBurnSeconds: 8, maxPower: 1, maxAwaySeconds: 120, maxCouplingLossSeconds: 0,
       maxObjectiveDelaySeconds: 120, maxDisplacementKm: 500, maxHeat: 1, minClearanceKm: 10 } } :
-      ["evade-on-fire", "depletion-under-fire"].includes(preset) ? { allowFlightChange: true } : preset === "hold-station" ? { bodyId: body.id, offset: { x: 200, y: 0 } } :
-      preset === "excavate-under-fire" ? { bodyId: body.id } : ["evade-and-shield", "shield-on-fire", "hold-site", "mutual-aid"].includes(preset) ? {} : preset === "escort" ? { friendlyId: "received-friendly" } :
+      ["evade-on-fire", "withdraw-on-fire", "depletion-under-fire"].includes(preset) ? { allowFlightChange: true } :
+      preset === "escape-on-pickup" ? {} : preset === "hold-station" ? { bodyId: body.id, offset: { x: 200, y: 0 } } :
+      preset === "excavate-under-fire" ? { bodyId: body.id } : ["evade-and-shield", "shield-on-fire", "hold-site", "mutual-aid", "extractor-evac", "armed-escort"].includes(preset) ? {} : preset === "escort" ? { friendlyId: "received-friendly" } :
       preset === "strike" ? { contactId: "received-target" } : { point: { x: ship.x + 3000, y: ship.y, vx: 0, vy: 0, layer: 0 } };
     if (["evade-and-shield", "sustained-cover"].includes(preset)) params.allowFlightChange = true;
     if (["escort", "strike", "picket"].includes(preset)) params.threatRangeKm = 20000;
@@ -251,6 +292,12 @@ test("watch validation identifies option and exact illegal event fields", () => 
   const w = world(), ship = w.ships[0];
   assert.throws(() => S.validateCommands(w, "a", { groups: [{ shipIds: [ship.id], captain: p }] }),
     error => error.issues.some(issue => issue.path.endsWith(".captain.watch.escalations[0].when")));
+  p.watch.escalations = [];
+  p.watch.options = Array.from({ length: 7 }, (_, i) => ({ id: `look-${i}`, axis: `axis-${i}`, label: "Look",
+    chooseWhen: "Ranging is needed.", action: { verb: "sensor", mode: "auto" } }));
+  assert.throws(() => C.validateProgram(p), error => error.field === "watch.options" && /six decision axes/.test(error.message));
+  p.watch.options = [{ ...p.watch.options[0], axis: "escalate" }];
+  assert.throws(() => C.validateProgram(p), error => error.field === "watch.options[0].axis");
 });
 
 test("prepared responses apply once per material event without renewing continuation consent", async () => {
@@ -320,10 +367,10 @@ test("captain packets and tool forecasts cannot use hidden or fleet-wide knowled
   C.assign(a, { ...C.standingOrders(), authority: { flightModes: ["coast"], systems: [] } });
   const c = { id: "local", ownerId: a.id, layer: a.layer, kind: "track", x: 100, y: 10,
     vx: 0, vy: 0, epoch: 0, deliveredAt: 0, observations: 2 };
-  w.intel.a.contacts.push(c);
+  replaceDeliveredContacts(w, "a", [...w.intel.a.contacts, c]);
   const hidden = S.clone(w);
   hidden.ships[1].x += 99999;
-  hidden.intel.a.contacts.push({ ...c, id: "remote-secret", ownerId: "a-remote" });
+  replaceDeliveredContacts(hidden, "a", [...hidden.intel.a.contacts, { ...c, id: "remote-secret", ownerId: "a-remote" }]);
   hidden.intel.a.fix = { kind: "mobile", x: 87654321, y: 0, vx: 0, vy: 0, epoch: 0 };
   hidden.relics.forEach(r => { r.bodyId = "hidden-body"; });
   const outputs = [];
@@ -344,12 +391,15 @@ test("committed retrieval captains can forecast and apply responses with private
   Object.assign(a, { layer: 0, x: pose.x + body.radius + 80, y: pose.y,
     vx: pose.vx, vy: pose.vy + Math.sqrt(body.mu / (body.radius + 80)) });
   w.intel.a.bodyEvidence = { [bodyId]: { bodyId, status: "surveyed", epoch: 0 } };
+  const Fleet = require("../fleet-intelligence.js");
+  Fleet.settleBubbles(w);
+  Fleet.ensureSurvey(a).bodyEvidence = S.clone(w.intel.a.bodyEvidence);
   S.applyCommands(w, "a", { groups: [{ shipIds: [a.id], flight: { mode: "capture", bodyId } }] });
   assert.equal(a.captureTarget.status, "committed");
   const orders = { systems: { laser: { enabled: true } } };
   C.assign(a, { ...C.standingOrders(), authority: { flightModes: [], systems: ["laser"] },
     responses: [response("orders", orders)] });
-  const initial = S.clone(w), intelBefore = C.hash(w.intel);
+  const initial = structuredClone(w), intelBefore = C.hash(w.intel);
   let forecast;
   const r = runtime({ strategy: P.algorithm({ id: "retrieval-review", async decide(p, ctx) {
     if (p.own.id !== a.id) return { kind: "continue" };
@@ -405,7 +455,7 @@ test("damage withdrawal without drives explains the rejected order privately and
   await C.review(w, S, r);
   w.time = .5;
   for (const module of a.inventory.filter(m => m.type === "drive")) module.hp = 0;
-  const initial = S.clone(w), intelBefore = C.hash(w.intel);
+  const initial = structuredClone(w), intelBefore = C.hash(w.intel);
   await C.review(w, S, r);
   const last = a.captain.lastDecision;
   assert.equal(last.status, "fallback");
@@ -421,7 +471,8 @@ test("damage withdrawal without drives explains the rejected order privately and
   assert.equal(receipt.attemptedDecision.actionId, "respond");
   assert.equal(S.observe(w, "b").events.some(e => e.type === "captain-attention"), false);
   await C.review(initial, S, runtime({ entries: r.entries, replay: true }));
-  assert.equal(C.hash(initial), C.hash(w));
+  for (const side of ["a", "b"]) S.observe(initial, side);
+  assert.deepEqual(initial, w);
 });
 
 test("recorded decisions replay without providers, detect mismatches and preserve pending prefixes", async () => {
@@ -550,7 +601,7 @@ test("G14 regression: an impossible flight part still applies feasible systems a
   await C.review(w, S, r);
   w.time = .5;
   for (const module of a.inventory.filter(m => m.type === "drive")) module.hp = 0;
-  const initial = S.clone(w);
+  const initial = structuredClone(w);
   await C.review(w, S, r);
   const last = a.captain.lastDecision;
   assert.equal(last.status, "partial");
@@ -567,7 +618,10 @@ test("G14 regression: an impossible flight part still applies feasible systems a
   assert.equal(row.issue.code, "NO_PROPULSION");
   assert.equal(w.turnReport.sides.b.captainAttention, undefined);
   await C.review(initial, S, runtime({ entries: r.entries, replay: true }));
-  assert.equal(C.hash(initial), C.hash(w));
+  for (const side of ["a", "b"]) {
+    S.observe(initial, side); S.observe(w, side);
+  }
+  assert.deepEqual(initial, w);
 });
 
 test("G14 regression: an unavailable officer still runs the commander's prepared responses", async () => {
@@ -632,7 +686,7 @@ test("G14 regression: the worked example keeps preset entries and adds explicit 
   assert.equal(replaced.watch.options.find(o => o.id === presetOnly.watch.options[0].id).label, "Commander edit");
 });
 test("G15 regression: a deterministic shield-low response fires once before hull loss, re-arms on recovery and validates its field", async () => {
-  const w = S.create(1573, 12, { rulesVersion: 19, decisionCadence: "fixed-planning" });
+  const w = S.create(1573, 12, { rulesVersion: 21, decisionCadence: "fixed-planning" });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.ships = plan.ships.slice(0, 1); plan.speed = 0;
@@ -686,7 +740,7 @@ test("G20 regression: a weakest/facing shield-low trigger fires while the aggreg
     { fraction: 1, basis: "facing", moduleId: "west-2", bearing: Math.PI - .1 }, "fire from the full side does not trip");
   assert.equal(Orders.shieldReserve(beam(Math.PI / 2), rules, "weakest").basis, "weakest", "no shield faces the bearing: minimum module");
 
-  const w = S.create(1573, 12, { rulesVersion: 19, decisionCadence: "fixed-planning" });
+  const w = S.create(1573, 12, { rulesVersion: 21, decisionCadence: "fixed-planning" });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.ships = plan.ships.slice(0, 1); plan.speed = 0;
@@ -757,7 +811,7 @@ test("G16 regression: preset parameter errors list accepted params with types, e
 });
 test("G16 regression: a shield-draining response fires once on a fast drain before the reserve is low, traces and re-arms", async () => {
   const Play = require("../play-state.js");
-  const w = S.create(1573, 12, { rulesVersion: 19, decisionCadence: "fixed-planning" });
+  const w = S.create(1573, 12, { rulesVersion: 21, decisionCadence: "standard" });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.ships = plan.ships.slice(0, 1); plan.speed = 0;
@@ -791,7 +845,7 @@ test("G16 regression: a shield-draining response fires once on a fast drain befo
   assert.match(situation.notices.captainActivity.rows[0].fired[0],
     /^t=2 drain-protect \[shield 0\.7 draining 0\.28\/s, empty in 2.5s < 30s\] → flight:evasive,systems:shield→steady decided$/);
   const status = Play.inspect(Play.commander(obs), { kind: "officers", id: a.id }).data;
-  assert.equal(status.policy, "deterministic: shield empty in <30s → drain-protect; no model consult");
+  assert.match(status.policy, /^Standing \(model officers offline\); .*shield empty in <30s → drain-protect$/);
   assert.equal(status.installed, "deterministic");
   assert.match(status.responses[0], /^drain-protect fired t=2; re-arms/);
   await at(4, .5); await at(5, .3);
@@ -828,7 +882,7 @@ test("captain validation worlds share frozen evidence records and match a fully 
 });
 
 test("captain validation leaves authoritative contact bubbles and seen ledgers byte-identical", async () => {
-  const w = S.create(1573, 24, { rulesVersion: 20 }), F = require("../fleet-intelligence.js");
+  const w = S.create(1573, 24, { rulesVersion: 21 }), F = require("../fleet-intelligence.js");
   for (const side of ["a", "b"]) {
     const plan = S.observe(w, side).plan, template = plan.ships[0];
     plan.speed = 0;

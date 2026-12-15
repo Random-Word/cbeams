@@ -1,4 +1,5 @@
 "use strict";
+const { replaceDeliveredContacts } = require("./helpers/delivered-contact.cjs");
 const test = require("node:test"), assert = require("node:assert/strict");
 const S = require("../system-model.js"), C = require("../captain-model.js"), O = require("../captain-orders.js");
 const R = require("../captain-reflexes.js"), F = require("../fleet-intelligence.js");
@@ -39,12 +40,12 @@ test("G40 G39-derived poor/occluded fire needs consecutive receiver evaluations,
   assert.throws(() => O.compile({ preset: "fire-quality", params: { probabilityFloor: .22, belowSeconds: 2 } }, f.ship),
     e => e.code === "CAPTAIN_PROGRAM" && /actions/.test(e.field));
 });
-test("G40 quality actions respect cue protection, priority, ally provenance and the authored lateral envelope", () => {
+test("G40 quality actions retask manual cues and respect priority, ally provenance and the lateral envelope", () => {
   const f = qualityFixture(["range", "next-target", "hold-fire"], {
     contactIds: ["local37", "next"], cooldown: 1 });
   const sensor = f.ship.inventory.find(m => m.type === "sensor");
   f.response.fireQuality.sensorModuleIds = [sensor.id];
-  Object.assign(f.packet.own.systems.sensor, { mode: "track", targetId: "protected" });
+  Object.assign(f.packet.own.systems.sensor, { mode: "track", targetId: "prior", schedule: { period: 4, duty: .25, phase: 1 } });
   f.packet.own.systemOwners = { sensor: { mode: { kind: "commander" }, targetId: { kind: "commander" } } };
   const next = { ...track("next"), x: 1900, fireControl: { evaluatedAt: 2, batteries: [{
     moduleIds: [f.ids[0]], eligible: true, reasons: [], standardProbability: { value: .66, threshold: .22 } }] } };
@@ -53,11 +54,11 @@ test("G40 quality actions respect cue protection, priority, ally provenance and 
   f.packet.contacts.push(next); f.packet.time = 2; f.target.fireControl.evaluatedAt = 2;
   const review = { responses: { [f.response.id]: { conditionState: { since: 0, lastAt: 1 } } } };
   const plan = R.plan(f.response, f.packet, review);
-  assert.equal(plan.value.action, "next-target");
-  assert.ok(plan.skipped.includes("commander-cue-protected"));
-  assert.ok(plan.rejectedWrites.some(row => row.code === "CAPTAIN_WRITE_SHADOWED" &&
-    row.gate === "commander-cue-protected" && row.owner.kind === "commander"));
-  assert.deepEqual(plan.orders.moduleMissions[f.ids[0]].targetIds, ["next"]);
+  assert.equal(plan.value.action, "range");
+  assert.equal(plan.orders.systems.sensor.groups[0].targetId, "local37");
+  assert.equal(plan.orders.systems.sensor.groups[0].schedule, null);
+  f.response.fireQuality.actions = ["next-target"];
+  assert.deepEqual(R.plan(f.response, f.packet, review).orders.moduleMissions[f.ids[0]].targetIds, ["next"]);
   f.response.fireQuality.actions = ["ally-fix"];
   f.response.fireQuality.allyIds = ["a-relay"];
   assert.equal(R.plan(f.response, f.packet, review).reason, "awaiting-authorized-delivered-ally-fix");
@@ -153,7 +154,7 @@ test("G40 timed ranging scopes group changes to named sensors and restores the o
     heading: 1, width: 1.2, focusWidth: .8, policy: "coverage", active: false, targetId: null };
   S.applyCommands(f.w, "a", { groups: [{ shipIds: [f.ship.id], systems: { sensor: { groups: [sensor] } } }] }, { assess: false });
   install(f, "fire-quality", { probabilityFloor: .22, belowSeconds: 1, actions: ["range"], duration: 2,
-    sensorModuleIds: [sensors[0].id], allowScheduleOverride: true });
+    sensorModuleIds: [sensors[0].id] });
   const original = S.clone(f.ship.systems.sensor), other = Commands.moduleSettings(f.ship, sensors[1]);
   deliver(f, { ...track("local37"), x: 1800, positionSigma: 3 });
   await review(f, 0); await review(f, 1);
@@ -186,12 +187,13 @@ test("G40 cold installation and runtime enforce isolation, passive-before-first-
   const contact = { ...track("hunter-local"), vx: -2, positionSigma: .87 };
   deliver(f, contact); await review(f, 0);
   assert.equal(f.ship.captainReview.responses["cold-hunter"].predicateTrace.latest.condition, "no-isolated-contact");
-  f.w.intel.a.contacts.push({ ...track("companion"), x: 1000, ownerId: f.ship.id });
+  replaceDeliveredContacts(f.w, "a", [...f.w.intel.a.contacts, { ...track("companion"), x: 1000, ownerId: f.ship.id }]);
   await review(f, 1);
   assert.equal(Commands.moduleSettings(f.ship, laser).enabled, true);
   assert.equal(Commands.moduleSettings(f.ship, laser).targetId, contact.id);
   assert.equal(f.ship.captainReview.responses["cold-hunter"].count, 1);
-  f.w.intel.a.contacts[1].x = 520; await review(f, 2);
+  replaceDeliveredContacts(f.w, "a", [f.w.intel.a.contacts[0], { ...f.w.intel.a.contacts[1], x: 520 }]);
+  await review(f, 2);
   assert.equal(Commands.moduleSettings(f.ship, laser).enabled, false);
   assert.equal(f.ship.captainReview.responses["cold-hunter"].count, 1);
   assert.equal(f.ship.captainReview.responses["cold-hunter"].predicateTrace.latest.met, false);
@@ -214,34 +216,28 @@ test("G40 a commander replacement cue immediately supersedes an implicit tempora
   deliver(f, { ...track("local37"), x: 1800, positionSigma: 3 });
   await review(f, 0); await review(f, 1);
   assert.equal(Commands.moduleSettings(f.ship, sensor).targetId, "local37");
-  f.w.intel.a.contacts.push({ ...track("replacement", 1), ownerId: f.ship.id });
+  replaceDeliveredContacts(f.w, "a", [...f.w.intel.a.contacts, { ...track("replacement", 1), ownerId: f.ship.id }]);
   S.applyCommands(f.w, "a", { groups: [{ shipIds: [f.ship.id],
     systems: { sensor: { mode: "track", targetId: "replacement" } } }] }, { assess: false });
   assert.equal(Commands.moduleSettings(f.ship, sensor).targetId, "replacement");
   await review(f, 3);
   assert.equal(Commands.moduleSettings(f.ship, sensor).targetId, "replacement");
 });
-test("G40 installation and the runtime timeline identify protected sensor owners and group-scoped authorization reaches hardware", async () => {
+test("G40 a scoped ranging reflex replaces a manual module cue and schedule, then restores both", async () => {
   const f = fixture({ drive: 2, laser: 1, sensor: 2 }), sensors = f.ship.inventory.filter(m => m.type === "sensor");
   const groups = [{ id: "range", name: "Ranging", moduleIds: [sensors[0].id], mode: "track", targetId: "protected",
     heading: .1, width: .12, focusWidth: .12, active: true, policy: "coverage" },
   { id: "search", name: "Search", moduleIds: [sensors[1].id], mode: "fixed", targetId: null,
     heading: 1, width: 1.2, focusWidth: .8, active: true, policy: "coverage" }];
   deliver(f, track("protected"));
-  S.applyCommands(f.w, "a", { groups: [{ shipIds: [f.ship.id], systems: { sensor: { groups } } }] }, { assess: false });
-  let program = install(f, "range-the-shooter", { groupIds: ["range"] });
-  const warning = C.programWarnings(f.ship, program).find(row => row.code === "CAPTAIN_WRITE_SHADOWED");
-  assert.equal(warning.owner.scope, "group:range");
-  assert.equal(warning.owner.kind, "commander");
-  assert.equal(warning.field, "sensor.groups");
-  assert.deepEqual(warning.routing.groupIds, ["range"]);
-  beam(f, 0, .4); await review(f, 0);
-  const blocked = f.ship.captain.trace.entries.findLast(row => row.id === "range-the-shooter" && row.status === "blocked");
-  assert.match(blocked.reason, /write-shadowed by group:range\/commander/);
-  assert.equal(blocked.receipt.rejected[0].owner.scope, "group:range");
-  assert.equal(f.ship.captainReview.responses["range-the-shooter"].count, undefined);
-  program = install(f, "range-the-shooter", { groupIds: ["range"], allowCueOverride: true, allowScheduleOverride: true });
-  assert.ok(!C.programWarnings(f.ship, program).some(row => row.code === "CAPTAIN_WRITE_SHADOWED"));
+  const schedule = { period: 4, duty: .25, phase: 1 };
+  S.applyCommands(f.w, "a", { groups: [{ shipIds: [f.ship.id], systems: { sensor: { groups } },
+    moduleMissions: { [sensors[0].id]: { heading: .25, schedule } } }] }, { assess: false });
+  const original = S.clone(f.ship.systems.sensor);
+  const program = install(f, "range-the-shooter", { groupIds: ["range"], duration: 5, maxCount: 1 });
+  const warning = C.programWarnings(f.ship, program).find(row => row.code === "CAPTAIN_SCHEDULE_OVERRIDE");
+  assert.deepEqual(warning.moduleIds, [sensors[0].id]);
+  assert.deepEqual(warning.schedule, schedule);
   assert.throws(() => O.compile({ preset: "range-the-shooter", params: { groupIds: ["missing"] } }, f.ship),
     error => error.code === "CAPTAIN_PROGRAM" && /groupIds/.test(error.field));
   const missing = C.observation(f.w, S, f.ship); missing.standingOrders = program;
@@ -249,39 +245,38 @@ test("G40 installation and the runtime timeline identify protected sensor owners
   const unavailable = R.plan(program.responses[0], missing);
   assert.equal(unavailable.reason, "authorized-sensor-group-unavailable");
   assert.equal(unavailable.orders, undefined, "a missing authorization cannot widen to the remaining search group");
-  beam(f, .5, .4); await review(f, .5);
-  assert.equal(Commands.moduleSettings(f.ship, sensors[0]).heading, .4);
+  beam(f, 0, .4); await review(f, 0);
+  const ranged = Commands.moduleSettings(f.ship, sensors[0]);
+  assert.equal(ranged.heading, .4);
+  assert.equal(ranged.targetId, null);
+  assert.deepEqual(ranged.schedule, { period: 2, duty: .5, phase: 0 });
   assert.deepEqual(Commands.moduleSettings(f.ship, sensors[1]),
     Object.fromEntries(Object.entries(groups[1]).filter(([key]) => !["id", "name", "moduleIds"].includes(key))));
   const timeline = P.inspect(P.commander(S.observe(f.w, "a")), { kind: "ship", id: f.ship.id, facet: "captain-timeline" }).data;
   assert.match(JSON.stringify(timeline), /through-group/);
   assert.match(JSON.stringify(timeline), /range-the-shooter/);
+  assert.equal(sensors[1].taskLayers, undefined, "carried-through search groups do not become response-owned");
+  await review(f, 5);
+  assert.deepEqual(f.ship.systems.sensor, original);
 });
-test("G40 shadow-only writes fail before actuation; partial physical work retains explicit blocked-owner receipts", async () => {
+test("G40 a same-order group wins over the hull default without blocking either setting", async () => {
   for (const withShield of [false, true]) {
     const f = fixture({ sensor: 1, shield: 1 }), sensor = f.ship.inventory.find(m => m.type === "sensor");
     const group = { id: "range", name: "Range", moduleIds: [sensor.id], mode: "fixed",
       heading: .1, width: .4, focusWidth: .4, active: true, policy: "coverage" };
     S.applyCommands(f.w, "a", { groups: [{ shipIds: [f.ship.id], systems: {
       sensor: { groups: [group] }, shield: { enabled: false } } }] }, { assess: false });
-    const originalHeading = f.ship.systems.sensor.heading;
-    const program = O.compile({ responses: [{ id: "shadowed-bearing", when: "incoming-beams", description: "Cue the bearing.",
+    const program = O.compile({ responses: [{ id: "group-bearing", when: "incoming-beams", description: "Cue the bearing.",
       orders: { systems: { sensor: { heading: 1, groups: [group] }, ...(withShield ? { shield: { enabled: true } } : {}) } } }] }, f.ship);
     C.assign(f.ship, program);
-    assert.ok(C.programWarnings(f.ship, program).some(row => row.code === "CAPTAIN_WRITE_SHADOWED" && row.field === "sensor.heading"));
     beam(f, 0); await review(f, 0);
     assert.equal(Commands.moduleSettings(f.ship, sensor).heading, .1);
     assert.equal(f.ship.systems.shield.enabled, withShield, JSON.stringify(f.runtime.entries.findLast(e => e.shipId === f.ship.id)?.error));
-    const receipt = f.ship.captain.trace.entries.findLast(row => row.id === "shadowed-bearing" && ["blocked", "partial"].includes(row.status));
-    assert.ok(receipt);
-    assert.match(receipt.reason, /write-shadowed by group:range\/commander/);
+    const receipt = f.ship.captain.trace.entries.findLast(row => row.id === "group-bearing" && row.status === "applied");
     assert.equal(receipt.receipt.evidenceAt, 0);
-    assert.ok(receipt.receipt.rejected.some(row => row.field === "sensor.heading"));
-    assert.ok(!receipt.receipt.appliedFields?.includes("systems.sensor.heading"));
-    assert.equal(f.ship.captainReview.responses?.["shadowed-bearing"]?.at, withShield ? 0 : undefined,
-      "only physical partial work latches this static response as fired");
-    if (!withShield) assert.equal(f.ship.systems.sensor.heading, originalHeading, "a shadow-only response does not claim a successful hull-only edit");
-    else assert.equal(f.ship.captainReview.responses["shadowed-bearing"].outcome, "partial");
+    assert.ok(receipt.receipt.appliedFields.includes("systems.sensor.heading"));
+    assert.equal(f.ship.captainReview.responses["group-bearing"].at, 0);
+    assert.equal(f.ship.systems.sensor.heading, 1);
   }
 });
 test("G40 whole-system retasking reaches existing groups; explicit conflicting group/module writers name their actual winner", () => {
@@ -289,14 +284,59 @@ test("G40 whole-system retasking reaches existing groups; explicit conflicting g
   const laser = f.ship.inventory.find(m => m.type === "laser");
   f.ship.systems.sensor.groups = [{ id: "range", moduleIds: [sensor.id], mode: "fixed", heading: 0 }];
   const through = { id: "retask", orders: { systems: { sensor: { heading: 1 } } } };
-  assert.ok(Commands.responseWriteRoutes(f.ship, through).every(row => row.status !== "shadowed"));
+  assert.ok(Commands.responseWriteRoutes(f.ship, through).every(row => row.status === "through-group"));
   const conflict = { id: "conflict", orders: { systems: { sensor: { heading: 1,
     groups: [{ id: "replacement", moduleIds: [sensor.id], mode: "fixed", heading: 2 }] }, laser: { enabled: true } },
     moduleMissions: { [laser.id]: { enabled: false } } } };
-  const rows = Commands.responseWriteRoutes(f.ship, conflict).filter(row => row.status === "shadowed");
+  const rows = Commands.responseWriteRoutes(f.ship, conflict).filter(row => row.status === "same-order-override");
   assert.equal(rows.find(row => row.moduleId === sensor.id).owner.scope, "group:replacement");
   assert.equal(rows.find(row => row.moduleId === laser.id).owner.scope, `module:${laser.id}`);
   assert.ok(rows.every(row => row.owner.kind === "captain-response" && row.owner.id === "conflict"));
+});
+test("authorized AI hull writes replace commander sensor tasks and exact shield settings", async () => {
+  const f = fixture({ drive: 2, laser: 1, shield: 1, sensor: 1 });
+  const sensor = f.ship.inventory.find(m => m.type === "sensor"), shield = f.ship.inventory.find(m => m.type === "shield");
+  const schedule = { period: 4, duty: .25, phase: 1 };
+  const groups = [{ id: "survey", name: "Survey", moduleIds: [sensor.id], mode: "track", heading: 1,
+    width: 1, focusWidth: .5, active: true, schedule, policy: "coverage", targetId: "survey-target" }];
+  deliver(f, track("survey-target"));
+  const program = O.compile({ orders: "Retask sensing and protection when needed.",
+    authority: { flightModes: [], systems: ["sensor", "shield"], moduleMissions: false } }, f.ship);
+  S.applyCommands(f.w, "a", { groups: [{ shipIds: [f.ship.id], captain: program,
+    systems: { sensor: { groups } },
+    moduleMissions: { [shield.id]: { enabled: false, strategy: "cycle", schedule } } }] }, { assess: false });
+  const directive = S.clone(f.ship.captain.fleetDirective);
+  const decision = { kind: "propose", orders: { systems: {
+    sensor: { mode: "fixed", targetId: null, heading: .5, active: false, schedule: null },
+    shield: { enabled: true, strategy: "steady" } } } };
+  f.runtime.strategy = { id: "test-captain", version: "1", async decide(packet) {
+    return packet.own.id === f.ship.id ? decision : { kind: "continue" };
+  } };
+  await review(f, 0);
+  assert.equal(f.runtime.entries.findLast(e => e.shipId === f.ship.id)?.status, "decided",
+    JSON.stringify(f.runtime.entries.findLast(e => e.shipId === f.ship.id)?.error));
+  assert.deepEqual(f.ship.systems.sensor.groups[0], { ...groups[0], ...decision.orders.systems.sensor });
+  assert.equal(Commands.moduleSettings(f.ship, shield).enabled, true);
+  assert.equal(Commands.moduleSettings(f.ship, shield).strategy, "steady");
+  assert.deepEqual(Commands.moduleSettings(f.ship, shield).schedule, schedule, "unwritten fields stay installed");
+  assert.deepEqual(f.ship.captain.fleetDirective, directive);
+  const packet = { ...C.observation(f.w, S, f.ship), standingOrders: program };
+  assert.throws(() => C.authorize({ kind: "propose", orders: { moduleMissions: { [shield.id]: { enabled: false } } } }, packet),
+    { code: "CAPTAIN_AUTHORITY" });
+});
+test("shield-on-fire replaces exact shield settings and restores them after quiet", async () => {
+  const f = fixture({ drive: 2, laser: 1, shield: 1 });
+  const shield = f.ship.inventory.find(m => m.type === "shield");
+  const schedule = { period: 4, duty: .25, phase: 1 };
+  S.applyCommands(f.w, "a", { groups: [{ shipIds: [f.ship.id],
+    moduleMissions: { [shield.id]: { enabled: false, strategy: "cycle", heading: 1, width: 1, schedule } } }] }, { assess: false });
+  const prior = Commands.moduleSettings(f.ship, shield);
+  install(f, "shield-on-fire", { shieldMode: "steady", clearSeconds: 20 });
+  beam(f, 0, .4);
+  await review(f, 0);
+  assert.deepEqual(Commands.moduleSettings(f.ship, shield), { ...prior, enabled: true, strategy: "steady", heading: .4 });
+  await review(f, 21);
+  assert.deepEqual(Commands.moduleSettings(f.ship, shield), prior);
 });
 test("G38 lost or transferred hardware degrades coverage without rewriting programs; prune is an explicit validated edit", async () => {
   const f = fixture({ drive: 2, sensor: 1, shield: 1 });
@@ -422,7 +462,7 @@ test("G37 payload misses persist in the existing journal and only the latest tur
 });
 test("G37 effective-captain names the group winner and one ordinary correction preserves independent groups", () => {
   const f = fixture({ drive: 2, sensor: 2, shield: 1 });
-  const program = install(f, "range-the-shooter", { allowScheduleOverride: true });
+  const program = install(f, "range-the-shooter");
   const ids = f.ship.inventory.filter(m => m.type === "sensor").map(m => m.id);
   const command = { groups: [{ shipIds: [f.ship.id], captain: program, systems: { sensor: { width: .8,
     groups: ids.map((id, i) => ({ ...f.ship.systems.sensor, groups: undefined, id: `independent-${i}`, name: `Independent ${i}`,
@@ -455,15 +495,14 @@ test("G37 regroup warns when transferred hardware changes captains and both alia
   f.w.localCouplings = { [[f.ship.id, child.id].sort().join("|")]: { since: 0 } };
   C.assign(child, O.compile({ orders: "Keep independent acquisition on the reserve.", responses: [],
     authority: { flightModes: [], systems: ["sensor"] } }, child));
-  const command = { groups: [], reconfigure: [{ kind: "transfer", shipId: child.id, targetId: f.ship.id, moduleIds }] };
+  const command = { groups: [], reconfigure: [{ kind: "dock", shipId: child.id, targetId: f.ship.id, moduleIds }] };
   const validation = S.validateCommands(f.w, "a", command, { assess: false });
   const warning = validation.warnings.find(w => w.code === "CAPTAIN_REGROUP_SHADOWED");
   assert.equal(warning.sourceShipId, child.id); assert.equal(warning.shipId, f.ship.id);
   assert.ok(warning.fields.includes("orders")); assert.equal(warning.mustSee, true);
   const docking = { groups: [], reconfigure: [{ kind: "dock", shipId: child.id, targetId: f.ship.id }] };
   const dockWarning = S.validateCommands(f.w, "a", docking, { assess: false }).warnings.find(w => w.code === "CAPTAIN_REGROUP_SHADOWED");
-  assert.equal(dockWarning.applies, "on-successful-docking");
-  assert.match(dockWarning.message, /current captain remains active/);
+  assert.equal(dockWarning.applies, "at-boundary");
   const view = P.commander(S.observe(f.w, "a")), selector = { kind: "ship", facet: "effective-captain" };
   const target = P.inspect(view, { ...selector, id: f.ship.id }, { command }).data;
   assert.deepEqual(P.inspect(view, { ...selector, id: child.id }, { command }).data, target);
@@ -471,7 +510,12 @@ test("G37 regroup warns when transferred hardware changes captains and both alia
   const review = P.decisionReview(view, command);
   assert.deepEqual(review.plan.rows.map(row => row[0]), [f.ship.id],
     "the planning projection applies topology once and does not keep an emptied source as a live hull");
-  assert.equal(P.decisionReview(view, docking).plan.rows.length, 2, "pending docking does not prematurely merge current captain control");
+  assert.equal(P.decisionReview(view, docking).plan.rows.length, 1, "an already-coupled full dock merges immediately");
+  f.w.localCouplings = {};
+  const pendingWarning = S.validateCommands(f.w, "a", docking, { assess: false }).warnings.find(w => w.code === "CAPTAIN_REGROUP_SHADOWED");
+  assert.equal(pendingWarning.applies, "on-successful-docking");
+  assert.match(pendingWarning.message, /current captain remains active/);
+  assert.equal(P.decisionReview(P.commander(S.observe(f.w, "a")), docking).plan.rows.length, 2);
   const groupProgram = O.standingOrders();
   S.applyCommands(f.w, "a", { groups: [{ shipIds: [f.ship.id, child.id], captain: groupProgram }] }, { assess: false });
   const grouped = P.commander(S.observe(f.w, "a"));
@@ -531,7 +575,7 @@ test("G23 empty incoming-fire responses identify a concrete writable shield fiel
   }
 });
 function fixture(modules = { drive: 2, laser: 1, sensor: 1, warhead: 1 }, options = {}) {
-  const w = S.create(1573, 12, { rulesVersion: 19, ...options });
+  const w = S.create(1573, 12, { rulesVersion: 21, ...options });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.speed = 0; plan.ships = plan.ships.slice(0, 1); plan.ships[0].modules = modules;
@@ -554,20 +598,132 @@ function install(f, preset, params = {}) {
   C.assign(f.ship, p);
   return p;
 }
-async function review(f, time) { f.w.time = time; return C.review(f.w, S, f.runtime); }
+async function review(f, time) {
+  f.w.time = time;
+  F.settleBubbles(f.w);
+  return C.review(f.w, S, f.runtime);
+}
 function beam(f, time, bearing = .4) {
   S.record(f.w, "combat-light-received", { side: f.ship.side, shipId: f.ship.id,
     time, incidenceBearing: bearing, incidenceBearingSigma: .01, energy: 1 });
 }
+test("withdraw-on-fire opens range on own damage or low reserve without a saved-flight return", async () => {
+  for (const trigger of ["damage", "shield-low"]) {
+    const f = fixture({ drive: 2, shield: 2 });
+    const shields = f.ship.inventory.filter(m => m.type === "shield");
+    Object.assign(f.ship.systems.shield, { enabled: true, mode: "fixed", heading: 0, width: Math.PI });
+    for (const bank of shields) bank.shieldCharge = S.SENSOR.shieldCapacity;
+    install(f, "withdraw-on-fire", { evadeSeconds: 10, shield: false,
+      ...(trigger === "shield-low" ? { shieldFraction: .25, shieldBasis: "any-facing" } : {}) });
+    await review(f, 0);
+    beam(f, .5, 0);
+    if (trigger === "damage") f.ship.inventory.find(m => m.type === "drive").hp -= 1;
+    else {
+      shields[0].shieldCharge *= .1;
+      assert.ok(O.shieldFraction(f.ship, S.SENSOR) > .25, "one depleted facing bank does not imply low aggregate");
+    }
+    await review(f, .5);
+    assert.equal(f.ship.flight.mode, "burn");
+    assert.ok(Math.cos(f.ship.flight.heading) < -.99, "burn points away from incoming fire");
+    const departure = f.ship.flightRevision;
+    await review(f, 60);
+    assert.equal(f.ship.flightRevision, departure, "withdrawal never reapplies the saved route");
+    assert.equal(f.w.events.some(e => e.type === "captain-return-armed"), false);
+  }
+});
+test("evade-on-fire defaults to a lateral jink and accepts one-way lateral or opening burns", async () => {
+  for (const params of [{}, { return: false }, { direction: "away", return: false }]) {
+    const f = fixture({ drive: 2 });
+    install(f, "evade-on-fire", params);
+    await review(f, 0); beam(f, 1, 0); await review(f, 1);
+    assert.equal(f.ship.flight.mode, "burn");
+    assert.ok(params.direction === "away" ? Math.cos(f.ship.flight.heading) < -.99 : Math.abs(Math.cos(f.ship.flight.heading)) < .01);
+    const revision = f.ship.flightRevision;
+    await review(f, 12);
+    if (params.return === false) assert.equal(f.ship.flightRevision, revision);
+    else assert.equal(f.ship.flight.mode, "coast");
+  }
+});
+test("escape-on-pickup acts immediately on the own capture slot and does not repeat for retained cargo", async () => {
+  const f = fixture({ drive: 2, capture: 1 });
+  const body = f.w.bodies.find(b => b.parentId);
+  const pose = S.bodyPose(f.w.bodies, body.id, 0);
+  const radial = Math.atan2(pose.y, pose.x);
+  const gap = body.radius * 5 + 150;
+  Object.assign(f.ship, { layer: 0, x: pose.x - gap * Math.cos(radial), y: pose.y - gap * Math.sin(radial),
+    vx: pose.vx, vy: pose.vy, flight: { mode: "coast" } });
+  const program = install(f, "escape-on-pickup");
+  assert.deepEqual(program.authority.flightModes, ["escape"]);
+  const slot = f.ship.inventory.find(m => m.type === "capture");
+  const relic = f.w.relics?.[0] || f.w.relic;
+  await review(f, 0);
+  f.ship.carryingRelic = true;
+  await review(f, .5);
+  assert.notEqual(f.ship.flight.mode, "escape", "a cached cargo flag is not inventory");
+  Object.assign(relic, { kind: "carried", moduleId: slot.id });
+  const packet = C.observation(f.w, S, f.ship);
+  packet.standingOrders = program;
+  const plan = R.plan(program.responses[0], packet);
+  assert.ok(plan.orders, plan.reason);
+  const heading = plan.orders.flight.heading;
+  assert.ok(Math.cos(heading - radial) > 0, "heading still opens radially outward");
+  assert.ok(gap * Math.abs(Math.sin(heading - radial)) > body.radius, "direct radial ray would hit the public body");
+  await review(f, 1);
+  assert.equal(f.ship.flight.mode, "escape", "pickup forces review before the five-second routine cadence");
+  const revision = f.ship.flightRevision;
+  await review(f, 1.5);
+  assert.equal(f.ship.flightRevision, revision);
+  assert.equal(f.ship.captainReview.responses["escape-on-pickup"].count, 1);
+  S.applyCommands(f.w, "a", { groups: [{ shipIds: [f.ship.id], flight: { mode: "coast" } }] }, { assess: false });
+  await review(f, 2);
+  assert.equal(f.ship.flight.mode, "coast", "a commander retask does not create another pickup");
+  relic.kind = "loose";
+  await review(f, 2.5);
+  relic.kind = "carried";
+  await review(f, 3);
+  assert.equal(f.ship.flight.mode, "escape", "a fresh pickup re-arms the same physical slot");
+});
+test("withdraw shield cue retasks manual facing while its default leaves posture unchanged", () => {
+  for (const shield of [undefined, true, false]) {
+    const f = fixture({ drive: 2, shield: 1 });
+    const program = install(f, "withdraw-on-fire", shield === undefined ? {} : { shield });
+    const packet = C.observation(f.w, S, f.ship);
+    packet.standingOrders = program;
+    packet.own.systems.shield = { enabled: true, mode: "fixed", heading: 1.2, strategy: "steady", width: Math.PI };
+    packet.own.systemOwners = { shield: { heading: { kind: "commander" } } };
+    packet.own.incomingBeams = { groups: [{ bearing: 0, lastAt: 0 }] };
+    const response = program.responses.find(r => r.steadyShield);
+    if (shield === false) assert.equal(response, undefined);
+    else if (shield === true) assert.equal(Object.values(R.plan(response, packet).orders.moduleMissions)[0].heading, 0);
+    else assert.deepEqual(Object.values(R.plan(response, packet).orders.moduleMissions)[0], { mode: "fixed", heading: 0 });
+  }
+});
+test("captain rehearsal discloses a proposed shield posture override without changing commander orders", () => {
+  const f = fixture({ drive: 2, shield: 1, laser: 1, sensor: 1 });
+  const program = install(f, "armed-escort");
+  const command = { groups: [{ shipIds: [f.ship.id], systems: { shield: { strategy: "steady" }, laser: { enabled: false } } }] };
+  const view = P.commander(S.observe(f.w, "a"));
+  for (const facet of ["policy", "rehearsal"]) {
+    const preview = P.inspect(view, { kind: "officers", id: f.ship.id, facet }, { command }).data;
+    assert.deepEqual(preview.effectivePreview.armedReflexes.map(r => [r.id, r.trigger, r.flightChanging]),
+      program.responses.map(r => [r.id, r.when, false]));
+    assert.deepEqual(preview.conflicts.map(c => c.field), ["systems.shield.strategy", "systems.laser.enabled"]);
+    assert.match(preview.conflicts[1].effect, /does not re-enable/);
+  }
+  const capture = fixture({ drive: 2, capture: 1 });
+  const held = install(capture, "withdraw-on-fire");
+  assert.equal(O.effectivePreview(held, capture.ship).conflicts[0].field, "params.allowFlightChange");
+  assert.deepEqual(held.authority.flightModes, []);
+});
 function deliver(f, contact) {
-  f.w.intel.a.contacts = [{ ...contact, ownerId: f.ship.id }];
+  replaceDeliveredContacts(f.w, "a", [{ ...contact, ownerId: f.ship.id }]);
 }
 function captureTrack(id, epoch, extra = {}) {
   const snr = Array(Law.BAND_COUNT).fill(0), band = Law.bandOf("capture");
   snr[band] = 12;
   return { ...track(id, epoch), bands: Law.fuseBands(null, { snr, present: 1 << band, theta: 3 }, epoch, 16), ...extra };
 }
-test("G20 explicit commander ranging cues take precedence; schedule delegation is not cue delegation", async () => {
+test("G20 ranging can select the manually cued group without disturbing independent search", async () => {
   const f = fixture({ drive: 2, sensor: 2 }), ids = f.ship.inventory.filter(m => m.type === "sensor").map(m => m.id);
   deliver(f, track("T16"));
   const groups = [
@@ -577,29 +733,13 @@ test("G20 explicit commander ranging cues take precedence; schedule delegation i
       heading: 0, width: 2 * Math.PI, focusWidth: .8, policy: "coverage", active: true }
   ];
   S.applyCommands(f.w, "a", { groups: [{ shipIds: [f.ship.id], systems: { sensor: { groups } } }] }, { assess: false });
-  const program = install(f, "range-the-shooter", { allowScheduleOverride: true });
+  const program = install(f, "range-the-shooter");
   beam(f, 0, 1);
-  let plan = R.plan(program.responses[0], { ...C.observation(f.w, S, f.ship), standingOrders: program });
-  assert.deepEqual(plan.orders.systems.sensor.groups[0], groups[0]);
-  assert.equal(plan.orders.systems.sensor.groups[1].heading, 1);
-  assert.equal(plan.value.protectedCues[0].targetId, "T16");
-  const unlabelled = { ...C.observation(f.w, S, f.ship), standingOrders: program };
-  unlabelled.own.systemOwners = { sensor: {} };
-  assert.deepEqual(R.plan(program.responses[0], unlabelled).orders.systems.sensor.groups[0], groups[0]);
-  f.ship.inventory.find(m => m.id === ids[1]).hp = 0;
-  plan = R.plan(program.responses[0], { ...C.observation(f.w, S, f.ship), standingOrders: program });
-  assert.equal(plan.reason, "commander-cue-protected");
-  assert.equal(O.rehearse(program, C.observation(f.w, S, f.ship), f.ship.captainReview).find(r => r.id === "range-the-shooter").recovery,
-    plan.recovery);
+  const plan = R.plan(program.responses[0], { ...C.observation(f.w, S, f.ship), standingOrders: program });
+  assert.equal(plan.orders.systems.sensor.groups[0].heading, 1);
+  assert.deepEqual(plan.orders.systems.sensor.groups[1], groups[1]);
   await review(f, 0);
-  assert.deepEqual(f.ship.systems.sensor.groups, groups);
-  assert.match(JSON.stringify(f.ship.captain.trace), /commander-cue-protected/);
-  const current = fullCurrent(P.commander(S.observe(f.w, "a")), { kind: "officers", id: f.ship.id, facet: "current" });
-  assert.match(JSON.stringify(current), /commander-cue-protected/);
-  assert.ok(JSON.stringify(current).includes(plan.recovery), "the exact corrective cue-delegation text survives inspection");
-  program.responses[0].ranging.allowCueOverride = true;
-  assert.equal(R.plan(program.responses[0], { ...C.observation(f.w, S, f.ship), standingOrders: program })
-    .orders.systems.sensor.groups[0].heading, 1);
+  assert.deepEqual(f.ship.systems.sensor.groups, plan.orders.systems.sensor.groups);
 });
 test("G28 ranging normalizes inherited focus with the commander's merge law and restores the original aperture", async () => {
   const f = fixture({ drive: 2, sensor: 2 }), ids = f.ship.inventory.filter(m => m.type === "sensor").map(m => m.id);
@@ -609,7 +749,7 @@ test("G28 ranging normalizes inherited focus with the commander's merge law and 
   const command = { groups: [{ shipIds: [f.ship.id], systems: { sensor: { groups } } }] };
   assert.doesNotThrow(() => S.validateCommands(f.w, "a", command, { assess: false }));
   S.applyCommands(f.w, "a", command, { assess: false });
-  install(f, "range-the-shooter", { duration: 5, width: .4, maxWidth: .4, allowScheduleOverride: true });
+  install(f, "range-the-shooter", { duration: 5, width: .4, maxWidth: .4 });
   beam(f, 0, 1);
   await review(f, 0);
   const narrowed = f.ship.systems.sensor.groups.find(g => g.width === .4);
@@ -665,7 +805,7 @@ test("G20 own ranged evidence supports a band-neutral uncertainty-overlap warnin
   for (const patch of [{ kind: "bearing" }, { deliveredAt: 121 }, { measurementEpoch: 100 },
     { observations: 1 }, { layer: 2 }, { positionSigma: null }])
     assert.deepEqual(R.payloadThreats({ ...packet, contacts: [{ ...contact, ...patch }] }, closing), []);
-  f.w.intel.a.contacts = [{ ...contact, ownerId: "other-hull" }];
+  replaceDeliveredContacts(f.w, "a", [{ ...contact, ownerId: "other-hull" }]);
   assert.deepEqual(R.payloadThreats(C.observation(f.w, S, f.ship), closing), []);
 });
 test("G20 newly delivered closing threats react before the five-second review, with finite count and recorded actuation", async () => {
@@ -807,7 +947,7 @@ test("G18 depletion requires sustained own fire, ignores transfers, retains fini
 test("G18 body cues remain installed and formerly ungrouped sensors produce valid named complementary search", async () => {
   const f = fixture({ drive: 2, sensor: 3 });
   Object.assign(f.ship.systems.sensor, { mode: "track", targetId: "planet-4-moon-1", active: true, width: .4 });
-  install(f, "range-the-shooter", { allowScheduleOverride: true, allowCueOverride: true, duration: 5, maxWidth: 1.2 });
+  install(f, "range-the-shooter", { duration: 5, maxWidth: 1.2 });
   const original = S.clone(f.ship.systems.sensor);
   for (const at of [0, 5, 10]) await review(f, at);
   assert.deepEqual(f.ship.systems.sensor, original, "public ephemerides are not lost contact cues");
@@ -836,7 +976,7 @@ test("G18 body cues remain installed and formerly ungrouped sensors produce vali
 test("G18 unavailable original cue reports a rejected restoration once without rewriting standing intent", async () => {
   const f = fixture({ drive: 2, sensor: 2 });
   Object.assign(f.ship.systems.sensor, { mode: "track", targetId: "unavailable-cue", active: true });
-  install(f, "range-the-shooter", { allowScheduleOverride: true, allowCueOverride: true, duration: 5 });
+  install(f, "range-the-shooter", { duration: 5 });
   await review(f, 0);
   assert.ok(f.ship.systems.sensor.groups?.length);
   await review(f, 5);
@@ -861,7 +1001,7 @@ test("cue retirement preserves unavailable target intent and temporary width own
   S.applySystemPatch(f.w, f.ship, { systems: { sensor: { groups: [
     { ...group, id: "cue", name: "Cue", mode: "track", targetId: "unavailable", moduleIds: [a.id] }, search,
   ] } } });
-  install(f, "range-the-shooter", { groupIds: ["cue"], allowScheduleOverride: true, allowCueOverride: true, duration: 5 });
+  install(f, "range-the-shooter", { groupIds: ["cue"], duration: 5 });
   const owner = { ownerKind: "doctrine", ownerShipId: f.ship.id, ownerId: "narrow" };
   S.applySystemPatch(f.w, f.ship, { systems: { sensor: { width: .6 } } },
     { missionOperation: { add: { ...owner, expiry: { kind: "doctrine-review" } } } });
@@ -940,7 +1080,7 @@ test("losing one sensor group repairs buried synchronization despite surviving s
 test("G18 malformed sensor admission suspends its own component after recording, preserves shields and replays", async t => {
   const f = fixture({ drive: 2, sensor: 2, shield: 1, laser: 1 });
   const program = install(f, ["shield-on-fire", "range-the-shooter"], {
-    "range-the-shooter": { allowScheduleOverride: true, allowCueOverride: true, duration: 5 } });
+    "range-the-shooter": { duration: 5 } });
   Object.assign(f.ship.systems.sensor, { mode: "track", targetId: "missing-cue", active: true });
   const sensors = S.clone(f.ship.systems.sensor), originalPlan = R.plan;
   t.mock.method(R, "plan", (...args) => {
@@ -998,8 +1138,7 @@ test("G17 conditional strikes bind qualifying local contacts and only explicitly
     await review(f, 0);
     assert.equal(f.ship.flight.contactId, "old28");
     const start = f.ship.flight.startedAt;
-    f.w.intel.a.contacts.push({ ...captureTrack("new37", 1), ownerId: f.ship.id },
-      { ...captureTrack("foreign", 1), ownerId: f.w.ships[1].id });
+    replaceDeliveredContacts(f.w, "a", [...f.w.intel.a.contacts, { ...captureTrack("new37", 1), ownerId: f.ship.id }, { ...captureTrack("foreign", 1), ownerId: f.w.ships[1].id }]);
     f.runtime.record = async entries => {
       if (entries.some(e => e.shipId === f.ship.id && e.decision.actionId === "capture-strike"))
         assert.equal(f.ship.flight.contactId, "old28", "persist the new decision before target actuation");
@@ -1073,7 +1212,7 @@ test("G17 a rejected composed or partially feasible strike consumes one admissio
   }
 });
 test("G17 coordinated capture evasion previews and preserves the explicitly selected worker", async () => {
-  const w = S.create(1573, 12, { rulesVersion: 19 });
+  const w = S.create(1573, 12, { rulesVersion: 21 });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.speed = 0; plan.ships = plan.ships.slice(0, 2);
@@ -1193,6 +1332,61 @@ test("launch-on-threat waits for delivered range, then designates ordinary strik
     await review(f, 70);
     assert.equal(f.ship.captainReview.responses["launch-on-threat"].count, 1);
   }
+});
+test("a plotted pass suppresses reflex flight without suppressing shields, then releases the helm", async () => {
+  const f = fixture({ drive: 2, warhead: 1, shield: 1, sensor: 1 });
+  install(f, ["launch-on-threat", "hold-site"], { "launch-on-threat": { rangeKm: 100, horizon: 60 } });
+  const plot = { mode: "sequence", captainFlightLock: "until-pass", legs: [
+    { mode: "burn", heading: 0, power: .1, duration: 5 }, { mode: "coast", duration: 5 },
+  ] };
+  S.applyCommands(f.w, "a", { groups: [{ shipIds: [f.ship.id], flight: plot }] }, { assess: false });
+  const installed = f.ship.flight, revision = f.ship.flightRevision;
+  const inspect = (kind = "flight") => P.inspect(P.commander(S.observe(f.w, "a")), { kind, id: f.ship.id }).data;
+  assert.equal(inspect().captainFlightLocked, true);
+  assert.deepEqual(inspect().effectiveWriters, { flight: "commander", shield: "commander", sensor: "commander", laser: null });
+  beam(f, .5);
+  deliver(f, track("incident-ranged", .5));
+  await review(f, .5);
+  assert.equal(f.ship.flight, installed);
+  assert.equal(f.ship.flightRevision, revision);
+  assert.ok(f.w.events.some(e => e.type === "captain-rule-suppressed" && e.activity.id === "launch-on-threat" &&
+    e.activity.reason === "captain-flight-locked"));
+  assert.equal(f.ship.inventory.find(m => m.type === "shield").mission.enabled, true);
+  const guarded = inspect("ship");
+  assert.equal(guarded.effectiveWriters.flight, "commander");
+  assert.match(JSON.stringify(guarded.effectiveWriters.shield), /preset:hold-site/);
+  S.activeFlight(f.ship, f.ship.flight, f.w.bodies, 5);
+  await review(f, 5);
+  assert.equal(inspect().captainFlightLocked, true, "the coast leg belongs to the same pass");
+  S.activeFlight(f.ship, f.ship.flight, f.w.bodies, 10);
+  f.w.time = 10;
+  assert.equal(f.ship.flightProgress.status, "complete");
+  assert.equal(inspect().captainFlightLocked, false);
+  deliver(f, track("incident-ranged", 10));
+  await review(f, 10);
+  assert.equal(f.ship.flight.mode, "strike");
+  assert.match(inspect().effectiveWriters.flight, /preset:launch-on-threat/);
+});
+test("a captain watch can still change systems when its proposed flight is locked", async () => {
+  const f = fixture({ drive: 2, shield: 1 });
+  C.assign(f.ship, { ...C.standingOrders(), authority: { flightModes: ["burn"], systems: ["shield"] } });
+  const locked = { mode: "burn", heading: 0, power: .1, duration: 10, captainFlightLock: "until-pass" };
+  S.applyCommands(f.w, "a", { groups: [{ shipIds: [f.ship.id], flight: locked }] }, { assess: false });
+  const revision = f.ship.flightRevision;
+  f.runtime = Object.assign(C.createRuntime({ strategy: {
+    id: "watch-flight", version: "1",
+    decide: p => p.own.id === f.ship.id ? { kind: "propose", officer: "watch", orders: {
+      flight: { mode: "burn", heading: 1, power: .1, duration: 10 }, systems: { shield: { enabled: true } },
+    } } : { kind: "continue" },
+  } }), { turn: 0 });
+  await review(f, 0);
+  assert.equal(f.ship.flightRevision, revision);
+  assert.equal(f.ship.flight.heading, 0);
+  assert.equal(f.ship.systems.shield.enabled, true);
+  assert.equal(f.ship.captain.lastDecision.flightSuppression, "captain-flight-locked");
+  S.applyCommands(f.w, "a", { groups: [{ shipIds: [f.ship.id], flight: { mode: "coast" } }] }, { assess: false });
+  assert.equal(Commands.captainFlightLocked(f.ship, f.w.time), false);
+  assert.equal(f.ship.systems.shield.enabled, true);
 });
 test("overlapping recovery responses restore original effective module settings and owners in either recovery order", async () => {
   for (const reverse of [false, true]) {
@@ -1337,7 +1531,7 @@ test("launch rehearsal names failed predicates, forecasts delivered closure and 
 });
 test("protected damage/fire telemetry uses existing delayed friendly transport, never direct fleet incidents", async () => {
   const f = fixture(), protectedHull = S.clone(f.ship);
-  protectedHull.id = "a-protected"; protectedHull.x = 100;
+  protectedHull.id = "a-protected"; protectedHull.x = 200000;
   protectedHull.captainReview = null; protectedHull.receivedIntel = null;
   protectedHull.captain = null;
   for (const m of protectedHull.inventory) m.id = protectedHull.id + ":" + m.type;
@@ -1366,33 +1560,7 @@ test("protected damage/fire telemetry uses existing delayed friendly transport, 
   assert.notEqual(fix.threatProvenance, f.ship.receivedIntel.friendly[protectedHull.id].threatProvenance);
   assert.equal(f.ship.flight.mode, "strike");
 });
-test("sensorless launch receives protected navigation at its delegated freshness cadence through delayed allied transport", async () => {
-  const f = fixture({ drive: 2, warhead: 1 }, { rulesVersion: 18 }), protectedHull = S.clone(f.ship);
-  protectedHull.id = "a-protected"; protectedHull.x = 100;
-  protectedHull.captainReview = null; protectedHull.receivedIntel = null; protectedHull.captain = null;
-  for (const [i, m] of protectedHull.inventory.entries()) m.id = protectedHull.id + ":" + i;
-  f.w.ships.push(protectedHull);
-  const program = install(f, "launch-on-threat", { protectedIds: [protectedHull.id], maxAgeSeconds: 10, rangeKm: 1000 });
-  f.ship.receivedIntel.friendly[protectedHull.id] = { id: protectedHull.id, layer: 2,
-    epoch: 0, x: 100, y: 0, vx: 0, vy: 0 };
-  const report = { id: "delivered-allied-track", kind: "contact", originId: protectedHull.id,
-    data: track("allied-target", 20), observedAt: 20, sentAt: 20 };
-  f.w.time = 20;
-  F.receiveAndFuse(f.w, S, f.ship, report, { at: 20, arrivedAt: 20, availableAt: 20 });
-  await review(f, 20);
-  assert.equal(f.ship.flight.mode, "coast", "Undelivered protected navigation cannot qualify the range gate.");
-  assert.deepEqual(f.ship.captainReview.responses["launch-on-threat"].predicateTrace.latest,
-    { at: 20, condition: "protected-fix-age", actual: 20, threshold: 10, met: false });
-  const nav = f.w.fleetRadio.pending.find(p => p.receiverId === f.ship.id &&
-    p.originId === protectedHull.id && p.kind === "friendly");
-  assert.ok(nav); assert.equal(nav.data.epoch, 20); assert.equal(nav.data.threat, undefined);
-  F.receiveAndFuse(f.w, S, f.ship, nav, { at: 20.5, arrivedAt: 20.5, availableAt: 20.5 });
-  await review(f, 25);
-  assert.equal(f.ship.flight.mode, "strike");
-  assert.equal(f.ship.flight.contactId, "report:a-protected:allied-target");
-  assert.equal(f.ship.captainReview.responses[program.responses[0].id].predicateTrace.latest.met, true);
-});
-test("v19 sensorless launch uses exact protected navigation without a delegated beacon cadence", async () => {
+test("sensorless launch uses exact protected navigation without a delegated beacon cadence", async () => {
   const f = fixture({ drive: 2, warhead: 1 }), protectedHull = S.clone(f.ship);
   protectedHull.id = "a-protected"; protectedHull.x = 100;
   protectedHull.captainReview = null; protectedHull.receivedIntel = null; protectedHull.captain = null;
@@ -1428,20 +1596,16 @@ test("range-the-shooter cues the fresh incident bearing, restores settings on ti
     assert.equal(f.ship.captainReview.responses["range-the-shooter"].outcome, "restored");
   }
 });
-test("ranging requires explicit schedule override, preserves other groups, and stops when the bearing has range", async () => {
+test("ranging overrides the selected schedule, preserves other groups, and stops when the bearing has range", async () => {
   const f = fixture({ drive: 2, sensor: 2 });
   const ids = f.ship.inventory.filter(m => m.type === "sensor").map(m => m.id);
   const groups = ids.map((id, i) => ({ id: "g" + i, name: "Sensor " + i, moduleIds: [id], mode: "fixed", heading: 0,
     width: 1, active: true, policy: "coverage", focusWidth: .1, targetId: null, schedule: { period: 4, duty: .25, phase: i } }));
   S.applyCommands(f.w, "a", { groups: [{ shipIds: [f.ship.id], systems: { sensor: { groups } } }] }, { assess: false });
   install(f, "range-the-shooter", { duration: 5 }); beam(f, 0, 0); await review(f, 0);
-  assert.equal(f.ship.captainReview.responses["range-the-shooter"].outcome, "sensor-schedule-protected");
-  assert.deepEqual(f.ship.systems.sensor.groups, groups);
-  install(f, "range-the-shooter", { duration: 5, allowScheduleOverride: true });
-  await review(f, 5);
   assert.notDeepEqual(f.ship.systems.sensor.groups[0], groups[0]);
   assert.deepEqual(f.ship.systems.sensor.groups[1], groups[1]);
-  await review(f, 10); assert.deepEqual(f.ship.systems.sensor.groups, groups);
+  await review(f, 5); assert.deepEqual(f.ship.systems.sensor.groups, groups);
   const packet = { ...C.observation(f.w, S, f.ship), time: 5, standingOrders: f.ship.captain.program,
     contacts: [track("ranged", 5)] };
   assert.equal(R.plan(f.ship.captain.program.responses[0], packet).met, false);
@@ -1484,7 +1648,7 @@ test("G14 ranging widens a delivered covariance cue without incoming fire and pr
       active: true, policy: "coverage", focusWidth: .2, targetId: "local", schedule: { period: 2, duty: 1, phase: 0 } }
   ];
   S.applyCommands(f.w, "a", { groups: [{ shipIds: [f.ship.id], systems: { sensor: { groups } } }] }, { assess: false });
-  const program = install(f, "range-the-shooter", { allowScheduleOverride: true, allowCueOverride: true, duration: 5, maxCount: 1 });
+  const program = install(f, "range-the-shooter", { duration: 5, maxCount: 1 });
   const packet = { ...C.observation(f.w, S, f.ship), standingOrders: program, contacts: [contact] };
   const saved = structuredClone(packet), plan = R.plan(program.responses[0], packet);
   assert.deepEqual(packet, saved, "Rehearsal never changes the delivered packet.");
@@ -1499,19 +1663,24 @@ test("G14 ranging widens a delivered covariance cue without incoming fire and pr
   await review(f, 40);
   assert.equal(f.ship.captainReview.responses["range-the-shooter"].count, 1, "Reacquisition keeps its finite count budget.");
 });
-test("G14 ranging searches stale cues within the width cap and exposes authority/schedule suppression", () => {
+test("G14 ranging searches stale cues within the width cap and respects sensor authority", () => {
   const own = { id: "a", layer: 2, x: 0, y: 0, systems: { sensor: { mode: "track", targetId: "local",
     width: .2, heading: .4, active: true, schedule: { period: 2, duty: 1, phase: 0 } } },
     inventory: [{ id: "s", type: "sensor", hp: 10 }] };
-  const p = O.compile({ preset: "range-the-shooter", params: { maxWidth: 1, allowScheduleOverride: true, allowCueOverride: true } }, own);
+  const p = O.compile({ preset: "range-the-shooter", params: { maxWidth: 1 } }, own);
   const packet = { own, time: 45, contacts: [track()], standingOrders: p };
   const r = p.responses[0], plan = R.plan(r, packet);
   assert.equal(plan.value.reason, "stale-cue-search"); assert.equal(plan.orders.systems.sensor.width, 1);
   assert.equal(plan.orders.systems.sensor.targetId, null);
+  for (const maxWidth of [6.2832, 6.29]) {
+    const program = O.compile({ preset: "range-the-shooter", params: {
+      maxWidth } }, own);
+    assert.equal(R.plan(program.responses[0], { ...packet, standingOrders: program }).orders.systems.sensor.width, 2 * Math.PI);
+  }
+  assert.throws(() => O.compile({ preset: "range-the-shooter", params: { maxWidth: 6.5 } }, own),
+    { field: "response.ranging.maxWidth" });
   assert.equal(R.rehearsal(p, packet, {}, O)[0].reason, undefined, "A resolved executable fallback does not claim an unknown current value.");
-  r.ranging.allowScheduleOverride = false;
-  assert.equal(R.plan(r, packet).reason, "sensor-schedule-protected");
-  r.ranging.allowScheduleOverride = true; p.authority.systems = [];
+  p.authority.systems = [];
   assert.equal(R.plan(r, packet).reason, "authority-denied");
   p.authority.systems = ["sensor"]; r.ranging.reacquire = false;
   assert.equal(R.plan(r, packet).met, false);
@@ -1528,7 +1697,7 @@ test("G16 stale ranging covers complementary uncovered sectors, conserves hardwa
       focusWidth: .2, policy: "coverage", active: true, schedule: { period: 2, duty: 1, phase: 0 } }
   ];
   S.applyCommands(f.w, "a", { groups: [{ shipIds: [f.ship.id], systems: { sensor: { groups } } }] }, { assess: false });
-  const program = install(f, "range-the-shooter", { allowScheduleOverride: true, allowCueOverride: true, duration: 5, maxWidth: Math.PI, maxCount: 1 });
+  const program = install(f, "range-the-shooter", { duration: 5, maxWidth: Math.PI, maxCount: 1 });
   deliver(f, track()); f.w.time = 45;
   const packet = { ...C.observation(f.w, S, f.ship), standingOrders: program }, before = S.clone(packet), plan = R.plan(program.responses[0], packet);
   const assigned = plan.orders.systems.sensor.groups.slice(1);
@@ -1555,10 +1724,7 @@ test("G16 stale ranging covers complementary uncovered sectors, conserves hardwa
   await review(f, 45); await review(f, 50);
   assert.deepEqual(f.ship.systems.sensor.groups, groups);
   const runtime = Object.assign(C.createRuntime({ replay: true, entries: f.runtime.entries, strategy: C.algorithms }), { turn: 0 });
-  for (const at of [45, 50]) {
-    replay.time = at;
-    await C.review(replay, S, runtime);
-  }
+  for (const at of [45, 50]) await review({ w: replay, runtime }, at);
   assert.deepEqual(S.clone(replay), S.clone(f.w));
   await review(f, 90);
   assert.equal(f.ship.captainReview.responses["range-the-shooter"].count, 1);
@@ -1569,7 +1735,7 @@ test("G16 complementary search preserves auto coverage without claiming it and k
     { id: "auto", moduleIds: [ids[0]], mode: "auto", heading: 0, width: 2 * Math.PI, active: true, policy: "coverage" },
     { id: "range", moduleIds: ids.slice(1), mode: "track", targetId: "local", heading: 0, width: .2, active: true }
   ];
-  const program = install(f, "range-the-shooter", { allowScheduleOverride: true, allowCueOverride: true, maxWidth: 1 });
+  const program = install(f, "range-the-shooter", { maxWidth: 1 });
   const packet = { ...C.observation(f.w, S, f.ship), time: 45, standingOrders: program, contacts: [track()],
     own: { ...f.ship, systems: { ...f.ship.systems, sensor: { groups } } } };
   const plan = R.plan(program.responses[0], packet);
@@ -1601,7 +1767,8 @@ test("compact policy card and pure rehearsal show current gates/counts without e
   C.assign(f.ship, program);
   const view = P.commander(S.observe(f.w, "a")), before = structuredClone(f.w);
   const card = P.inspect(view, { kind: "officers", id: f.ship.id, facet: "policy" }).data;
-  assert.ok(Buffer.byteLength(JSON.stringify(card)) <= 625);
+  assert.ok(Buffer.byteLength(JSON.stringify(card)) <= 625, JSON.stringify(card));
+  assert.equal(card.md1Budget, undefined, "a reflex without a watch cannot spend Decision-1 calls");
   assert.match(card.rows[0][1], /shield-low\(lowest\):1\/"<0.7"/);
   assert.equal(card.rows[0][2], "not-met");
   const rehearsal = P.inspect(view, { kind: "officers", id: f.ship.id, facet: "rehearsal" }).data;
@@ -1958,7 +2125,7 @@ test("losing the sensor retires its outstanding cue before repair", async () => 
 });
 test("hidden enemy pose changes cannot change deterministic choices with identical delivered evidence", async () => {
   for (const preset of ["clear-fire-lane", "launch-on-threat", "range-the-shooter"]) {
-    const f = fixture(); install(f, preset, preset === "range-the-shooter" ? { allowScheduleOverride: true } : {});
+    const f = fixture(); install(f, preset);
     deliver(f, track());
     f.ship.receivedIntel.friendly = { friend: { id: "friend", layer: 2, x: 250, y: 0, vx: 0, vy: 0,
       radius: 1, epoch: 0, accelerationBound: 0, positionSigma: 0 } };
@@ -1989,19 +2156,21 @@ test("drive/shield proxy requires both original fresh bands without claiming pay
   assert.deepEqual(R.payloadThreats(payloadPacket(f, { ...c, bands: { ...c.bands,
     shield: { ...c.bands.shield, epoch: -20 } } }), gates), [], "a fresh relay does not freshen an old band");
   assert.deepEqual(R.payloadThreats(payloadPacket(f, { ...c, vx: 10 }), gates), []);
-  f.w.intel.a.contacts = [{ ...c, ownerId: "other-receiver" }];
+  replaceDeliveredContacts(f.w, "a", [{ ...c, ownerId: "other-receiver" }]);
   assert.deepEqual(R.payloadThreats(C.observation(f.w, S, f.ship), gates), []);
 });
 test("CURRENT groups actual owners/apertures and current fire gates before historical notices", () => {
   const f = fixture({ drive: 3, sensor: 2, shield: 2, laser: 2 });
   install(f, ["hold-site", "range-the-shooter", "payload-defense"]);
+  deliver(f, { ...track("local"), fireControl: { evaluatedAt: 0, eligible: true, reasons: [] } });
   const own = S.observe(f.w, "a"), s = own.own[0], sensors = s.inventory.filter(m => m.type === "sensor");
   s.effectiveSensors = [{ moduleIds: sensors.map(m => m.id), mode: "fixed", heading: .4, width: .25, active: true,
     schedule: { period: 2, duty: .4, phase: 0 } }];
   sensors[0].missionOwners = { mode: { kind: "reflex", id: "cue", at: 0 } };
   s.captain.trace = { entries: [{ at: -5, id: "old", status: "blocked", reason: "historical-rejection" }], omitted: 0 };
   s.systems.laser = { ...s.systems.laser, enabled: true, mode: "track", targetId: "local", targetIds: ["local"] };
-  own.contacts = [{ ...track("local"), ownerId: s.id, fireControl: { evaluatedAt: 0, eligible: true, reasons: [] } }];
+  const pictureOwner = s.contactPictureOwnerId ?? s.id;
+  own.contacts = [{ ...track("local"), ownerId: pictureOwner, fireControl: { evaluatedAt: 0, eligible: true, reasons: [] } }];
   s.fireControl = { targets: [{ contactId: "local", at: -5, withheld: { "target-occluded": 10 }, pulsesEmitted: 0 }] };
   own.own.push({ ...S.clone(s), id: "dead", alive: false });
   const view = P.commander(own), current = P.inspect(view, { kind: "officers", facet: "current" });
@@ -2021,7 +2190,9 @@ test("CURRENT groups actual owners/apertures and current fire gates before histo
   assert.match(laser[5], /local:eligible/);
   assert.doesNotMatch(laser[5], /target-occluded/, "a historical rejection is not a current veto");
   s.systems.laser.mode = "auto";
-  own.contacts.push({ ...track("old-local", -30), ownerId: s.id });
+  const aged = { ...track("old-local", -30), ownerId: pictureOwner };
+  own.contacts.push(aged);
+  s.receivedIntel = { ...s.receivedIntel, contacts: { ...s.receivedIntel.contacts, [aged.id]: aged } };
   const auto = P.inspect(P.commander(own), { kind: "officers", id: s.id, facet: "current" });
   while (auto.next) {
     const page = P.inspect(P.commander(own), auto.next);
@@ -2103,7 +2274,7 @@ test("G16 CURRENT projects actual topology cue clearing and split authority with
 });
 test("G14 CURRENT names actual group owners, permissions, firing/rearm gates and newest retained field writes", () => {
   const f = fixture({ drive: 2, sensor: 1 });
-  install(f, "range-the-shooter", { allowScheduleOverride: true });
+  install(f, "range-the-shooter");
   const own = S.observe(f.w, "a"), s = own.own[0], sensor = s.inventory.find(m => m.type === "sensor");
   s.systems.sensor.groups = [{ id: "range", moduleIds: [sensor.id], mode: "fixed", active: true, width: .8, heading: 1 }];
   s.effectiveSensors = structuredClone(s.systems.sensor.groups);
@@ -2222,7 +2393,7 @@ test("G39 control receipt joins group ownership, original cue age, alias resolut
   f.w.time = 124;
   f.ship.systems.sensor = { mode: "track", targetId: "resolved", active: true, width: .3,
     groups: [{ id: "sensor-all", moduleIds: [sensor.id], mode: "track", targetId: "old-cue", active: true, width: .3 }] };
-  install(f, "range-the-shooter", { allowCueOverride: false });
+  install(f, "range-the-shooter");
   const receipt = fullCurrent(P.commander(S.observe(f.w, "a")), { kind: "ship", id: f.ship.id, facet: "captain-timeline" });
   const row = receipt.data.find(r => r.record === "module-table" && r.moduleId === sensor.id);
   assert.equal(receipt.data[0].purpose, "effective-control-receipt");
@@ -2233,9 +2404,9 @@ test("G39 control receipt joins group ownership, original cue age, alias resolut
   assert.equal(row.aliases[0].resolved, "resolved");
   assert.equal(row.aliases[0].ageSeconds, 119, "delivery does not freshen the original measurement");
   assert.equal(row.cue.cueOriginalAgeSeconds, 119);
-  assert.ok(row.blocked.some(b => b.reason === "write-shadowed" && b.gate === "commander-cue-protected" && b.owner.scope === "group:sensor-all"));
-  assert.ok(row.conditional.every(c => c.now.eligible === false && c.now.reason === "write-shadowed" &&
-    c.writeRoutes.some(route => route.gate === "commander-cue-protected")));
+  assert.equal(row.blocked, undefined);
+  assert.ok(row.conditional.some(c => c.now.eligible && c.writeRoutes.some(route =>
+    route.status === "through-group" && route.effective.targetId === "old-cue" && route.proposed.targetId === null)));
   assert.ok(!JSON.stringify(receipt).includes("b-1"));
 });
 test("G39 receipt preserves an authored cleared cue instead of attributing a captain cue to the commander", () => {
@@ -2308,7 +2479,7 @@ test("payload-defense triggers only on fresh, delivered, closing payload-band tr
   assert.deepEqual(threats(payload({ y: 600 })), [], "closest approach misses by more than missKm");
   assert.deepEqual(threats(payload({ deliveredAt: 3 })), [], "not yet delivered");
   assert.deepEqual(R.payloadThreats(payloadPacket(f, payload({ x: 700 }), 20), gates), [], "older than maxAgeSeconds");
-  f.w.intel.a.contacts = [{ ...payload(), ownerId: "a-elsewhere" }];
+  replaceDeliveredContacts(f.w, "a", [{ ...payload(), ownerId: "a-elsewhere" }]);
   assert.deepEqual(R.payloadThreats({ ...C.observation(f.w, S, f.ship), time: 0 }, gates), [], "another receiver's copy");
 });
 test("payload-defense composes with hold-site, retargets lasers and shields at the payload, then restores without touching capture work", async () => {
@@ -2329,7 +2500,7 @@ test("payload-defense composes with hold-site, retargets lasers and shields at t
   await review(f, 5);
   assert.equal(f.ship.captainReview.responses["payload-defense"].count, 1, "a held engagement is not a new trigger");
   assert.deepEqual(f.ship.flight, flight); assert.deepEqual(f.ship.extraction, work); assert.deepEqual(capture.mission, captureMission);
-  f.w.intel.a.contacts = []; await review(f, 30);
+  replaceDeliveredContacts(f.w, "a", []); await review(f, 30);
   // A restored formerly-absent nullable list is written as null (cleared), the same setting.
   const settled = o => JSON.parse(JSON.stringify(o, (k, v) => v === null ? undefined : v));
   assert.deepEqual(settled(f.ship.systems.laser), settled(laser)); assert.deepEqual(f.ship.systems.shield, shield);
@@ -2342,7 +2513,7 @@ test("payload-defense composes with hold-site, retargets lasers and shields at t
     e => e.issues?.some(i => /params\.|allowFlightChange|evade/.test(`${i.path} ${i.message}`)), "capture hulls need explicit flight permission to evade");
   assert.throws(() => O.compile({ preset: "payload-defense", params: { rangeKm: -1 } }, f.ship), e => e.issues?.[0].path === "params.rangeKm");
 });
-test("explicit commander laser targets are protected; urgentThreatFallback appends the threat after the listed targets", () => {
+test("payload defense can replace commander laser priorities or append when ordered", () => {
   for (const fallback of [false, true]) {
     const f = fixture({ drive: 2, laser: 1, shield: 1 });
     const program = O.compile({ preset: "payload-defense", params: { urgentThreatFallback: fallback, shield: false } }, f.ship);
@@ -2351,7 +2522,7 @@ test("explicit commander laser targets are protected; urgentThreatFallback appen
       inventory: packet.own.inventory.map(m => m.type === "laser" ? { ...m, mission: undefined } : m) };
     const result = R.plan(program.responses.find(r => r.payloadDefense), { ...packet, own, standingOrders: program });
     if (!fallback) {
-      assert.equal(result.orders, undefined); assert.equal(result.reason, "explicit-targets-protected");
+      assert.equal(result.orders.systems.laser.targetIds[0], "pay");
     } else {
       const missions = Object.values(result.orders.moduleMissions);
       assert.deepEqual(missions[0].targetIds, ["listed", "pay"], "listed targets keep precedence");
@@ -2384,7 +2555,7 @@ test("steady-shield holds the shield on the most urgent delivered threat and ref
   const program = install(f, ["steady-shield", "range-the-shooter"]);
   assert.equal(O.needsCompile(program), false);
   deliver(f, { ...track("far"), x: 0, y: 1500, vx: 0, vy: 0 });
-  f.w.intel.a.contacts.push({ ...track("near"), x: -400, y: 0, vx: 5, ownerId: f.ship.id });
+  replaceDeliveredContacts(f.w, "a", [...f.w.intel.a.contacts, { ...track("near"), x: -400, y: 0, vx: 5, ownerId: f.ship.id }]);
   await review(f, 0);
   assert.equal(f.ship.systems.shield.enabled, true); assert.equal(f.ship.systems.shield.strategy, "steady");
   assert.equal(f.ship.captainReview.responses["steady-shield"].threat.id, "near");
@@ -2397,7 +2568,7 @@ test("steady-shield holds the shield on the most urgent delivered threat and ref
 test("payload-defense ignores undelivered hidden enemy hulls and pose changes", async () => {
   const f = fixture({ drive: 2, laser: 1, shield: 1 }); install(f, "payload-defense");
   Object.assign(f.w.ships[1], { x: 300, y: 0, vx: -10, vy: 0 });
-  f.w.intel.a.contacts = [];
+  replaceDeliveredContacts(f.w, "a", []);
   const laser = S.clone(f.ship.systems.laser), shield = S.clone(f.ship.systems.shield);
   await review(f, 0);
   assert.deepEqual(f.ship.systems.laser, laser); assert.deepEqual(f.ship.systems.shield, shield);
@@ -2451,7 +2622,7 @@ test("protected-terminal stays target-facing and passive until own delivered fir
   replay.time = 40;
   S.record(replay, "combat-light-received", { side: "a", shipId: f.ship.id, time: 40,
     incidenceBearing: .4, incidenceBearingSigma: .01, energy: 1 });
-  replay.intel.a.contacts = [{ ...track("terminal", 40), ownerId: f.ship.id }];
+  replaceDeliveredContacts(replay, "a", [{ ...track("terminal", 40), ownerId: f.ship.id }]);
   await C.review(replay, S, runtime);
   assert.deepEqual(replay, f.w, "Recorded captain results replay provider-free with the same private trace.");
 });
@@ -2473,7 +2644,7 @@ test("protected-terminal does not treat active emitters, foreign receivers, stal
   const stale = R.plan(r, packet);
   assert.equal(stale.orders.flight, undefined); assert.ok(stale.skipped.includes("target-estimate-unavailable"));
   assert.equal(stale.orders.systems.sensor.active, false);
-  f.w.intel.a.contacts = [{ ...track("terminal"), ownerId: "a-other" }];
+  replaceDeliveredContacts(f.w, "a", [{ ...track("terminal"), ownerId: "a-other" }]);
   assert.equal(C.observation(f.w, S, f.ship).contacts.some(t => t.id === "terminal"), false);
   assert.throws(() => O.compile({ preset: ["protected-terminal", "range-the-shooter"] }, f.ship), /both write/);
 });
@@ -2507,7 +2678,7 @@ test("payload-defense capture escape uses existing quiet/shield/timeout return, 
     }
     deliver(f, contact(10)); await review(f, 10);
     assert.equal(f.ship.flight.mode, "burn", "Fresh qualifying payload evidence prevents a quiet return.");
-    f.w.intel.a.contacts = [];
+    replaceDeliveredContacts(f.w, "a", []);
     const bank = f.ship.inventory.find(m => m.type === "shield");
     if (scenario === "shield") bank.shieldCharge = .1;
     if (scenario === "timeout") {

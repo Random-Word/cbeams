@@ -4,52 +4,236 @@
     "intro-deployment": {
       "file": "intro-deployment.mp3",
       "text": "Ansible confirms receipt of mind state. Welcome to the fleet, Admiral. I am Adjutant. I stand relieved of command at the system boundary of Tau Ceti. Please confirm successful mind state transfer by reconstructing your planned and sealed fleet disposition.",
-      "durationSec": 12.878333
+      "durationSec": 18.703667,
+      "sha256": "4c23c7373b25a3518b7d2cdf806fc2f1a58dfd6437f40855fa9c6d93ce0da6e0"
     },
     "intro-planning": {
       "file": "intro-planning.mp3",
       "text": "Fleet disposition confirmed, Admiral. All hulls are live on the tactical plot. Awaiting your orders.",
-      "durationSec": 7.83675
+      "durationSec": 5.694667,
+      "sha256": "0548995f8a5f079535ca0617b659babe34b4743d9125979f96940144722eaf0c"
     },
     "standby": {
       "file": "standby.mp3",
       "text": "Adjutant online. Standing by.",
-      "durationSec": 3.369833
+      "durationSec": 2.847333,
+      "sha256": "8881849502c72810fcc3e609362350254acb2c99f21ceb9c1ea16b8eb3da8aab"
     },
     "tutorial-fit-deploy": {
       "file": "tutorial-fit-deploy.mp3",
-      "text": "Welcome to Ember Watch, Admiral. I am Adjutant, your AI staff officer. Type in my panel or hold V to speak anytime for advice, map pings, or draft orders. For your first task, Drill Wing's Extractor is missing its capture rig. Fit it in the fleet builder, check the arrival vector, and deploy.",
-      "durationSec": 13.139583
+      "text": "Welcome to Ember Watch, Admiral. I am Adjutant, your AI staff officer. Click the highlighted headset or press V to talk with me live anytime, type in my panel, or click the highlighted question mark top-right for controls and shortcuts. First task: Drill Wing's Extractor needs a capture rig. Drag the highlighted Capture module onto Extractor, or click Extractor and then click Capture. Check the arrival vector, then click Deploy fleet.",
+      "durationSec": 23.562417,
+      "sha256": "3dbf81ee1a508cb9a7ebd13bd5c7b1d371b9f156f957eded4780ae22c4604e7e"
     },
     "tutorial-chart-transit": {
       "file": "tutorial-chart-transit.mp3",
       "text": "Fleet deployed. The target site lies inward through the gateway network. Plot a transit course through the gate and inspect the dashed preview.",
-      "durationSec": 9.247333
+      "durationSec": 9.038333,
+      "sha256": "ef6f46670285a98377379c77411e0e9f0f0d39156c5cc15f2611180b0ae95619"
     },
     "tutorial-brief-seal": {
       "file": "tutorial-brief-seal.mp3",
-      "text": "Before sealing your first window, review your captains' standing programs and directives so they can react in-turn. Then seal orders.",
-      "durationSec": 8.306917
+      "text": "Before ending your first turn, review your captains' standing programs and directives so they can react in-turn. Then click End Turn.",
+      "durationSec": 8.542083,
+      "sha256": "c3b87af537a39246bdbc2d942cc0d9fdaa47e9b99052cecec699b49f1eca7ee5"
     },
     "tutorial-fix-contact": {
       "file": "tutorial-fix-contact.mp3",
       "text": "A bearing line gives direction, not distance. Cross two passive lines for a silent fix, or cue an active sensor to range the contact directly.",
-      "durationSec": 9.717583
+      "durationSec": 9.848167,
+      "sha256": "ee2b9df1339068f754cc81baea1562fe425a788658396b313b78747f66c56388"
     },
     "tutorial-delegate-engage": {
       "file": "tutorial-delegate-engage.mp3",
       "text": "Contacts in range. Weapons are free with clear line of sight; warheads arm inside a hundred kilometers on a fresh fix. Review resolved turns with the time scrubber.",
-      "durationSec": 10.997583
+      "durationSec": 10.29225,
+      "sha256": "e5d65f741d74a4c209bc372bcf4e91de554a0dad627a08a780670c27cb68feb6"
     },
     "tutorial-survey-extract": {
       "file": "tutorial-survey-extract.mp3",
       "text": "Task the Extractor to the site to survey, excavate, and couple the relic. Once aboard, clear the outer boundary to extract.",
-      "durationSec": 8.80325
+      "durationSec": 9.247333,
+      "sha256": "29fe9606c9d4ed9313e438e955d45aab45650eaef0c0c42618c70ddbb49a84c4"
     },
     "tutorial-complete": {
       "file": "tutorial-complete.mp3",
       "text": "Relic extracted. Qualification complete, Admiral. Open the post-match replay to compare your sensor fixes against ground truth.",
-      "durationSec": 9.456333
+      "durationSec": 8.150167,
+      "sha256": "fdb0e6bd213d6595c23c49a3c183cf3775ced965e8462b51582caa4c7839472b"
+    },
+    "drill-nav-burn": {
+      "file": "drill-nav-burn.mp3",
+      "text": "Welcome, Admiral. I am Adjutant. Click the highlighted headset or press V anytime to talk with me live, ask questions, or have me draft orders for you. First, let's move Pathfinder without leaving Tender behind. Hold Control, or Command on a Mac, and drag from Pathfinder to plot a burn. Try ten percent thrust. That keeps speed and drive emissions low. Drag the amber end handle, or click the delta V chip, to set about twenty seconds. Keep the dashed track inside the arena so the detachment can catch up.",
+      "durationSec": 33.3845,
+      "sha256": "85427b1dbcca122b713c7d56ff48e1a891fcbfb70fa8a15184c6bb451c9a528c"
+    },
+    "drill-nav-separate": {
+      "file": "drill-nav-separate.mp3",
+      "text": "Tender can send some of its modules ahead as a ship of their own. Select Tender and open Regroup, or press R. Drag two drives and the sensor into one new hull so the detachment has thrust and eyes. You can give the draft hull orders now. When you end the turn, the split takes effect.",
+      "durationSec": 19.330583,
+      "sha256": "60e67cafc72d7944143cee0347002a884784019a3e156c48b8cfa542e5a1f515"
+    },
+    "drill-nav-rendezvous": {
+      "file": "drill-nav-rendezvous.mp3",
+      "text": "Select the detachment and right-click Pathfinder. Choose Rendezvous to close the gap and match velocity while keeping the hulls separate. Once they couple, you can transfer individual modules between them. If you mean to combine both ships, choose Dock and Merge instead. That also counts as a rendezvous.",
+      "durationSec": 19.591833,
+      "sha256": "88e91c0fd7ca0acb770c8b1ba0456d91644228645eaa85c3a3e363b5004c5083"
+    },
+    "drill-nav-dock": {
+      "file": "drill-nav-dock.mp3",
+      "text": "Now bring the detachment into Pathfinder's hull. Select the detachment, right-click Pathfinder, and choose Dock and Merge. Check that Pathfinder is the destination and end the turn. Once they dock, you'll find both inventories on one ship.",
+      "durationSec": 14.44575,
+      "sha256": "eb0626281086e7139cbd62355a2b89ba49a91242be687957b84b08a7974a3630"
+    },
+    "drill-fold-space-gateway": {
+      "file": "drill-fold-space-gateway.mp3",
+      "text": "Space has three stacked layers. Layer Two compresses distances sixteen times and Layer One compresses them four times, so fleets cross the star system fast through fold space. Select the ship named Courier on the map, then right-click the nearby gateway to order Transit into Layer One, and end the turn. Gateways have no speed limit and preserve your velocity.",
+      "durationSec": 22.178,
+      "sha256": "f6248f226866e7d5aaa01e59f58209310c2b307db19958bd289878eda2ea8dfc"
+    },
+    "drill-fold-space-normal": {
+      "file": "drill-fold-space-normal.mp3",
+      "text": "Courier crossed into Layer One with its speed intact and all drives healthy, while local distances expanded four times. Switch to Layer One with the layer stack or by double-clicking the gateway, plot Courier through the gateway down to Layer Zero, and end the turn. Only Layer Zero holds planets, moons, and relics.",
+      "durationSec": 20.63675,
+      "sha256": "41c018c33a70ea3eab1dd1835db57e49059222b1f70d2a5bc3ce50b829a84f36"
+    },
+    "drill-fold-space-crash": {
+      "file": "drill-fold-space-crash.mp3",
+      "text": "Public gateways are fast and safe, which also makes them predictable choke points. Switch back to Layer Two, select Outrider, open Orders and choose Emergency translation to drop directly into Layer One without a gateway, then end the turn. Watch how the jump immediately burns out half of Outrider's drives.",
+      "durationSec": 19.382833,
+      "sha256": "4fa8d426ff62fe72f6cbc54ca285e865c67731a1314156c09068d729f221f1d7"
+    },
+    "drill-fold-space-complete": {
+      "file": "drill-fold-space-complete.mp3",
+      "text": "Well done. You crossed from deep fold to normal space through public gateways and tested an emergency crash jump without one. Remember that ships carrying a relic can never translate, so plan your Layer Zero escape before you capture.",
+      "durationSec": 15.438333,
+      "sha256": "e8dd765d7be958dc32f6a02308689cccf4967b46703429773468a6f2640641f6"
+    },
+    "drill-sensors-bearing": {
+      "file": "drill-sensors-bearing.mp3",
+      "text": "A passive sensor listens without sending a pulse. Look for one arc and an unlit dot. From one scout you get the direction, but no distance. An active sensor, with three waves and a lit dot, can range from one ship. The trade-off is that an enemy can hear your beam well beyond echo range and get a bearing up to eight times sharper. Compare the scouts' bearings, or end the turn to give them time to listen.",
+      "durationSec": 26.801667,
+      "sha256": "19c6a9a3f4bf1e322ebe0ef644cd943984f4bca9ef805fca18ffe04dbb45740d"
+    },
+    "drill-sensors-fix": {
+      "file": "drill-sensors-fix.mp3",
+      "text": "You have direction. To work out distance without giving away your scouts, Control-drag, or Command-drag on a Mac, to burn one scout across the line of sight. A wider baseline gives the two passive bearings room to cross. For a tighter fix from one ship, aim its sensor along the bearing and turn on Active for a coded echo. At forty-five degrees you've reached eight times gain. A narrower beam just covers less sky. Anyone listening can hear that pulse well beyond echo range.",
+      "durationSec": 31.08575,
+      "sha256": "375c0f940e202b1a2da21a53db8e64d7bb5375e131b8379fb0ab9a283bc89d4e"
+    },
+    "drill-flank-maneuver": {
+      "file": "drill-flank-maneuver.mp3",
+      "text": "Vanguard is looking straight into the target's cloak. The deceiver suppresses emissions along that search axis, so listening harder from the same spot won't help much. Leave Vanguard there for reference. Hold Control, or Command on a Mac, and drag Outrider north to plot a burn across the axis. End the turn so Outrider can listen from outside the cone.",
+      "durationSec": 22.752667,
+      "sha256": "34ae2f7662eeb9bd7ca2971b305475a9e84a27ac81cff52c30eef73b741cd1b6"
+    },
+    "drill-flank-crossfix": {
+      "file": "drill-flank-crossfix.mp3",
+      "text": "Bring Far Probe into the search. Keep its sensor passive, point it northeast, and drag the arc edge to forty-five degrees. That gives you the full eight times gain without sending a ping. The target's faint signal may be enough from this angle. When both receivers have a usable bearing, look for a passive cross-fix. Expect more uncertainty than you'd get from a close active echo.",
+      "durationSec": 22.9355,
+      "sha256": "9f6befcf6402191848c55bfa06b161cafbabf26fe5bd3f1beae915acbbebd717"
+    },
+    "drill-blockade-cloak": {
+      "file": "drill-blockade-cloak.mp3",
+      "text": "Courier's deceivers can hide signature bands inside a Conceal cone, project fake emissions, or jam an enemy receiver with noise. Select Courier and drag each dim E W stub onto a different picket to turn on Conceal and track it. If you see times two on a shared handle, click it or Alt-drag to split the modules. Drag each arc edge to ninety degrees or less. A narrower cone concentrates more power on that picket. Right-click a handle or open E W on the ship strip to change modes or choose bands. Leave Courier coasting so drive emissions don't give you away.",
+      "durationSec": 34.742833,
+      "sha256": "f20ed5b8bcda913a418bcb253a5639cc38300fa1817010c8bbe03903c60e1d70"
+    },
+    "drill-blockade-clear": {
+      "file": "drill-blockade-clear.mp3",
+      "text": "Both cloaks are aimed now. Courier is coasting with its drive off, and each picket is looking into a Conceal cone. You can check Hypothetical Observer to see how far away someone could hear Courier. Keep your distance. If you stray too close, active radar can still get an echo through the cloak. Leave the course alone and end the turn to slip past the rally line, six hundred kilometres east of the arena centre, without taking a hit.",
+      "durationSec": 25.129833,
+      "sha256": "b2effe1f809fb00e25ee58d80594de1fcabcb1c047e965997d856af7758c1a60"
+    },
+    "drill-shields-angle": {
+      "file": "drill-shields-angle.mp3",
+      "text": "Drag Aegis's amber shield handle onto Corsair to track incoming fire. The shield opens automatically for your own laser pulses. Choose Steady only if you want unbroken cover even when it blocks your shot. You can narrow the arc to block a heavier hit.",
+      "durationSec": 16.64,
+      "sha256": "900cb524f3ecff7906dbef55101f831ea9dbbb1143552b12883f3805f405facb"
+    },
+    "drill-shields-fire": {
+      "file": "drill-shields-fire.mp3",
+      "text": "Click Target on Aegis's ship strip, then click Corsair on the map. You can also drag Target onto Corsair. That sets your firing priority. Weapons start free, so Aegis fires as soon as it has a clear shot. Or order Dart to strike a fresh ranged contact and arm on the terminal approach.",
+      "durationSec": 21.472667,
+      "sha256": "f37fbf9bf911323e5eb7303b962f62c92e6b591c13c58f0ec240ac87cdfc9ec3"
+    },
+    "drill-captains-program": {
+      "file": "drill-captains-program.mp3",
+      "text": "Both commanders seal before either fleet moves. The turn runs for 60 to 300 seconds without a planning pause. Your ships follow sealed orders unless you authorize a captain response. Set Shield on fire for Sentinel and Evade and shield for Surveyor. You can set a damage threshold for Surveyor instead. A reflex runs the response you chose. It ignores typed notes. End the turn and listen for both captains.",
+      "durationSec": 28.891417,
+      "sha256": "2164c314c62b15797702da68cec81bb74ae41e52e5a681df0dd328c655c231a3"
+    },
+    "drill-captains-review": {
+      "file": "drill-captains-review.mp3",
+      "text": "Scrub back to the Captain badge beside Sentinel. The first beam gave the captain a bearing. The captain turned the shields to face it and left them in sync with the lasers. The banks open for Sentinel's own pulses, then close for the next incoming shot. Find the captain's decision and Sentinel's return fire in the Turn Log.",
+      "durationSec": 20.63675,
+      "sha256": "e8396a321e6d85382103664a8e3edef9922c37502843323a621a144a446ad5e4"
+    },
+    "drill-captains-cover": {
+      "file": "drill-captains-cover.mp3",
+      "text": "Keep Sentinel between the Raider and Surveyor. Sentinel needs a clear line for its lasers; leave Surveyor behind and off that line. If you haven't driven off the Raider, keep both orders in place for one more turn and check that Surveyor came through intact.",
+      "durationSec": 15.72575,
+      "sha256": "7bbbeb6514b180be954670956fa3f435d3c704107a05f5ff412e83ce32b6400f"
+    },
+    "drill-captains-ai-draft": {
+      "file": "drill-captains-ai-draft.mp3",
+      "text": "Now that you have practiced plotting burns, sensors, and reflexes by hand, you do not have to configure every ship manually in a real battle. I can draft courses, sensor sweeps, weapons rules, and captain programs for your whole fleet from plain English. Here is your situation. Hostile ships are probing from the east. Your goal is to hold them off with your two-ship wing: Vanguard covering the eastern approach, Skirmisher guarding the north flank, both ranging east with weapons free, and pulling back if hull damage reaches twenty percent. Click the highlighted headset or press V to tell me your plan live, type it into my dock, or click Draft screen orders to try an example request. I will stage drafts for both ships on the map so you can inspect them. I only draft; you decide whether to adjust or seal them.",
+      "durationSec": 39.235917,
+      "sha256": "9dcce8b107a9a2517473832a907f067704f2020d56cc2b2a255d26b53ce48028"
+    },
+    "drill-captains-ai-brief": {
+      "file": "drill-captains-ai-brief.mp3",
+      "text": "Check both ships on the plot. Their drafts start with basic shield reflexes, which only turn shields toward the first shot. Next, select Vanguard and switch to AI Captain in the Captain drawer. An AI Captain reads your commander's briefing mid-turn on contact, incoming fire, or damage, and adapts Vanguard's course and systems within your limits. Give it a clear job and fallback rule, such as: Screen Skirmisher, range east, keep weapons free, and break west at twenty percent hull damage. End the turn when both ships look right.",
+      "durationSec": 33.489,
+      "sha256": "e400293cd4470dd700e8202cdea1438b34189f244aadcb2027eae52999cc871e"
+    },
+    "drill-captains-ai-review": {
+      "file": "drill-captains-ai-review.mp3",
+      "text": "Watch both ships execute your screen and read Vanguard's captain report. Open the Turn Log to see when the captain acted and which orders changed. If live AI captains are offline, the shield reflex still turns Vanguard's shields into the beams while its lasers return fire. Hold the screen for one more turn to finish the drill.",
+      "durationSec": 20.5845,
+      "sha256": "7e33899adb555bc95dde89f939db620f71b6c340d13bb87cc1265622ee151c7d"
+    },
+    "drill-missile-counter": {
+      "file": "drill-missile-counter.mp3",
+      "text": "The escort is jamming Bastion from the northeast. Its noise buries weak echoes. Breaker One leads with shields, the second Breaker makes your lasers divide their time, and Mirage Dart hides part of its signature. Aim Bastion's active sensor east and pull the arc down to forty-five degrees. That puts more power on the missiles. Turn on Outpost's active sensor. It can range from outside the jam cone. Keep the lasers free, face Bastion's shields toward the salvo, and end the turn.",
+      "durationSec": 29.831833,
+      "sha256": "4a16fda5307c9faa996fafdd770407a9ed8f979388ab2ce3286b3cd03bd7957d"
+    },
+    "drill-missile-engage": {
+      "file": "drill-missile-engage.mp3",
+      "text": "Use the turn scrubber to compare the first returns and laser pulses. A bearing tells you where to look. A fresh range gives your lasers a firing solution. Breaker One can soak up early shots with its nose shield. Your own pulses don't confirm a hit. If the salvo is closing, keep it in the sensor arc. A burn across its approach makes the missiles turn and can buy another firing cycle before they reach arming range.",
+      "durationSec": 26.200833,
+      "sha256": "0e106db1d0dbac5c4e2782368f2ce0c46b894116b704db3e3862693a22d58fbc"
+    },
+    "drill-missile-defeated": {
+      "file": "drill-missile-defeated.mp3",
+      "text": "Bastion survived. None of the incoming warheads can make another run. In playback, check how long your lasers had between the first ranged fix and the closest approach. That is the time you bought with sensor gain and an off-axis picket. Against another salvo, leave yourself room to turn before the first missile reaches terminal range.",
+      "durationSec": 20.84575,
+      "sha256": "431210de1b6da405e305bf8fae1f1582633bac3534f76fd9ba4b886a8d89459b"
+    },
+    "drill-missile-ew": {
+      "file": "drill-missile-ew.mp3",
+      "text": "A lone missile gives Bulwark's lasers one track to work on. Give them three. Select Static, open electronic warfare, and aim a narrow Jam cone at Bulwark. Leave Static's active sensor on. The whole bubble needs its range. Enable Hammer One's amber shield and face it east to catch the first pulses. Aim Phantom's Conceal cone at Bulwark to hide its emissions. You can also project a signature band from the electronic warfare handle's menu.",
+      "durationSec": 27.428583,
+      "sha256": "1a82c76528fdb0fc86884353cb1b852bf6e039d64e4c8d2b26ac94ae4449a54c"
+    },
+    "drill-missile-launch": {
+      "file": "drill-missile-launch.mp3",
+      "text": "Select at least two missile hulls. Right-click Bulwark's ranged contact and choose Strike, or press K and pick the contact. Leave Static on station. With terminal arming, the warheads stay inert until each missile is within arming range of a fresh delivered fix. The default is one hundred kilometres. Static's shared range can qualify each missile, measured from its own hull. Check the strike paths, then end the turn.",
+      "durationSec": 28.290583,
+      "sha256": "7af785f2bb79af91a13f4a8d8fe407f6d9804a24305d366cc369fdab9e23b510"
+    },
+    "drill-missile-impact": {
+      "file": "drill-missile-impact.mp3",
+      "text": "Play back the run and find the arming receipt before the blast. Static fed the bubble fresh ranges while adding noise to Bulwark's receivers. Hammer One's nose shield could take the first pulses, and Phantom's deceiver made its emissions harder to read. The missiles arrived close enough together to share the risk. The blast took Bulwark out. Its shield was built for laser fire.",
+      "durationSec": 23.797583,
+      "sha256": "9cb43a123c052fbd30a2532e11c3ff974c69c47bf42a0835416cdb996ec31d51"
+    },
+    "drill-complete": {
+      "file": "drill-complete.mp3",
+      "text": "Simulation complete, Admiral. Proceed to the next exercise or run this one again.",
+      "durationSec": 5.302833,
+      "sha256": "9cf1b46dd11f052b89de133e965e294b27ac659980c81359b7a8c1590fc864a2"
     }
   }
 }

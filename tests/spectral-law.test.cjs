@@ -110,12 +110,14 @@ test("fused bands report present, weak or not-detected with an upper bound, neve
   close(Law.bandConfidence(first, "drive", 115), first.drive.confidence * .75, 2e-3, "query-time decay");
 });
 
-test("deception task bands validate kinds, overlap, emptiness and the three-band cap", () => {
+test("deception task bands validate kinds, overlap, emptiness and all seven taskable bands", () => {
   assert.deepEqual(Law.taskBands({}), { concealBands: ["deceiver"], projectBands: [] });
   assert.deepEqual(Law.taskBands({ concealBands: ["warhead"], projectBands: ["sensor"] }),
     { concealBands: ["warhead"], projectBands: ["sensor"] });
   assert.throws(() => Law.taskBands({ concealBands: [], projectBands: [] }), /at least one/);
-  assert.throws(() => Law.taskBands({ concealBands: ["drive", "laser", "shield", "warhead"] }), /at most 3/);
+  const taskable = Law.BANDS.filter(band => band !== "quantum-endpoint");
+  assert.deepEqual(Law.taskBands({ concealBands: taskable }).concealBands, taskable);
+  assert.throws(() => Law.taskBands({ concealBands: ["quantum-endpoint"] }), /band/i);
   assert.throws(() => Law.taskBands({ concealBands: ["drive"], projectBands: ["drive"] }), /both/);
   assert.throws(() => Law.taskBands({ concealBands: ["hull"] }), /unknown band/);
   assert.throws(() => Law.taskBands({ projectBands: ["sensor", "sensor"] }), /repeat/);
@@ -130,7 +132,7 @@ test("jam is capped at the receiver ceiling and never masks the deceiver band th
     const r = Law.jammedRadius(k, J0);
     close(r * r * (1 + Math.min(J0 / (r * r), cap)), k, 1e-6 * k, `k=${k}`);
   }
-  close(Law.jammedRadius(16e4, J0), 100, 1e-9, "saturated range is the clear range ÷ √(1 + cap)");
+  close(Law.jammedRadius((1 + cap) * 1e4, J0), 100, 1e-9, "saturated range is the clear range ÷ √(1 + cap)");
   assert.equal(Law.jammedRadius(0, J0), 0);
   const power = new Array(8).fill(0); power[Law.BAND.deceiver] = 2e-6; power[Law.BAND.drive] = 2e-6;
   const clear = Law.readout(power, { width: Math.PI * 2 }, 5), jammed = Law.readout(power, { width: Math.PI * 2, jam: cap }, 5);
@@ -194,7 +196,7 @@ test("jam depends on both windows: jammer gain inside its arc, ×G_rx in the rec
   const signal = Law.expectedSNR({ amplitude: 1, range: 1000, width: narrow }) / Law.expectedSNR({ amplitude: 1, range: 1000, width: TAU });
   close(signal, at({ rxWidth: narrow }) / at(), 1e-12, "signal and in-beam jam share G_rx");
   // Saturation applies to the final J: an in-beam 45° receiver saturates ×8 sooner.
-  close(Law.jamNoise(at({ rxWidth: narrow })), Law.LAW.jamCeiling, 0, "capped");
+  close(Law.jamNoise(Law.jamAt(2, 1000, { rxWidth: narrow })), Law.LAW.jamCeiling, 0, "capped");
 });
 
 test("active burn-through reflects jammer and receiver window weights", () => {
@@ -206,9 +208,9 @@ test("active burn-through reflects jammer and receiver window weights", () => {
   assert.ok(wideJam > inBeam && inBeam >= focused, `${wideJam} > ${inBeam} ≥ ${focused}`);
   // Options are the same as the precomputed 1 km jam.
   close(inBeam, Law.jammedActiveRadius(k4, Law.jamAt(1, 1, { rxWidth: narrow })), 1e-9, "options = number");
-  // Saturated self-screen: ÷(1 + cap)^¼ = ÷2 of the same receiver's clear range, whatever the weights.
-  close(focused, k4 ** .25 / 2, 1e-9, "saturated ratio holds");
-  close(Law.jammedRadius(16e4, { count: 1 }), 100, 1e-9, "passive ÷4 at saturation");
+  const scale = 1 + Law.LAW.jamCeiling;
+  close(focused, (k4 / scale) ** .25, 1e-9, "saturated active ratio");
+  close(Law.jammedRadius(scale * 1e4, { count: 1 }), 100, 1e-9, "saturated passive ratio");
 });
 
 test("home-on-jam: every source combined into a return is its signal; other returns stay noise", () => {
@@ -216,8 +218,20 @@ test("home-on-jam: every source combined into a return is its signal; other retu
   assert.deepEqual(Law.otherJam(12, [a, a2]), { own: 12, jam: 0 });
   assert.deepEqual(Law.otherJam(16, [a, a2, b]), { own: 16, jam: 0 }, "co-pooled sources are one return");
   assert.deepEqual(Law.otherJam(16, [a, a2]), { own: 12, jam: 4 }, "a resolved jammer's share stays noise");
-  assert.deepEqual(Law.otherJam(40, [a]), { own: 9, jam: Law.LAW.jamCeiling }, "J_other is capped");
+  assert.deepEqual(Law.otherJam(200, [a]), { own: 9, jam: Law.LAW.jamCeiling }, "J_other is capped");
   assert.deepEqual(Law.otherJam(5, [{ power: 1 }]), { own: 0, jam: 5 });
+});
+
+test("home-on-active reference errors for a full-duty 45° transmitter", () => {
+  const Combat = require("../combat-model.js"), { SENSOR } = require("../system-model.js");
+  const focused = Law.activeEmission(Math.PI / 4, SENSOR.sensorPower);
+  const milliradians = width => [1000, 2000, 5000].map(range => {
+    const response = Combat.homingSensorResponse({ range, strength: focused + Law.LAW.coldSignature, count: 1, width },
+      Law.LAW.homeOnActiveCap, SENSOR, 1, focused);
+    return Number((response.sigma * 1000).toFixed(2));
+  });
+  assert.deepEqual(milliradians(2 * Math.PI), [.5, .57, 1.41]);
+  assert.deepEqual(milliradians(Math.PI / 4), [.5, .5, .5]);
 });
 
 test("echo cross-section follows live hardware: 1.44 for the 8-module reference, nothing from ablated modules", () => {

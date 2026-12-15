@@ -6,9 +6,9 @@ module.exports = {
   setup: planning,
   steps: [
     { caption: "Click own ship on the map", run: selectShip, shot: true },
-    { caption: "Choose sequential flight from the mission toolbar", run: async c => {
-      await c.click('[data-mission="sequence"]');
-      c.assert.equal(await c.page.inputValue("#mission"), "sequence");
+    { caption: "Open the selected hull's flight socket", run: async c => {
+      await c.page.locator("#shipFlight").click();
+      await c.page.locator('#planning[data-task="flight"]').waitFor();
     }, shot: true },
     { caption: "Focus map → N: add a burn", run: async c => {
       await c.page.locator("#map").focus(); await c.press("n"); await c.ready();
@@ -35,7 +35,7 @@ module.exports = {
       await c.ready();
       const own = await c.api("a"); await c.click("#roll");
       await c.page.waitForFunction(() => window.__systemUI.state.view.submitted);
-      await c.api("b", "orders", { turn: own.turn, command: { duration: 30, groups: [] } });
+      await c.api("b", "orders", { turn: own.turn, command: { duration: 60, groups: [] } });
       await c.page.waitForFunction(turn => window.__systemUI.state.view.turn > turn && !window.__systemUI.state.busy, own.turn);
     }, shot: true },
   ],

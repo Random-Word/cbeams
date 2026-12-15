@@ -1,5 +1,5 @@
 "use strict";
-const { launch } = require("./helpers/browser.cjs");
+const { launch, startGameAgainstAutopilot, findMapObject, openShipTask, shipOrder, clearMapSelection } = require("./helpers/browser.cjs");
 const test = require("node:test"), assert = require("node:assert/strict"), fs = require("node:fs/promises");
 const os = require("node:os"), path = require("node:path"), { createGameServer } = require("../game-server.cjs");
 let chromium;
@@ -14,6 +14,7 @@ test("CIC assembly, camera, explicit targeting, draft safety and desktop instrum
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
     browser = await launch({ chromium });
     const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } }), errors = [];
+    await page.addInitScript(() => { window.Worker = undefined; });
     page.on("pageerror", e => errors.push(e.message));
     const url = `http://127.0.0.1:${server.address().port}`;
     const drag = async (from, to) => {
@@ -28,12 +29,9 @@ test("CIC assembly, camera, explicit targeting, draft safety and desktop instrum
       await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 12 }); await page.mouse.up();
     };
     await page.goto(url + "/system.html");
-    await page.route("**/api/system/matches", route => route.continue({
-      postData: JSON.stringify({ ...route.request().postDataJSON(), budget: 75, relicCount: 1, victoryTarget: 1, arrivalScenario: "legacy-normal" }),
-    }));
     await page.click("#setupOptions > summary");
     await page.click('[data-open-dialog="scenarioDialog"]');
-    await page.click("#newMatch");
+    await startGameAgainstAutopilot(page, { budget: 75, relicCount: 1, victoryTarget: 1, arrivalScenario: "fold-arrival" });
     await page.waitForFunction(() => window.__systemUI.state.view?.phase === "deployment" && !window.__systemUI.state.busy);
     const initial = await page.evaluate(() => JSON.stringify(window.__systemUI.state.plan.ships));
     await drag(page.locator('[data-source="a-1"][data-module="drive"]').first(), page.locator('[data-cluster="a-2"]'));
@@ -77,7 +75,7 @@ test("CIC assembly, camera, explicit targeting, draft safety and desktop instrum
 
     await page.click("#fitSelection");
     const radius = await page.evaluate(() => window.__systemUI.state.camera.radius);
-    await page.click("#focusShip"); await page.click("#zoomIn");
+    await page.click("#focusShip"); await page.locator("#map").press("+");
     assert.equal(await page.evaluate(() => window.__systemUI.state.follow), null);
     assert.ok(await page.evaluate(r => window.__systemUI.state.camera.radius < r, radius));
     await page.click("#fit");
@@ -85,40 +83,42 @@ test("CIC assembly, camera, explicit targeting, draft safety and desktop instrum
     await page.waitForFunction(() => window.__systemUI.state.view.phase === "planning" && !window.__systemUI.state.busy)
       .catch(async error => { error.message += "\n" + await page.evaluate(() => JSON.stringify({ error: document.querySelector("#error").textContent, status: document.querySelector("#status").textContent, plan: window.__systemUI.state.plan })); throw error; });
     await page.click("#continueRemaining");
-    const body = await page.evaluate(() => window.__systemUI.state.markers.find(m => m.kind === "body" && m.id !== "star"));
-    const map = await page.locator("#map").boundingBox();
-    const before = await page.inputValue("#mission");
-    await page.mouse.click(map.x + body.x, map.y + body.y);
-    assert.equal(await page.inputValue("#mission"), before, "selection is not a command");
-    assert.equal(await page.evaluate(() => window.__systemUI.state.groups.length), 0);
-    await page.click('[data-mission="rendezvous"]'); await page.click("#pickTarget");
-    const target = await page.evaluate(id => window.__systemUI.state.markers.find(m => m.id === id), body.id);
-    await page.mouse.click(map.x + target.x, map.y + target.y);
+    await findMapObject(page, "planet-1");
+    assert.equal(await page.evaluate(() => window.__systemUI.state.groups.length), 0, "selection is not a command");
+    await findMapObject(page, "a-1");
+    await shipOrder(page, "transit-orders");
+    const gateId = await page.evaluate(() => window.__systemUI.state.orderPick.gates[0].id);
+    await findMapObject(page, gateId);
     await page.waitForFunction(() => !window.__systemUI.state.previewing);
-    assert.equal(await page.evaluate(() => window.__systemUI.state.groups[0].flight.bodyId), body.id);
-    assert.equal(await page.isDisabled("#roll"), false);
+    assert.equal(await page.evaluate(() => window.__systemUI.state.groups[0].flight.legs.at(-1).nodeId), gateId);
+    await page.locator('#roll[aria-disabled="false"]').waitFor();
     await page.click("#clearOrders");
     await page.click("#continueRemaining");
-    await page.click("#systemSettings > summary");
-    await page.check("#patchSystems"); await page.selectOption("#sensorMode", "off");
+    await findMapObject(page, "a-1");
+    await openShipTask(page, "sensor");
+    await page.selectOption("#sensorMode", "off");
     await page.waitForFunction(() => !window.__systemUI.state.previewing);
     assert.equal(await page.evaluate(() => "flight" in window.__systemUI.state.groups[0]), false, "system changes must not restart continuing burns or capture dwell");
     await page.click("#clearOrders");
     await page.click("#continueRemaining");
 
-    await page.click('[data-mission="burn"]'); await page.fill("#burnDuration", "90000");
-    await page.waitForFunction(() => !window.__systemUI.state.previewing);
-    assert.equal(await page.isDisabled("#roll"), true, "invalid draft cannot seal");
-    await page.fill("#burnDuration", "300");
+    await findMapObject(page, "a-1");
+    await page.locator("#map").press("n"); await openShipTask(page, "flight");
+    const staged = await page.evaluate(() => JSON.stringify(window.__systemUI.state.groups));
+    await page.fill("#mapBurnDuration", "90000");
+    assert.equal(await page.locator("#mapBurnDuration").getAttribute("aria-invalid"), "true");
+    assert.equal(await page.evaluate(() => JSON.stringify(window.__systemUI.state.groups)), staged,
+      "the invalid value never enters the sealable draft");
+    await page.fill("#mapBurnDuration", "300");
     await page.waitForFunction(() => !window.__systemUI.state.previewing);
     assert.equal(await page.isDisabled("#roll"), false);
     await page.click("#fitSelection");
-    const burn = await page.evaluate(() => window.__systemUI.state.markers.find(m => m.kind === "burn"));
+    const burn = await page.evaluate(() => window.__systemUI.state.markers.find(m => m.kind === "leg-vector"));
     const burnMap = await page.locator("#map").boundingBox();
     await page.mouse.move(burnMap.x + burn.x, burnMap.y + burn.y); await page.mouse.down();
     await page.mouse.move(burnMap.x + burn.origin.x, burnMap.y + burn.origin.y - 90, { steps: 5 }); await page.mouse.up();
     await page.waitForFunction(() => !window.__systemUI.state.previewing);
-    const flight = await page.evaluate(() => window.__systemUI.state.groups[0].flight);
+    const flight = await page.evaluate(() => window.__systemUI.state.groups[0].flight.legs.find(leg => leg.mode === "burn"));
     const rotation = await page.evaluate(() => window.__systemUI.state.viewRotation);
     assert.ok(Math.abs(Math.atan2(Math.sin(flight.heading + rotation - Math.PI / 2), Math.cos(flight.heading + rotation - Math.PI / 2))) < .01);
     assert.ok(flight.power > .5 && flight.power < .6);
@@ -128,25 +128,29 @@ test("CIC assembly, camera, explicit targeting, draft safety and desktop instrum
     const hold = new Promise(resolve => { releaseOld = resolve; });
     await page.route("**/api/system/matches/*/preview", async route => {
       const command = route.request().postDataJSON().command;
-      if (command.groups[0]?.flight?.power === .2) {
+      if (command.groups[0]?.flight?.legs?.some(leg => leg.mode === "burn" && leg.power === .2)) {
         const response = await route.fetch(); intercepted();
         await hold; await route.fulfill({ response });
       } else await route.continue();
     });
-    await page.fill("#power", "20"); await captured;
+    const power = page.locator("#mapBurnPower");
+    await power.fill("20"); await captured;
     assert.equal(await page.isDisabled("#roll"), true);
-    await page.fill("#power", "80");
+    await power.fill("80");
     await page.waitForFunction(() => !window.__systemUI.state.previewing);
     const currentPaths = await page.evaluate(() => JSON.stringify(window.__systemUI.state.paths));
     releaseOld(); await page.waitForTimeout(100);
     assert.equal(await page.evaluate(() => JSON.stringify(window.__systemUI.state.paths)), currentPaths, "late preview cannot overwrite a newer draft");
     await page.unroute("**/api/system/matches/*/preview");
-    await page.locator("details").filter({ has: page.locator("#advanced") }).locator("summary").click();
+    await page.keyboard.press("Escape");
+    await openShipTask(page, "captain");
+    await page.click("#openCaptainProgram");
     await page.fill("#advanced", "{");
-    assert.equal(await page.isDisabled("#roll"), true);
-    await page.selectOption("#mapObject", "a-2");
-    await page.click('[data-mission="coast"]'); await page.waitForFunction(() => !window.__systemUI.state.previewing);
-    assert.equal(await page.isDisabled("#roll"), true, "editing another ship must not erase an invalid draft");
+    assert.equal(await page.locator("#advanced").getAttribute("aria-invalid"), "true");
+    await page.keyboard.press("Escape");
+    await findMapObject(page, "a-2");
+    await page.locator("#map").press("n"); await page.waitForFunction(() => !window.__systemUI.state.previewing);
+    assert.equal(await page.evaluate(() => window.__systemUI.state.groups.some(g => g.shipIds.includes("a-2") && g.flight)), true);
     await page.click("#clearOrders");
     assert.equal(await page.isDisabled("#roll"), true, "clearing drafts also clears explicit fleet acknowledgements");
     await page.click("#continueRemaining");
@@ -157,7 +161,7 @@ test("CIC assembly, camera, explicit targeting, draft safety and desktop instrum
         document.elementFromPoint(footer.right - 40, footer.top + 20).closest("footer");
     }), "floating commitment cluster preserves map area and remains above the canvas");
 
-    await page.click("#clearSelection");
+    await clearMapSelection(page);
     assert.equal(await page.locator(".planner").isVisible(), false);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.click("[data-glossary]");

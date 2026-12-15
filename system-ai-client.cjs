@@ -35,10 +35,14 @@ Choose objectiveVisibility:"hidden-v1" explicitly for undisclosed starting sites
 controllers defaults to {"a":"external","b":"heuristic"}: A is player-controlled,
 B is the built-in autopilot. For two humans or persistent AI commanders, explicitly
 create with controllers:{"a":"external","b":"external"} before initializing them.
+At creation, list machine-controlled sides in automatedSides:["a","b"] (or just
+the machine's side for a human-vs-AI match) to disable browser radio for those sides.
 Optional planningClock:{initialSeconds,incrementSeconds} (Fischer wall-clock thinking bank per side;
-default null = untimed; experiment helpers use 2700+90) runs only while that side's planning decision is
+default null = untimed; experimentMatchOptions defaults to 1200+90) runs only while that side's planning decision is
 unsealed. Deployment is untimed. At 0 the server seals continue-standing-orders for every hull, discards
-unsealed drafts and gives only the increment next boundary; not a loss. Observations show only your own clock.
+unsealed drafts and waits for the next increment; not a loss. Fixed planning grants increments at the
+first decision and 600 s sync boundaries, not mid-window wakes. Observations show your own bank's
+net change since the start and how much time you used on your last closed decision.
 Optional timeLimit is null (default), 21600, 43200, 86400 or 172800 simulated
 seconds. Read public timeRemaining; execution stops exactly at the limit.
 More extractions wins, then destroyed enemy hardware purchase points (warheads 0),
@@ -82,8 +86,8 @@ Only own delivered flybyWindows authorize ${minimumCommanderWindow}s brief-comba
 can consent to continueWindows:1..6; the shorter allowance applies and significant
 changes or completed plans stop continuation at a window boundary. Read turnReport
 and rollout for the entire execution, not just recent events. All own hulls remain
-editable. Optional groups[].damageResponse:{hpLoss,heading} arms one local,
-one-shot withdrawal; null disarms it. Preview is not full-route sealing validation.
+editable. Author captain responses, doctrines or watches for own damage reactions.
+Preview is not full-route sealing validation.
 Fixed-planning submissions return once both inputs are durably sealed, with
 resolving:true while execution runs. Observe --wait returns the last committed
 boundary until execution completes; do not resubmit or treat that old boundary as
@@ -183,10 +187,10 @@ preview and replace flight explicitly. Empty/system-only orders preserve clocks.
 Friendly rendezvous: {"groups":[{"shipIds":["a-1"],"flight":{"mode":"rendezvous","shipId":"a-2"}}]}.
 Same-layer own ships match velocity under real thrust; ≤1 km / ≤0.1 km/s for10s
 joins a local fleet ONLY without following flight legs. Hulls stay separate.
-When own[].localFleet.members[].ready is true, stage exact installed IDs:
-{"reconfigure":[{"kind":"transfer","shipId":"a-1","targetId":"a-2","moduleIds":["a-1:laser-1"]}]}.
-Both sides seal; physical readiness is rechecked. Departures keep membership but
-disable transfers. Explicit dock still merges hardware; fleet has no captain.
+Dock can move exact installed IDs or merge all hardware (omit moduleIds):
+{"reconfigure":[{"kind":"dock","shipId":"a-1","targetId":"a-2","moduleIds":["a-1:laser-1"]}]}.
+If own[].localFleet.members[].ready is true, this executes at the sealed boundary;
+otherwise it rendezvouses and completes after coupling. The local fleet has no captain.
 objectives:{total,target,score:{a,b}} is extraction score; pickup earns no point.
 Use publicRelicSites[].bodyId or relic.anchored.fixes[].bodyId for {mode:"capture",bodyId:"planet-2"}.
 Use relic.mobile.tracks[].id for {mode:"capture",cargoId:"cargo-a-1"}.
@@ -262,7 +266,7 @@ function brief(o) {
     ...(o.phase === "deployment" ? [["plan", o.plan], ["costs", o.costs], ["rules", o.rules]] : []),
     ["own", o.own.map(s => Object.fromEntries(["id", "name", "alive", "editable", "x", "y", "vx", "vy",
       "layer", "modules", "mass", "acceleration", "flight", "flightProgress", "interceptPlan", "captureTarget", "carryingRelic", "captureProgress", "extraction", "shieldBank",
-      "docking", "localFleetId", "localFleet", "friendlyArrival", "operationReadiness", "effectiveSensors", "damageResponse", "captain"]
+      "docking", "localFleetId", "localFleet", "friendlyArrival", "operationReadiness", "effectiveSensors", "captain"]
       .filter(k => Object.hasOwn(s, k)).map(k => [k, s[k]])))],
     ["events", o.events.slice(-8)],
   ]));

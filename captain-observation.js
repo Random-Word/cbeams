@@ -1,5 +1,51 @@
 "use strict";
+const { md1Policy, MD1_RESERVE_SIGNALS } = require("./captain-schema.js");
+
+function md1Signals(packet) {
+  const event = id => packet.events?.includes(id);
+  const alert = (...ids) => packet.alerts?.some(a => a.active && ids.includes(a.event));
+  const met = (...types) => packet.wakeConditions?.some(w => types.includes(w.condition?.type));
+  const task = packet.captainTask;
+  const wake = id => [packet.wakeConditions, task?.defaultWake, task?.exceptionWake]
+    .some(conditions => conditions?.some(w => w.id === id));
+  const active = {
+    "incoming-beams": event("incoming-beams") || wake("incoming-beams") ||
+      packet.own?.incomingBeams?.groups?.some(group => {
+        const age = group.age ?? packet.time - group.lastAt;
+        return age >= 0 && age <= 30;
+      }),
+    damage: event("damage") || alert("damage") || met("hp-loss"),
+    "capability-lost": event("capability-lost") || alert("capability-lost") || met("capability-lost"),
+    "shield-low": alert("shield-low", "shield-draining", "coverage-loss") || met("shield-below"),
+    "flight-failed": event("flight-failed") || alert("flight-failed") || met("flight-failed"),
+    cargo: event("cargo") || event("capture") || alert("cargo") || wake("capture-geometry-changed"),
+    "contact-within": alert("threat-proximity") || met("contact-within", "contact-at-site") ||
+      task?.defaultWake?.some(w => w.id === "contact-within-reach"),
+    "contact-band": met("contact-band") || wake("warhead-band-closing"),
+    "navigation-danger": alert("navigation-danger"),
+    "doctrine-fault": event("doctrine-fault") || task?.exceptionWake?.some(w => w.id === "doctrine-fault"),
+    orders: event("orders"),
+    "flight-complete": event("flight-complete"),
+  };
+  return MD1_RESERVE_SIGNALS.filter(signal => active[signal]);
+}
+function md1Ledger(turn) {
+  return { turn, used: 0, routineUsed: 0, reserveUsed: 0, suppressed: { routine: 0, reserve: 0, total: 0 } };
+}
 function create(ctx, deps) {
+function md1Budget(ship, sideTurn, program, limit, policy = md1Policy(program, limit)) {
+  const prior = ship.captain?.md1Ledger, ledger = prior?.turn === sideTurn && prior || md1Ledger(sideTurn);
+  const { used, routineUsed, reserveUsed, lastAt, suppressed } = ledger;
+  const { limit: cap, reserve, reserveSignals } = policy;
+  const remaining = Math.max(0, cap - used);
+  const routineRemaining = Math.max(0, Math.min(cap - reserve - routineUsed, remaining));
+  return { turn: sideTurn, limit: cap, reserve, reserveSignals: reserveSignals.slice(), used, routineUsed, reserveUsed,
+    remaining, routineRemaining, exhausted: remaining === 0, routineExhausted: routineRemaining === 0,
+    lastAt: lastAt ?? null, suppressed: deps.clone(suppressed) };
+}
+function retainedMd1Budget(ship) {
+  return md1Budget(ship, ship.captain.md1Ledger.turn, ship.captain.program, undefined, ship.captain.md1Policy);
+}
 function wakeBudget(ship, at, windowSeconds = deps.thinkingRules.wakeWindowSeconds, limits = deps.wakeLimits) {
   const ledger = ship.captain?.wakeLedger || {};
   const lane = kind => {
@@ -17,7 +63,7 @@ function wakeLane(packet, conditions = []) {
     "threat-proximity", "navigation-danger", "shield-low"].includes(a.event)) ||
     packet.events?.some(e => ["damage", "capability-lost", "cargo", "flight-failed", "capture"].includes(e)) ||
     conditions.some(c => urgentTypes.has(c.condition?.type) ||
-      ["damage", "incoming-beams", "contact-within-reach", "warhead-band-closing", "capture-geometry-changed"].includes(c.id)) ?
+      ["damage", "incoming-beams", "contact-within-reach", "warhead-band-closing", "capture-geometry-changed", "escape-blocked"].includes(c.id)) ?
     "urgent" : "routine";
 }
 function wakeAvailability(packet, conditions = []) {
@@ -31,7 +77,7 @@ function standingOrders() {
   return deps.Orders.standingOrders();
 }
 function routingStatus(ship, available = null) {
-  if (ship.patternSlot || ship.pattern) return { ...deps.Orders.programRouting(ship.captain?.program, null), mode: "deterministic-only",
+  if (ship.patternSlot || ship.pattern) return { ...deps.Orders.programRouting(ship.captain?.program, { deterministicOnly: true }),
     available: { choice: false, conversation: false }, availabilityBasis: "pattern-slot",
     lastInvoked: { choice: false, conversation: false }, lastReason: "pattern-local" };
   const route = ship.captain?.lastDecision?.routing;
@@ -189,6 +235,7 @@ function noteCaptainTrace(ship, at, id, trigger, status, reason, orders = {}, de
     flightOwner: deps.clone(ship.flightOwner || { kind: "commander" }), clocks,
     ...(detail.wakeBudget || ship.captain.wakeLedger ? { wakeBudget: detail.wakeBudget || wakeBudget(ship, at,
       ship.captain.wakePolicy.windowSeconds, ship.captain.wakePolicy.limits) } : {}),
+    ...(detail.md1Budget ? { md1Budget: detail.md1Budget } : {}),
     ...(detail.inputs ? { inputs: detail.inputs } : {}),
     ...(changes.length ? { changes } : {}),
     ...(detail.rejectedWrites?.length ? { rejectedWrites: deps.clone(detail.rejectedWrites) } : {}),
@@ -198,8 +245,6 @@ function noteCaptainTrace(ship, at, id, trigger, status, reason, orders = {}, de
     ...(fields.length > 8 ? { omittedOwners: fields.length - 8, omittedChanges: Math.max(0, fields.length - 8) } : {}) };
   const response = ship.captain.program?.responses?.find(r => r.id === id);
   if (response) {
-    const shadowedFields = new Set((detail.rejectedWrites || []).filter(w => w.reason === "write-shadowed" && w.authoredScope)
-      .map(w => w.authoredScope === "module" ? `modules.${w.moduleId}.${w.field.split(".").slice(1).join(".")}` : `systems.${w.field}`));
     const input = detail.inputs || {}, facts = input.trigger || input.predicate || {};
     const reserve = response.when === "shield-low" && facts.shield === undefined ?
       deps.Orders.shieldReserve(ship, { shieldCapacity: deps.Primitives.SENSOR.shieldCapacity, ...detail.rules },
@@ -217,9 +262,9 @@ function noteCaptainTrace(ship, at, id, trigger, status, reason, orders = {}, de
         ...(response.shieldBasis ? { basis: response.shieldBasis } : {}) },
       decision: { status, reason: row.reason },
       chosenFields: ["applied", "partial", "restored", "resumed", "trigger-fired", "pending"].includes(status) ?
-        fields.slice(0, 8).map(f => f.field).filter(field => !shadowedFields.has(field)) : [],
+        fields.slice(0, 8).map(f => f.field) : [],
       ...(fields.length > 8 ? { omittedFields: fields.length - 8 } : {}),
-      ...(detail.before ? { appliedFields: changes.map(c => c.field).filter(field => !shadowedFields.has(field)) } : {}),
+      ...(detail.before ? { appliedFields: changes.map(c => c.field) } : {}),
       ...(detail.rejectedWrites?.length ? { rejected: deps.clone(detail.rejectedWrites) } : {}),
       ...(row.restoration ? { restoration: row.restoration } : {}) };
   }
@@ -233,12 +278,16 @@ function noteCaptainTrace(ship, at, id, trigger, status, reason, orders = {}, de
     trace.entries[trace.entries.lastIndexOf(previous)] = deps.retainTrace({ ...previous,
       lastAt: at, reviews: (previous.reviews || 1) + 1, latestInputs: next.inputs, latestClocks: next.clocks,
       ...(next.receipt ? { latestReceipt: next.receipt } : {}),
-      ...(next.wakeBudget ? { latestWakeBudget: next.wakeBudget } : {}) });
+      ...(next.wakeBudget ? { latestWakeBudget: next.wakeBudget } : {}),
+      ...(next.md1Budget ? { latestMd1Budget: next.md1Budget } : {}) });
     return false;
   }
-  trace.entries.push(deps.retainTrace(deps.clone(row)));
-  if (trace.entries.length > 16) { trace.omitted += trace.entries.length - 16; trace.entries.splice(0, trace.entries.length - 16); }
+  appendCaptainTrace(trace, deps.clone(row));
   return true;
+}
+function appendCaptainTrace(trace, row) {
+  trace.entries.push(deps.retainTrace(row));
+  if (trace.entries.length > 16) { trace.omitted += trace.entries.length - 16; trace.entries.splice(0, trace.entries.length - 16); }
 }
 function restorationFields(fields) {
   return Object.fromEntries(Object.entries(fields).map(([field, row]) => [field, {
@@ -330,13 +379,14 @@ function installCaptainProgram(ship, effective, time, rules, world) {
   if (previous.doctrineState || ship.captainReview?.responses || ship.flightLayers || ship.responseLayers)
     retireProgramLayers(deps.SystemCore.activeSystem(), world, ship, true);
   ship.captain = { ...(previous.lastDecision ? { lastDecision: previous.lastDecision } : {}),
-    ...(program.doctrines ? { doctrineState: { active: program.doctrine, switchedAt: time ?? 0 } } : {}),
+    ...replacementDoctrineState(program, previous.doctrineState, time ?? 0),
     ...(previous.trace ? { trace: previous.trace } : {}),
     ...(previous.decisions ? { decisions: previous.decisions } : {}),
     ...(previous.flightRecovery && previous.flightRecovery.flightRevision === ship.flightRevision ?
       { flightRecovery: previous.flightRecovery } : {}),
     ...(previous.lastWakeAt !== undefined ? { lastWakeAt: previous.lastWakeAt } : {}),
     ...(previous.wakeLedger ? { wakeLedger: previous.wakeLedger, wakePolicy: previous.wakePolicy } : {}),
+    ...(previous.md1Ledger ? { md1Ledger: previous.md1Ledger, md1Policy: previous.md1Policy } : {}),
     ...(previous.programOwner ? { programOwner: previous.programOwner } : {}),
     ...(program.responses.some(r => r.coldHunter) ? { hunterFireBaseline: ship.fireLedger?.lastFireAt ?? null } : {}),
     commandRevision: (previous.commandRevision || 0) + 1,
@@ -398,17 +448,23 @@ function fleetOrders(ship, group, time, before, rules, effective, world) {
 function noteSettings(ship, orders, owner) {
   // A cleared override follows the hull default again; its previous owners no longer apply.
   for (const m of ship.inventory) if (orders.resetModuleMissions?.includes(m.type) ||
-    ["laser", "shield"].includes(m.type) && orders.moduleMissions?.[m.id] === null) delete m.missionOwners;
+    ["laser", "shield", "sensor", "deceiver"].includes(m.type) && orders.moduleMissions?.[m.id] === null) delete m.missionOwners;
   if (orders.flight) ship.flightOwner = deps.clone(owner);
   for (const [type, patch] of Object.entries(orders.systems || {})) {
     if (type === "surfaceAvoidance") continue;
     for (const field of Object.keys(patch)) ((ship.systemOwners ||= {})[type] ||= {})[field] = deps.clone(owner);
     for (const m of ship.inventory.filter(m => m.type === type))
-      for (const field of Object.keys(patch)) (m.missionOwners ||= {})[field] = deps.clone(owner);
+      for (const field of Object.keys(patch)) {
+        // Arc settings inherited from the hull are not a per-module pointing assignment.
+        if (owner.kind === "commander" && ["shield", "sensor", "deceiver"].includes(type) &&
+            ["mode", "heading", "targetId", "width"].includes(field) && !Object.hasOwn(m.missionOwners || {}, field)) continue;
+        (m.missionOwners ||= {})[field] = deps.clone(owner);
+      }
     for (const group of patch.groups || [])
       for (const m of ship.inventory.filter(m => group.moduleIds?.includes(m.id)))
         for (const field of Object.keys(group).filter(k => !["id", "name", "moduleIds"].includes(k)))
-          (m.missionOwners ||= {})[field] = deps.clone(owner);
+          if (owner.kind !== "commander" || !["mode", "heading", "targetId", "width"].includes(field))
+            (m.missionOwners ||= {})[field] = deps.clone(owner);
   }
   for (const [id, patch] of Object.entries(orders.moduleMissions || {})) {
     const m = ship.inventory.find(m => m.id === id);
@@ -472,7 +528,7 @@ function surfaceObservation(w, S, ship, frame, at, flight = ship.flight) {
   for (const key of ["id", "name", "side", "alive", "radius", "layer", "x", "y", "vx", "vy", "inventory", "systems", "flight",
     "flightProgress", "flightRevision", "flightOwner", "groupTopologyRevision", "authorityRevision",
     "shieldBank", "captureReceipts", "captureLegCompletion", "captureBinding", "captureCancellations", "captureTarget",
-    "captureSince", "captureProgress", "friendlyArrival", "extraction", "damageResponse"])
+    "captureSince", "captureProgress", "friendlyArrival", "extraction", "docking"])
     if (ship[key] !== undefined) own[key] = ship[key];
   own.cargoSlots = ownCargoSlots(w, S, ship);
   own.cargoModules = own.cargoSlots.map(r => r.moduleId);
@@ -517,7 +573,7 @@ function observation(w, S, ship, frame, { at = w.time, reviewOnly = false, scope
   const ids = new Set(tracks.map(c => c.id));
   for (const c of w.intel[ship.side].contacts) if (c.ownerId === ship.id && !ids.has(c.id))
     tracks.push(scoped ? c : deps.clone(c));
-  const exactFriendly = !reviewOnly && (w.rules?.version ?? w.rulesVersion ?? 0) >= 19;
+  const exactFriendly = !reviewOnly;
   const intelligence = deps.Fleet.snapshot(ship, { reviewOnly, includeFriendly: !exactFriendly });
   if (intelligence.captureStatus?.length) intelligence.captureMembers = deps.Fleet.receiverMembers(w, ship);
   if (exactFriendly) intelligence.friendly = deps.Fleet.friendlyFrame(w, ship, at);
@@ -527,17 +583,19 @@ function observation(w, S, ship, frame, { at = w.time, reviewOnly = false, scope
     if (!old) contacts.push(Object.isFrozen(c) ? { ...c } : c);
     else if ((old.epoch ?? -Infinity) <= (c.epoch ?? -Infinity)) Object.assign(old, c);
   }
-  if ((w.rules?.version ?? w.rulesVersion ?? 0) >= 20)
-    contacts = S.receiverCombatContacts(ship, contacts, at, frame ? origin : 0, true);
+  contacts = S.receiverCombatContacts(ship, contacts, at, frame ? origin : 0, true);
   if (reviewOnly) return { contacts, intelligence, own: { cargoModules: S.carriedRelics(w, ship).map(r => r.moduleId) } };
   contacts = contacts.map(c => deps.Fleet.playerContact({ ...c, ownerId: ship.id }, at));
   const own = {};
   for (const key of ["id", "name", "side", "radius", "layer", "x", "y", "vx", "vy", "inventory", "systems", "flight",
     "flightProgress", "flightRevision", "flightOwner", "groupTopologyRevision", "authorityRevision",
     "shieldBank", "captureReceipts", "captureLegCompletion", "captureBinding", "captureCancellations", "captureTarget",
-    "captureSince", "captureProgress", "friendlyArrival", "extraction", "damageResponse", "fireControl", "fireLedger", "systemOwners"])
+    "captureSince", "captureProgress", "friendlyArrival", "extraction", "docking", "fireControl", "fireLedger", "systemOwners"])
     if (ship[key] !== undefined) own[key] = scoped ? ship[key] : deps.clone(ship[key]);
+  own.sensorHealth = deps.Fleet.sensorHealth(ship, at);
   own.fireControl = deps.FireControlFeedback.playerReport({ time: at, turnReport: w.turnReport }, ship);
+  const standingCues = S.standingCueOrders?.(ship);
+  if (standingCues) own.standingCues = standingCues;
   if (own.inventory) own.inventory = own.inventory.map(module => ownModuleRecord(module, at));
   own.cargoSlots = ownCargoSlots(w, S, ship);
   own.cargoModules = own.cargoSlots.map(r => r.moduleId);
@@ -561,6 +619,7 @@ function observation(w, S, ship, frame, { at = w.time, reviewOnly = false, scope
   }
   if (ship.captain?.wakeLedger) own.captainWakeBudget = wakeBudget(ship, at,
     ship.captain.wakePolicy.windowSeconds, ship.captain.wakePolicy.limits);
+  if (ship.captain?.md1Ledger) own.captainMd1Budget = retainedMd1Budget(ship);
   const flightRecovery = deps.flightRecoveryStatus(ship);
   if (flightRecovery) own.flightRecovery = scoped ? flightRecovery : deps.clone(flightRecovery);
   if (ship.captain?.trace) own.captainTrace = deps.traceView(ship.captain.trace);
@@ -603,8 +662,7 @@ function observation(w, S, ship, frame, { at = w.time, reviewOnly = false, scope
   const planning = S.publicPlanningState(w, ship.side);
   const publicView = { ...planning,
     relicScore: planning.objectives.score,
-    flightFields: S.fusePolicy?.(w) === "strike-armed-v1" ? S.flightFields : { ...S.flightFields,
-      strike: S.flightFields.strike.filter(field => field !== "arm" && field !== "armRange") },
+    flightFields: S.flightFields,
     layerScales: S.Space.SCALES,
     gateways: deps.publicGateways(S, w) };
   const out = { time: at, ...(w.signalPropagation ? { signalPropagation: w.signalPropagation } : {}),
@@ -615,9 +673,7 @@ function observation(w, S, ship, frame, { at = w.time, reviewOnly = false, scope
     bodies: w.bodies.map(body => ({ ...(scoped ? body : S.clone(body)), ...S.bodyPose(w.bodies, body.id, at) })),
     public: scoped ? publicView : deps.clone(publicView),
     knowledge: "Own hardware, original fleet directive, public ephemerides and ALL intelligence delivered to this receiver, including allied reports. " +
-      ((w.rules?.version ?? w.rulesVersion ?? 0) >= 19 ?
-        "All same-side hull kinematics and ended state are exact at this epoch, across layers; allied module health is not shared. No undelivered enemy intelligence or hidden world." :
-        "No undelivered fleet intelligence or hidden world.") };
+      "All same-side hull kinematics and ended state are exact at this epoch, across layers; allied module health is not shared. No undelivered enemy intelligence or hidden world." };
   // The surface forecast runs here on own
   // hardware and only its verdict enters the packet.
   const optionSafety = {};
@@ -856,8 +912,7 @@ function doctrineReceiver(w, S, ship, program, at) {
     get contacts() { return contacts ||= deps.Fleet.receiverContacts(ship); },
     get bodies() { return bodies ||= w.bodies.map(b=>({...b,...S.bodyPose(w.bodies,b.id,at)})); },
     public:{rules:S.rulesFor(w),get publicRelicSites(){return S.publicRelicSites(w);}},
-    intelligence:{get friendly(){return friendly ||= (w.rules?.version ?? w.rulesVersion)>=19 ?
-      deps.Fleet.friendlyFrame(w,ship,at) : Object.values(deps.Fleet.friendliesOf(ship) || {});}},
+    intelligence:{get friendly(){return friendly ||= deps.Fleet.friendlyFrame(w,ship,at);}},
   };
 }
 function doctrineOrders(S, ship, state, patch, at) {
@@ -871,11 +926,65 @@ function doctrineOrders(S, ship, state, patch, at) {
   if (flightRestore) orders.flight = deps.resumeOrder(flightRestore.flight);
   return { orders, missionPlan, flightRestore, flightPlan };
 }
+function resetDoctrineLogs(state) {
+  // Keep the hull's turn quota across switches; the new doctrine has no prior messages.
+  if (state.logState) state.logState = { ...state.logState, lastByKey: {}, lastEmitAt: null };
+}
+function replacementDoctrineState(program, previous, at) {
+  if (!program.doctrines && !previous?.logState) return {};
+  const doctrineState = { ...(program.doctrines ? { active: program.doctrine, switchedAt: at } : {}),
+    ...(previous?.logState ? { logState: previous.logState } : {}) };
+  resetDoctrineLogs(doctrineState);
+  return { doctrineState };
+}
+function recordDoctrineLogs(w, S, ship, state, definition, at, logs, application) {
+  if (!logs.length || deps.Doctrine.evaluationMode(w) !== "active") return;
+  const ledger = state.logState ||= { turn: w.turn, windowCount: 0, windowSuppressed: 0, lastByKey: {}, lastEmitAt: null };
+  const changedOrders = Boolean(application);
+  for (const { key, message } of logs) {
+    const previous = Object.hasOwn(ledger.lastByKey, key) ? ledger.lastByKey[key] : null;
+    if (previous?.message === message && at - previous.at < 300) continue;
+    if (previous && at - previous.at < 30 && !changedOrders) continue;
+    if (ledger.lastEmitAt != null && at - ledger.lastEmitAt < 5 && !changedOrders) continue;
+    if (ledger.windowCount >= 6) { ledger.windowSuppressed++; continue; }
+    if (!previous) {
+      const keys = Object.keys(ledger.lastByKey);
+      if (keys.length >= 16) {
+        let oldest = keys[0];
+        for (const candidate of keys) if (ledger.lastByKey[candidate].at < ledger.lastByKey[oldest].at) oldest = candidate;
+        delete ledger.lastByKey[oldest];
+      }
+    }
+    // Log keys are free text, including names inherited from Object.prototype.
+    Object.defineProperty(ledger.lastByKey, key, { value: { message, at }, enumerable: true, writable: true, configurable: true });
+    ledger.windowCount++;
+    ledger.lastEmitAt = at;
+    const orders = application?.orders;
+    const appliedSummary = orders && ([orders.flight && `flight:${orders.flight.mode}`,
+      ...Object.keys(orders.systems || {}).map(type => `systems:${type}`),
+      orders.moduleMissions && "moduleMissions", orders.resetModuleMissions && "resetModuleMissions"]
+      .filter(Boolean).join(",") || "restored prior settings");
+    const activity = { source: "doctrine:log", id: definition.id, officer: "core", reason: message,
+      ...(key !== message ? { key } : {}), ...(appliedSummary ? { applied: appliedSummary } : {}) };
+    S.record(w, "captain-doctrine-log", { side: ship.side, shipId: ship.id, at, time: at, doctrineId: definition.id,
+      key, message, changedOrders, activity });
+    const priorTrace = ship.captain.trace || { entries: [], omitted: 0 };
+    const trace = ship.captain.trace = { ...priorTrace, entries: priorTrace.entries.slice() };
+    appendCaptainTrace(trace, { at, source: activity.source, doctrineId: definition.id, key, reason: message,
+      changedOrders, programRevision: ship.captain.revision, ...(appliedSummary ? { applied: appliedSummary } : {}) });
+  }
+}
 function doctrineAction(w, S, ship, program, at, changed) {
   const state = ship.captain.doctrineState ||= { active: program.doctrine, switchedAt: at };
+  if (state.active === undefined) Object.assign(state, { active: program.doctrine, switchedAt: at });
+  if (state.logState && state.logState.turn !== w.turn && deps.Doctrine.evaluationMode(w) === "active")
+    Object.assign(state.logState, { turn: w.turn, windowCount: 0, windowSuppressed: 0 });
   if (ship.patternSlot?.link) {
     const posture = deps.PatternLinks.posture(ship), next = deps.Orders.patternDoctrine(program, state, posture, at);
-    if (next !== state.active) Object.assign(state, { active: next, switchedAt: at, needsReview: true, linkPosture: !!posture });
+    if (next !== state.active) {
+      resetDoctrineLogs(state);
+      Object.assign(state, { active: next, switchedAt: at, needsReview: true, linkPosture: !!posture });
+    }
   }
   const definition = program.doctrines.find(d => d.id === state.active) || program.doctrines[0];
   const evidenceRevision = deps.Fleet.ensure(ship).evidenceRevision || 0;
@@ -884,9 +993,10 @@ function doctrineAction(w, S, ship, program, at, changed) {
   const hardwareChanged = !hardware || hardware.length !== ship.inventory.length*2 ||
     ship.inventory.some((m,i)=>hardware[i*2]!==m.id || hardware[i*2+1]!==m.hp);
   const patternRevision = ship.patternSlot?.revision;
+  const flightLocked = deps.Commands.captainFlightLocked(ship, at);
   const material = (state.memo?.reads.pattern && state.memo.patternRevision !== patternRevision) ||
     state.memo?.commandRevision !== ship.captain.commandRevision ||
-    state.memo?.evidenceRevision !== evidenceRevision || hardwareChanged || !sameAuthority;
+    state.memo?.evidenceRevision !== evidenceRevision || state.memo?.flightLocked !== flightLocked || hardwareChanged || !sameAuthority;
   const checkedAt = state.checkedAt ?? state.lastAt ?? -Infinity;
   if (!state.needsReview && !hardwareChanged && (at < checkedAt + 1 - 1e-8 ||
       !material && at < checkedAt + program.reviewSeconds - 1e-8)) return;
@@ -908,6 +1018,7 @@ function doctrineAction(w, S, ship, program, at, changed) {
     }
   }
   if (!state.needsReview && !state.error && sameAuthority && memo?.commandRevision === ship.captain.commandRevision &&
+      memo?.flightLocked === flightLocked &&
       deps.isDeepStrictEqual(memo.inputs,deps.Doctrine.inputs(receiver,memo.reads))) {
     memo.evidenceRevision = evidenceRevision;
     memo.hardware = ship.inventory.flatMap(m=>[m.id,m.hp]);
@@ -916,7 +1027,17 @@ function doctrineAction(w, S, ship, program, at, changed) {
   state.lastAt = at; delete state.needsReview;
   let application, admitted;
   const result = deps.Doctrine.run(definition, receiver, state, output => {
-    const patch = admitted = ship.patternSlot?.link ? deps.PatternLinks.restrict(ship, output) : output;
+    let patch = ship.patternSlot?.link ? deps.PatternLinks.restrict(ship, output) : output;
+    if (patch.flight && flightLocked) {
+      const { flight, ...systems } = patch;
+      patch = systems;
+      if (state.lockSuppressedRevision !== (ship.flightRevision ?? 0)) {
+        state.lockSuppressedRevision = ship.flightRevision ?? 0;
+        S.record(w, "captain-rule-suppressed", { side: ship.side, shipId: ship.id, at, time: at, status: "suppressed",
+          activity: { source: "doctrine:flight", id: definition.id, officer: "core", reason: "captain-flight-locked" } });
+      }
+    }
+    admitted = patch;
     const unchanged = deps.isDeepStrictEqual(patch,state.lastPatch);
     if (sameAuthority && unchanged) return;
     if (Object.keys(patch).length) {
@@ -954,6 +1075,7 @@ function doctrineAction(w, S, ship, program, at, changed) {
     if (hardwareChanged) state.failedHardware = ship.inventory.flatMap(m => [m.id, m.hp]);
     const repeated = deps.isDeepStrictEqual(state.error,result.error);
     state.error = result.error;
+    if (!repeated) state.errorAt = at;
     if (!repeated) S.record(w, "captain-attention", { side: ship.side, shipId: ship.id, time: at, at, status: "fallback",
       error: result.error.code, diagnostic: result.error, recovery: result.error.recovery,
       activity: { source: "doctrine", id: definition.id, officer: "core", reason: result.error.message,
@@ -961,16 +1083,23 @@ function doctrineAction(w, S, ship, program, at, changed) {
     return null;
   }
   delete state.error;
+  delete state.errorAt;
   delete state.failedHardware;
   if (!sameAuthority) state.validatedAuthority = deps.clone(program.authority);
-  state.memo = { commandRevision:ship.captain.commandRevision,
+  state.memo = { commandRevision:ship.captain.commandRevision, flightLocked,
     evidenceRevision,patternRevision,hardware:ship.inventory.flatMap(m=>[m.id,m.hp]),reads:result.reads,inputs:deps.Doctrine.inputs(receiver,result.reads) };
-  if (!application) return null;
-  const patch = admitted, { orders, missionPlan, flightRestore, flightPlan, recovery } = application;
-  if (!Object.keys(orders).length && !Object.keys(state.lastPatch || {}).length) { state.lastPatch = patch; return null; }
-  return { ship,state,patch,orders,missionPlan,flightRestore,flightPlan,recovery };
+  if (application && !Object.keys(application.orders).length && !Object.keys(state.lastPatch || {}).length) {
+    state.lastPatch = admitted;
+    application = null;
+  }
+  if (!application) {
+    recordDoctrineLogs(w, S, ship, state, definition, at, result.logs);
+    return null;
+  }
+  return { ship, state, patch: admitted, ...application, definition, at, logs: result.logs };
 }
-function applyDoctrine(w,S,{ship,state,patch,orders,missionPlan,flightRestore,flightPlan,recovery}, missionChanges) {
+function applyDoctrine(w, S, application, missionChanges) {
+  const { ship, state, patch, orders, missionPlan, flightRestore, flightPlan, recovery, definition, at, logs } = application;
   if (recovery) {
     S.applySystemPatch(w,ship,orders,{ missionPlan, missionChanges });
     S.commitRetirementRecovery(w, ship, recovery, state.active, missionChanges);
@@ -983,6 +1112,8 @@ function applyDoctrine(w,S,{ship,state,patch,orders,missionPlan,flightRestore,fl
   }
   if (w.strikes && !orders.flight) deps.StrikePlans.refreshOverride(w, S, ship, orders);
   state.lastPatch = patch;
+  state.appliedAt = w.time;
+  recordDoctrineLogs(w, S, ship, state, definition, at, logs, application);
 }
 function activityOf(entry, packet, orders) {
   const decision = entry.decision || {};
@@ -996,13 +1127,15 @@ function activityOf(entry, packet, orders) {
     orders.moduleMissions ? "moduleMissions" : null,
     orders.messages?.length ? "message" : null, orders.separations?.length ? "separation" : null,
     orders.captain ? "orders-amended" : null].filter(Boolean).join(",") : null;
+  const wake = entry.routing?.wakeConditions?.[0]?.id;
   return { source: action?.surfaceSafety ? "surface-safety-reflex" :
     response ? `response:${response.when}` : option ? "option" : decision.kind || "unknown",
     id: action?.id ?? option, officer: decision.officer || (response || action?.surfaceSafety ? "core" : "watch"),
     ...(decision.reason || action?.evasionRestore || action?.escapeReturn || action?.trigger?.heatGuard ?
       { reason: (action?.flightRecovery?.reason || decision.reason || action.description).slice(0, 240) } : {}),
     ...(action?.flightRecovery ? { resumeBlocked: true } : {}),
-    ...(action?.trigger ? { trigger: deps.clone(action.trigger) } : {}),
+    ...(action?.trigger ? { trigger: deps.clone(action.trigger) } : wake ? { event: wake } : {}),
+    ...(entry.intervention || {}),
     ...(entry.retarget && orders ? { retarget: deps.clone(entry.retarget) } : {}), ...(applied ? { applied } : {}) };
 }
   return {
@@ -1011,10 +1144,10 @@ function activityOf(entry, packet, orders) {
     effectiveTransition, ensure, fieldChanges, fleetOrders, installCaptainProgram, laserIntents,
     laserRetargets, noteCaptainTrace, noteSettings, observation, ownCargoSlots, ownModuleRecord,
     ownTerminalFlight, pendingStatus, preResponseRecord, preResponseRestore, rejectFlight,
-    responseDeadline, responseState, restorationAlert, restorationFields, retireProgramLayers,
+    resetDoctrineLogs, responseDeadline, responseState, restorationAlert, restorationFields, retireProgramLayers,
     routingStatus, scalarReviewObservation, settingState, settingTargets, stagedResult,
     standingOrders, surfaceObservation, topologyAuthority, traceFields, traceValue, triggerInputs,
-    updateBriefing, wakeAvailability, wakeBudget, wakeLane,
+    updateBriefing, wakeAvailability, wakeBudget, wakeLane, md1Budget, retainedMd1Budget,
   };
 }
-module.exports = { create };
+module.exports = { create, md1Signals, md1Ledger };

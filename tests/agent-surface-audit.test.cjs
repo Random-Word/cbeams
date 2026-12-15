@@ -2,6 +2,7 @@
 const test = require("node:test"), assert = require("node:assert/strict");
 const fs = require("node:fs/promises"), path = require("node:path"), crypto = require("node:crypto");
 const { generate } = require("../agent-surface-audit.cjs");
+const { assertToolBudget } = require("./helpers/token-budget.cjs");
 const Player = require("../system-acp-player.cjs"), Play = require("../play-state.js");
 const size = value => Buffer.byteLength(JSON.stringify(value));
 const retiredTools = ["describe", "command_brief", "draft_edit", "edit_actions", "stage_orders",
@@ -37,14 +38,38 @@ test("no-model audit captures native phase contracts, real outcomes, complete pr
   assert.equal(new Set(summary.items.map(i => i.id)).size, summary.itemCount);
   assert.equal(summary.provenance.noModel, true);
   assert.doesNotMatch(index, /\[undefined\]/);
+  const startup = require("../system-player-run.cjs").startupStrategyGuide("deployment");
+  for (const [id, limit] of Object.entries({ "commander/persona": 250, "captain/persona": 720, "commander/player-brief": 2250,
+    "captain/default-wake": 2300, "captain/decision": 2780,
+    "commander/deployment:ordinary": 7100 + Buffer.byteLength(startup) + 1, "commander/turn:ordinary": 4700 })) {
+    const prompt = summary.prompts.find(p => p.id === `prompt:${id}`);
+    assert.ok(prompt && prompt.bytes <= limit, `${id}: ${prompt?.bytes} bytes exceeds ${limit}`);
+    if (id === "commander/deployment:ordinary")
+      assert.ok((await fs.readFile(path.join(out, prompt.path), "utf8")).includes(startup));
+  }
   for (const phase of tools.phases) {
+    const budgets = phase.phase.startsWith("planning") ? [65500, 71000] : phase.phase.startsWith("deployment") ? [11900, 12400] :
+      phase.phase.startsWith("debrief") ? [5800, 7300] : phase.phase === "captain-default" ? [8100, 8250] :
+      phase.phase === "captain-compilation" ? [5150, 5150] : [15900, 17900];
+    assertToolBudget(phase.sdkTools, budgets, phase.phase);
     assert.equal(phase.bytes, size(phase.sdkTools));
     assert.equal(phase.mcpBytes, size(phase.mcpTools));
     assert.equal(phase.estimatedTokens, Math.ceil(phase.bytes / 4));
-    const expected = phase.namespace === "game" ?
-      [...(phase.phase.startsWith("debrief") ? ["debrief_request", "submit_debrief"] :
-        Player.gameplayToolNamesFor(phase.phase.startsWith("deployment") ? "deployment" : "planning")), "read_context_result"] : null;
-    if (expected) assert.deepEqual(phase.mcpTools.map(t => t.name), expected);
+    if (phase.namespace === "game") {
+      const debrief = phase.phase.startsWith("debrief"), deployment = phase.phase.startsWith("deployment");
+      const expected = [...(debrief ? ["debrief_request", "submit_debrief"] :
+        Player.gameplayToolNamesFor(deployment ? "deployment" : "planning")), "read_context_result"];
+      if (!debrief && !deployment) expected.push("preview_pattern", "stage_pattern");
+      assert.deepEqual(phase.mcpTools.map(t => t.name).sort(), expected.sort());
+    }
+    const editorBudgets = { planning: [135500, 156500], "captain-decision": [46000, 52500],
+      "captain-compilation": [35100, 39700], "captain-compilation-in-turn": [46000, 52500] };
+    assert.deepEqual(new Set(tools.editors.map(e => e.phase)), new Set(Object.keys(editorBudgets)));
+    for (const editor of tools.editors) {
+      const base = tools.phases.find(p => p.phase === editor.phase && p.namespace === editor.namespace);
+      const active = editor.toolSizes.map(({ name }) => editor.changed.find(t => t.name === name) ?? base.sdkTools.find(t => t.name === name));
+      assertToolBudget(active, editorBudgets[editor.phase], `${editor.phase} after open`);
+    }
     for (const tool of phase.mcpTools) {
       assert.ok(summary.items.some(i => i.id === `tool:${phase.namespace}/${tool.name}:description`));
       assert.ok(summary.items.some(i => i.id === `tool:${phase.namespace}/${tool.name}:schema`));
@@ -81,7 +106,10 @@ test("no-model audit captures native phase contracts, real outcomes, complete pr
   const decisionReview = captures.find(c => c.namespace === "game" && c.tool === "validate_draft" && c.arguments.detail);
   assert.ok(decisionReview.textBytes <= 6144, `Expanded three-hull decision summary: ${decisionReview.textBytes} native bytes`);
   for (const namespace of ["game", "ship"]) {
-    for (const kind of Play.kinds.filter(k => namespace !== "ship" || k !== "board"))
+    const kinds = namespace === "ship" ? Play.kinds.filter(k => !["board", "wakes", "squadron"].includes(k)) : Play.kinds;
+    if (namespace === "ship") for (const phase of tools.phases.filter(p => p.namespace === namespace))
+      assert.deepEqual(phase.mcpTools.find(t => t.name === "inspect").inputSchema.properties.kind.enum, kinds);
+    for (const kind of kinds)
       assert.ok(captures.some(c => c.namespace === namespace && c.tool === "inspect" &&
         c.arguments.kind === kind && c.resultType === "success"), `${namespace} inspect ${kind}`);
     for (const facet of ["departure", "defense"])
@@ -104,7 +132,10 @@ test("no-model audit captures native phase contracts, real outcomes, complete pr
   for (const p of summary.prompts.filter(p => p.phase)) {
     assert.ok(p.variants?.some(v => v.transport === "ACP"), `Missing real ACP framing for ${p.id}`);
     const text = await fs.readFile(path.join(out, p.path), "utf8");
-    assert.match(text, /Tool-call budget:|Your turn ended without calling/);
+    if (p.namespace === "game") {
+      assert.match(text, /Batch independent reads in parallel\.|Your turn ended without calling/);
+      assert.doesNotMatch(text, /Tool-call budget:/);
+    } else assert.match(text, /Tool-call budget:|Your turn ended without calling/);
     const names = contracts.get(`${p.namespace}/${p.phase}`);
     assert.ok(names, `Missing ${p.namespace}/${p.phase} contract`);
     assert.deepEqual(unavailableToolProse(text, names, known, p.id), []);
@@ -171,14 +202,22 @@ test("all rule topics name only tools available in the role and phase that reads
     await fs.readFile(path.join(__dirname, `../.github/agents/cbeams-${role}.md`), "utf8")])));
   for (const { label, view, registry, brief } of cases) {
     const active = new Set(Object.keys(registry)), call = Recovery.forRegistry(registry);
-    if (brief) unavailable.push(...unavailableToolProse(brief, active, known, `${label}/brief`));
+    if (brief) {
+      unavailable.push(...unavailableToolProse(brief, active, known, `${label}/brief`));
+      const strategy = Brief.startupStrategyGuide(label.split("/")[0]);
+      unavailable.push(...unavailableToolProse(strategy, active, known, `${label}/startup-strategy`));
+      assert.ok(Buffer.byteLength(strategy) >= 2400 && Buffer.byteLength(strategy) <= 3600);
+      assert.match(strategy.split("\n")[0], /optional.*v21/i);
+      assert.match(strategy, /adapt or ignore/i);
+    }
     unavailable.push(...unavailableToolProse(personas[label.startsWith("ship/") ? "captain" : "player"], active, known, `${label}/persona`));
     for (const topic of Play.topics) {
       const read = Play.rules(view, topic, call);
       unavailable.push(...unavailableToolProse(read, active, known, `${label}/${topic}`));
       if (topic === "orders" && label.startsWith("planning")) {
-        const [, args] = read.text.match(/Direct jamming: `orders\(([^`]+)\)`/);
-        assert.equal(registry.orders.decode(JSON.parse(args)).steps[0].patch.jamming.width, .35);
+        const [, args] = read.text.match(/Jam via `orders\(([^`]+)\)`/);
+        const { mode, width } = registry.orders.decode(JSON.parse(args)).steps[0].patch.systems.deceiver;
+        assert.deepEqual({ mode, width }, { mode: "jam", width: .35 });
       }
       if (topic === "tactics" && label.startsWith("planning")) {
         assert.match(read.counterplay.at(-1), label.endsWith("/advanced") ? /`edit_program`/ : /`open_program_editor\(/);

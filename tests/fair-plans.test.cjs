@@ -179,16 +179,8 @@ test("attached seeker hulls, modules, mass, and purchase points are explicit", (
   assert.equal(payload.body.radius, objective.radius);
 });
 
-test("local knowledge streams contain own initial ephemerides and not adversary truth", () => {
+test("study-only truth is labelled and excluded from guidance", () => {
   const config = build(FairPlans.DEFENSE_PLANS[0], FairPlans.ATTACK_PLANS[0], 1);
-  const friendlyIds = new Set(config.bodies.filter(body => body.team === "friendly").map(body => body.id));
-  const enemyIds = new Set(config.bodies.filter(body => body.team === "enemy").map(body => body.id));
-  assert.deepEqual(new Set(config.friendlyKnowledgeByTeam.friendly.map(item => item.id)), friendlyIds);
-  assert.deepEqual(new Set(config.friendlyKnowledgeByTeam.enemy.map(item => item.id)), enemyIds);
-  for (const [team, ephemerides] of Object.entries(config.friendlyKnowledgeByTeam)) {
-    const opponents = team === "friendly" ? enemyIds : friendlyIds;
-    assert.ok(ephemerides.every(item => !opponents.has(item.id)));
-  }
   assert.ok(Object.hasOwn(config.fairStudy, "truthDebug"), "offline truth is separately labeled for evaluation");
   assert.equal(JSON.stringify(FairCombat.commandFor({
     own: { x: 180, y: -90, vx: 1, vy: 1, mass: 10, maxDriveForce: 2.4 },
@@ -377,7 +369,7 @@ test("attached interceptor launches only after a delivered ranged contact", {
 test("v19 payload overlap uses the current same-layer ally, not a missing or cross-layer beacon", () => {
   for (const layer of [0, 1]) {
     const config = CombatModel.createFairScenario(FairPlans.DEFENSE_PLANS.find(p => p.id === "fair-seeker-escort"),
-      FairPlans.ATTACK_PLANS.find(p => p.id === "fair-plain"), { seed: SEED, budgetRatio: 1, rulesVersion: 19, duration: 12 });
+      FairPlans.ATTACK_PLANS.find(p => p.id === "fair-plain"), { seed: SEED, budgetRatio: 1, rulesVersion: 21, duration: 12 });
     const carrier = config.bodies.find(b => b.team === "friendly"), payload = carrier.payloads[0];
     const blocker = structuredClone(carrier);
     Object.assign(blocker, { id: "release-blocker", layer, payloads: [], x: carrier.x,

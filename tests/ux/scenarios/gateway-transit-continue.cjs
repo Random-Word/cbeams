@@ -1,4 +1,5 @@
 "use strict";
+const { findMapObject, activeLayer } = require("../../helpers/browser.cjs");
 const { planning, selectShip } = require("./common.cjs");
 async function gateway(c, destination) {
   const g = await c.page.evaluate(destination => {
@@ -8,7 +9,7 @@ async function gateway(c, destination) {
       .sort((a, b) => Math.hypot(a.x - origin.x, a.y - origin.y) - Math.hypot(b.x - origin.x, b.y - origin.y))[0];
   }, destination);
   c.assert.ok(g, "adjacent public gateway exists");
-  await c.page.selectOption("#mapObject", g.id);
+  await findMapObject(c.page, g.id);
   // Duplicate IDs describe both public endpoints. Use the current endpoint explicitly.
   await c.rightClick(await c.mapPoint(g));
   return g;
@@ -21,7 +22,7 @@ module.exports = {
     { caption: "Select a ship; inspect target verbs at a gateway", run: async c => { await selectShip(c); c.node = await gateway(c, 1); }, shot: true },
     { caption: "Transit → destination layer and exit marker; still an unsealed draft", run: async c => {
       await c.click('[data-context-action="transit"]'); await c.ready();
-      c.assert.equal(await c.page.inputValue("#layerSelect"), String(c.node.toLayer));
+      c.assert.equal(await activeLayer(c.page), String(c.node.toLayer));
       c.assert.equal(await c.page.evaluate(() => window.__systemUI.state.view.submitted), false);
       c.panelBeforeBurn = await c.page.locator(".planner").boundingBox();
     }, shot: true },

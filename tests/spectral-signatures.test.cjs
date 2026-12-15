@@ -142,20 +142,15 @@ function world(version, modulesA, range = 200) {
 }
 const reports = w => w.pendingReports.filter(r => r.type === "contact" && r.side === "b").map(r => r.data);
 
-test("v17 worlds carry no spectral fields; v18 contacts fuse bounded band states", () => {
-  for (const version of [17, 18]) {
+test("contacts fuse bounded band states", () => {
+  for (const version of [21]) {
     const w = world(version, { drive: 2, laser: 2, capture: 1, deceiver: 1 });
     Object.assign(w.ships.find(s => s.side === "a").systems.deceiver, { mode: "fixed", heading: 0, width: TAU, effect: "conceal",
-      signalTargetId: "self", ...(version === 18 ? { concealBands: ["laser"], projectBands: ["shield"] } : {}) });
+      signalTargetId: "self", concealBands: ["laser"], projectBands: ["shield"] });
     for (const time of [0, 15, 30]) { w.time = time; S.remember(w); }
     w.pendingReports = []; S.sense(w);
     const sensed = reports(w);
     assert.ok(sensed.length);
-    if (version === 17) {
-      assert.ok(sensed.every(r => !("spectrum" in r)));
-      assert.ok(Object.values(w.moduleHistory).flat().every(p => !("band" in p)), "v17 history is unchanged");
-      continue;
-    }
     assert.ok(sensed.every(r => Law.validSpectrum(r.spectrum)));
     // A cold shield module reads as an active shield through projection.
     assert.ok(sensed.some(r => r.spectrum.present & 1 << Law.BAND.shield));
@@ -170,8 +165,8 @@ test("v17 worlds carry no spectral fields; v18 contacts fuse bounded band states
   }
 });
 
-test("the operator readout meter counts exactly the executed lazy band draws; v17 performs none", () => {
-  for (const version of [17, 18]) {
+test("the operator readout meter counts exactly the executed lazy band draws", () => {
+  for (const version of [21]) {
     const w = world(version, { drive: 2, laser: 2, capture: 1, deceiver: 1 });
     for (const time of [0, 15, 30]) { w.time = time; S.remember(w); }
     w.pendingReports = [];
@@ -180,16 +175,16 @@ test("the operator readout meter counts exactly the executed lazy band draws; v1
     const spectra = w.pendingReports.filter(r => r.type === "contact" && r.data.spectrum).length;
     assert.equal(after.bandReadouts - before.bandReadouts, spectra);
     assert.equal(after.bandDraws - before.bandDraws, spectra * Law.BAND_COUNT);
-    assert.ok(version === 17 ? spectra === 0 : spectra > 0);
+    assert.ok(spectra > 0);
     assert.ok(!/bandReadouts|bandDraws|band-readout-v1/.test(JSON.stringify(w)), "the meter is never world state");
   }
 });
 
 test("band readouts respect light-time: activity is invisible until its light arrives", () => {
-  const range = 1000, delay = range / S.rulesFor(world(18, { drive: 1 })).lightSpeed;
+  const range = 1000, delay = range / S.rulesFor(world(21, { drive: 1 })).lightSpeed;
   const drive = w => S.Spectral.BAND.drive;
   const sample = at => {
-    const w = world(18, { drive: 3, sensor: 1 }, range);
+    const w = world(21, { drive: 3, sensor: 1 }, range);
     for (const time of [0, 15, 29.99, 30, 30.01]) { w.time = time; S.remember(w); }
     // Ignite at t = 30: only the emitted drive state changes.
     const target = w.ships.find(s => s.side === "a");
@@ -206,7 +201,7 @@ test("band readouts respect light-time: activity is invisible until its light ar
 });
 
 test("v18 tactical engagements produce bands and continue deterministically from a runtime checkpoint", async () => {
-  let w = S.create(1573, 12, { rulesVersion: 18 });
+  let w = S.create(1573, 12, { rulesVersion: 21 });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.speed = 0; plan.ships = plan.ships.slice(0, 1); plan.ships[0].modules = { drive: 2, sensor: 1, capture: 1 };
@@ -231,7 +226,7 @@ test("v18 tactical engagements produce bands and continue deterministically from
   assert.ok(banded.every(c => Law.validBands(c.bands)));
 });
 
-test("v18 jamming is not a cloak: close range burns through and the jammer stays conspicuous inside its cone; v17 is unchanged", () => {
+test("v18 jamming is not a cloak: close range burns through and the jammer stays conspicuous inside its cone", () => {
   const sigmaLock = 1.2 / Math.sqrt(-2 * Math.log(1 - SENSOR.hitThreshold));
   const run = (version, range, inCone, active, samples = 12) => {
     const out = { drive: 0, deceiver: 0, n: 0, position: [] };
@@ -253,25 +248,21 @@ test("v18 jamming is not a cloak: close range burns through and the jammer stays
     return { ...out, drive: out.drive / out.n, deceiver: out.deceiver / out.n,
       position: out.position.length ? Math.max(...out.position) : Infinity };
   };
-  // Cold seven-drive bank: r²(1 + min(J, 15)) = k gives ≈121 km (¼ of 483 km) in a 360° aperture.
+  // Cold seven-drive bank: r²(1 + min(J, 120)) = k gives ≈44 km in a 360° aperture.
   const k = 7 * Law.LAW.coldSignature * SENSOR.signalScale / Law.LAW.presenceThreshold;
   const burn = Law.jammedRadius(k, SENSOR.jamPower * SENSOR.signalScale);
-  assert.ok(burn > 110 && burn < 130, `passive burn-through ${burn}`);
+  assert.ok(burn > 38 && burn < 50, `passive burn-through ${burn}`);
   for (const range of [100, 500, 1500]) {
-    const inside = run(18, range, true, false), outside = run(18, range, false, false);
+    const inside = run(21, range, true, false), outside = run(21, range, false, false);
     assert.ok(inside.n && outside.n, "the jammer's hull is detected in and out of the cone");
     assert.ok(inside.deceiver >= outside.deceiver, `${range} km: jammer band ${inside.deceiver} in cone vs ${outside.deceiver} outside`);
     assert.ok(inside.deceiver > .5, `${range} km: the jammer is classified inside its own cone`);
   }
-  assert.ok(run(18, 100, true, false).drive > .8, "passive drive classification burns through at 100 km");
-  assert.ok(run(18, 500, true, false).drive < .2, "and is denied beyond the burn-through radius");
-  const lock = run(18, 100, true, true), far = run(18, 500, true, true);
-  assert.ok(lock.position < sigmaLock, `active lock burns through at 100 km: σ ${lock.position}`);
+  assert.ok(run(21, 30, true, false).drive > .8, "passive drive classification burns through at 30 km");
+  assert.ok(run(21, 500, true, false).drive < .2, "and is denied beyond the burn-through radius");
+  const lock = run(21, 40, true, true), far = run(21, 500, true, true);
+  assert.ok(lock.position < sigmaLock, `active lock burns through at 40 km: σ ${lock.position}`);
   assert.ok(far.position > sigmaLock, `no single-return lock at 500 km: σ ${far.position}`);
-  // v17 keeps its uncapped law: σ ≈ .004·√(5·scale) km at any close range.
-  const legacy = run(17, 100, true, true, 1);
-  assert.ok(Math.abs(legacy.position - SENSOR.bearingNoise * Math.sqrt(1 + SENSOR.jamPower * SENSOR.signalScale / 1e4) * 100) < .5,
-    `v17 lock error ${legacy.position}`);
 });
 
 test("v18 jam leakage is never band evidence: a jammer cannot fake warhead, capture or absent-module bands", () => {
@@ -287,7 +278,7 @@ test("v18 jam leakage is never band evidence: a jammer cannot fake warhead, capt
   // Ordinary SYSTEM sensing: a closing jammer hull with only drives and a deceiver, passive and active observers.
   let contacts = 0;
   for (const range of [30, 100, 300, 1000, 3000]) for (const inCone of [true, false]) for (const active of [false, true]) {
-    const w = world(18, { drive: 2, deceiver: 1 }, range);
+    const w = world(21, { drive: 2, deceiver: 1 }, range);
     const a = w.ships.find(s => s.side === "a"), b = w.ships.find(s => s.side === "b");
     a.vx = 20;
     Object.assign(b.systems.sensor, { active });
@@ -310,7 +301,7 @@ test("v18 jam leakage is never band evidence: a jammer cannot fake warhead, capt
   assert.ok(contacts > 10, "the jammer hull is detected and fused into banded contacts");
 });
 
-test("v18 active ranging is a round-trip echo: the predicted 1/R⁴ radius, √8 farther for a cued beam than a 360° sweep; v17 is unchanged", () => {
+test("v18 active ranging is a round-trip echo: the predicted 1/R⁴ radius, √8 farther for a cued beam than a 360° sweep", () => {
   const sense = (version, range, width, ablate = 0) => {
     const w = world(version, { drive: 3, sensor: 1, laser: 1 }, range);
     w.ships.find(s => s.side === "a").inventory.filter(m => m.type === "drive").slice(0, ablate).forEach(m => { m.hp = 0; });
@@ -325,19 +316,17 @@ test("v18 active ranging is a round-trip echo: the predicted 1/R⁴ radius, √8
   const sweep = Law.activeRange({ crossSection: sigma, txWidth: TAU }), cued = Law.activeRange({ crossSection: sigma, txWidth: .55 });
   close(cued / sweep, Math.sqrt(8), 1e-9);
   for (const [width, range] of [[TAU, sweep], [.55, cued]]) {
-    assert.deepEqual(sense(18, .9 * range, width), ["track"], `v18 ranges inside its echo radius (${width})`);
-    assert.deepEqual(sense(18, 1.1 * range, width), ["bearing"], `beyond it the hull is still a passive bearing (${width})`);
-    // v17's one-way reflection still ranges at three times that radius.
-    assert.deepEqual(sense(17, 3 * range, width), ["track"], `v17 law is unchanged (${width})`);
+    assert.deepEqual(sense(21, .9 * range, width), ["track"], `v18 ranges inside its echo radius (${width})`);
+    assert.deepEqual(sense(21, 1.1 * range, width), ["bearing"], `beyond it the hull is still a passive bearing (${width})`);
   }
   // Ablated hardware reflects nothing: with three drives destroyed only two modules echo.
   const ablated = Law.activeRange({ crossSection: 2 * Law.LAW.moduleCrossSection, txWidth: .55 });
   close(ablated / cued, (2 / 5) ** .25, 1e-9);
-  assert.deepEqual(sense(18, .9 * ablated, .55, 3), ["track"]);
-  assert.deepEqual(sense(18, 1.1 * ablated, .55, 3), ["bearing"], "ablated modules add no cross-section");
+  assert.deepEqual(sense(21, .9 * ablated, .55, 3), ["track"]);
+  assert.deepEqual(sense(21, 1.1 * ablated, .55, 3), ["bearing"], "ablated modules add no cross-section");
 });
 
-test("the combat lane ranges with the same round-trip echo radius as SYSTEM; v17 is unchanged", async () => {
+test("the combat lane ranges with the same round-trip echo radius as SYSTEM", async () => {
   const tracked = async (version, range) => {
     let w = S.create(1573, 12, { rulesVersion: version });
     for (const side of ["a", "b"]) {
@@ -357,14 +346,13 @@ test("the combat lane ranges with the same round-trip echo radius as SYSTEM; v17
     return w.intel.b.contacts.some(c => c.kind === "track");
   };
   const cued = Law.activeRange({ crossSection: 5 * Law.LAW.moduleCrossSection, txWidth: .55 });
-  assert.equal(await tracked(18, .9 * cued), true);
-  assert.equal(await tracked(18, 1.1 * cued), false);
-  assert.equal(await tracked(17, 1.1 * cued), true);
+  assert.equal(await tracked(21, .9 * cued), true);
+  assert.equal(await tracked(21, 1.1 * cued), false);
 });
 
 // Home-on-jam scenes: side-a hulls at given positions, one passive side-b receiver at the origin.
 function scene(ships, rxWidth = TAU) {
-  const w = S.create(1573, 12, { rulesVersion: 18 });
+  const w = S.create(1573, 12, { rulesVersion: 21 });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival); plan.speed = 0;
     plan.ships = side === "a" ? ships.map((s, i) => ({ ...plan.ships[i], modules: s.modules }))

@@ -8,15 +8,21 @@ function speedResidual(ship, target, body) {
   const tx = r > 0 ? -y / r * circular : 0, ty = r > 0 ? x / r * circular : 0;
   return Math.min(Math.hypot(vx, vy), Math.hypot(vx - tx, vy - ty), Math.hypot(vx + tx, vy + ty));
 }
-const { cloneJSON: clone } = require("./json-snapshot.js");
+function copyConditions(row) {
+  return row == null ? null : { ...row,
+    ...(row.relativeVelocity && { relativeVelocity: { ...row.relativeVelocity } }),
+    ...(row.bodyVelocity && { bodyVelocity: { ...row.bodyVelocity } }),
+    ...(row.conditions && { conditions: row.conditions.map(condition => ({ ...condition })) }) };
+}
 function captureReadiness(path, bodyId) {
   const approach = path?.captureApproach, matching = approach?.bodyId === bodyId;
   const regainedAt = matching ? approach.captureReady?.epoch ?? null : null;
   return { status: matching && Number.isFinite(regainedAt) && approach.final?.geometryMet === true &&
     approach.continuity?.lossCount === 0 ? "validated" : "not-established",
     bodyId, regainedAt, assessedThrough: matching ? approach.assessedThrough : null,
-    final: matching ? clone(approach.final ?? null) : null,
-    continuity: matching ? clone(approach.continuity ?? null) : null,
+    final: matching ? copyConditions(approach.final) : null,
+    continuity: matching && approach.continuity ? { ...approach.continuity,
+      ...(approach.continuity.firstLoss && { firstLoss: copyConditions(approach.continuity.firstLoss) }) } : null,
     requirement: "capture geometry regained without later loss through forecast end" };
 }
 module.exports = { speedResidual, captureReadiness };

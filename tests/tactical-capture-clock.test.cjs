@@ -3,9 +3,10 @@ const restoreBoundary = require("./helpers/native-boundary.cjs");
 const test = require("node:test"), assert = require("node:assert/strict");
 const S = require("../system-model.js"), B = require("../system-battle.js");
 const { hash } = require("../system-service.cjs");
+const Fleet = require("../fleet-intelligence.js");
 
-async function fixture({ excavation = 0, prime = true, groupFlight = false, local = false, rulesVersion = 18,
-  tactical = true, idle = false, captureCount = 2 } = {}) {
+async function fixture({ excavation = 0, prime = true, groupFlight = false, local = false, rulesVersion = 21,
+  tactical = true, idle = false, captureCount = 2, fixedSensors = false } = {}) {
   const w = S.create(1573, 12, { rulesVersion });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
@@ -22,11 +23,18 @@ async function fixture({ excavation = 0, prime = true, groupFlight = false, loca
     ship.systems.laser.enabled = false;
     ship.systems.shield.enabled = false;
     for (const m of ship.inventory.filter(m => ["laser", "shield"].includes(m.type))) m.mission.enabled = false;
+    if (fixedSensors && ship.id !== "a-1")
+      S.applyCommands(w, ship.side, { groups: [{ shipIds: [ship.id], systems: { sensor: {
+        mode: "fixed", heading: ship.side === "a" ? 0 : Math.PI, width: 2 * Math.PI, active: true,
+      } } }] }, { assess: false });
   }
   const ship = w.ships[0], bodyId = w.relics[0].bodyId;
   const body = w.bodies.find(b => b.id === bodyId), pose = S.bodyPose(w.bodies, bodyId, w.time);
   Object.assign(ship, { layer: 0, x: pose.x + body.radius + 80, y: pose.y, vx: pose.vx, vy: pose.vy });
-  (w.intel.a.bodyEvidence ||= {})[bodyId] = { bodyId, status: "surveyed", epoch: w.time };
+  Fleet.settleBubbles(w);
+  Fleet.ensureSurvey(ship).bodyEvidence = w.intel.a.bodyEvidence = {
+    [bodyId]: { bodyId, status: "surveyed", epoch: w.time },
+  };
   const slots = ship.inventory.filter(m => m.type === "capture");
   const mission = { mode: "capture", bodyId };
   if (!idle) S.applyCommands(w, "a", { groups: [{ shipIds: [ship.id], ...(groupFlight ?
@@ -143,7 +151,9 @@ test("commander readiness follows the loaded module after a second extractor hul
   const { w, bodyId, moduleIds: [firstSlot] } = await fixture({ excavation: 3600, idle: true, tactical: false });
   const [first, second] = w.ships, secondSite = w.relics[1].bodyId;
   const [spare, loaded] = second.inventory.filter(m => m.type === "capture");
-  w.intel.a.bodyEvidence[secondSite] = { bodyId: secondSite, status: "surveyed", epoch: w.time };
+  alignCapture(w, second, secondSite);
+  Fleet.settleBubbles(w);
+  Fleet.ensureSurvey(second).bodyEvidence = { [secondSite]: { bodyId: secondSite, status: "surveyed", epoch: w.time } };
   w.sites[secondSite] = { excavation: S.RULES.excavationDwell, lastWorkedAt: w.time };
   const issue = (ship, group) => S.applyCommands(w, "a", { groups: [{ shipIds: [ship.id], ...group }] }, { assess: false });
   const settle = elapsed => {
@@ -167,6 +177,96 @@ test("commander readiness follows the loaded module after a second extractor hul
   const own = S.observe(w, "a").own;
   assert.deepEqual(own.map(ship => ship.cargoSlots.map(slot => slot.moduleId)), [[firstSlot], [loaded.id]]);
   assert.deepEqual(own.map(ship => ship.operationReadiness.stage), ["cargo-acquired", "cargo-acquired"]);
+});
+test("appending escape to a live capture preserves its pickup forecast and physical clock", async () => {
+  const { w, bodyId, moduleIds: [first] } = await fixture({ excavation: 3599, idle: true, tactical: false });
+  const ship = w.ships[0];
+  S.applyCommands(w, "a", { groups: [{ shipIds: [ship.id], flight: { mode: "capture", bodyId } }] }, { assess: false });
+  S.capture(w, 0);
+  const startedAt = ship.flight.startedAt;
+  const settle = dt => { w.time += dt; alignCapture(w, ship, bodyId); S.capture(w, dt); };
+  const command = (bodyId, heading = 0, moduleId) => ({ groups: [{ shipIds: [ship.id], flight: { mode: "sequence", legs: [
+    { mode: "capture", bodyId, timeout: 500, ...(moduleId && { moduleId }) }, { mode: "escape", heading },
+  ] } }] });
+  const preview = draft => S.preview(w, "a", draft, { horizon: 3, mandatorySafety: false });
+  const review = draft => preview(draft).paths.find(p => p.id === ship.id);
+
+  settle(300);
+  const operation = { ...slot(w, first).captureState.extraction };
+  assert.equal(operation.excavation, 3600);
+  assert.equal(operation.coupling, 299);
+  const pickupAt = w.time + 1;
+  for (const heading of [0, 1]) {
+    const draft = command(bodyId, heading, heading === 0 ? first : undefined), path = review(draft);
+    assert.equal(path.milestones.pickupAt, pickupAt);
+    assert.deepEqual(path.captureClockComparison, { retainedLiveClock: true,
+      liveEstimatedPickupAt: pickupAt, draftEstimatedPickupAt: pickupAt, clockDeltaSeconds: 0 });
+    assert.equal(path.phases.operation.legTimeoutAt, startedAt + 500);
+    S.applyCommands(w, "a", draft, { assess: false });
+    assert.equal(ship.flightProgress.startedAt, startedAt);
+    assert.equal(ship.flight.legs[0].moduleId, first);
+    assert.deepEqual(slot(w, first).captureState.extraction, operation);
+  }
+  const P = require("../play-state.js"), Format = require("../agent-surface-format.cjs");
+  const draft = command(bodyId, 2), view = P.commander(S.observe(w, "a"));
+  const forecast = P.compactAgentPreview(preview(draft), { view, command: draft, shipId: ship.id });
+  const reply = Format.project("preview_draft", P.previewSummary({ forecast }));
+  assert.equal(reply.routes.find(row => row.shipId === ship.id).captureClockComparison.draftEstimatedPickupAt, pickupAt);
+  const otherBody = w.relics[1].bodyId;
+  Fleet.ensureSurvey(ship).bodyEvidence[otherBody] = { bodyId: otherBody, status: "surveyed", epoch: w.time };
+  const changed = command(otherBody), reset = review(changed).captureClockComparison;
+  assert.equal(reset.retainedLiveClock, false);
+  assert.equal(reset.liveEstimatedPickupAt, pickupAt);
+  assert.match(reset.reason, /different target/);
+  const replacement = await restoreBoundary(w);
+  S.applyCommands(replacement, "a", changed, { assess: false });
+  assert.equal(replacement.ships[0].flightProgress?.startedAt ?? replacement.ships[0].flight.startedAt, w.time);
+  assert.equal(slot(replacement, first).captureState.extraction?.coupling ?? 0, 0);
+  assert.equal(replacement.sites[bodyId].excavation, 3600);
+
+  settle(1);
+  assert.equal(w.relics[0].moduleId, first);
+  assert.equal(ship.flightProgress.index, 1);
+  assert.equal(ship.flightProgress.startedAt, pickupAt);
+});
+test("editing future capture-sequence legs keeps the active timeout and implicit coupling", async () => {
+  const { w, bodyId, moduleIds: [first] } = await fixture({ excavation: 3600, idle: true, tactical: false });
+  const ship = w.ships[0], command = legs => ({ groups: [{ shipIds: [ship.id], flight: { mode: "sequence", legs } }] });
+  const issue = legs => S.applyCommands(w, "a", command(legs), { assess: false });
+  const settle = dt => { w.time += dt; alignCapture(w, ship, bodyId); S.capture(w, dt); };
+  const coast = { mode: "coast", duration: 1 }, capture = { mode: "capture", bodyId, moduleId: first, timeout: 500 };
+  const escape = { mode: "escape", heading: 0 };
+  issue([coast, capture]); settle(0); settle(1); settle(23);
+  const startedAt = ship.flightProgress.startedAt;
+  assert.equal(ship.flightProgress.index, 1);
+  assert.equal(slot(w, first).captureState.extraction.coupling, 23);
+  const replacement = S.validateCommands(w, "a", command([coast, { ...capture, timeout: 600 }, escape]), { assess: false });
+  assert.ok(replacement.warnings.some(warning => warning.code === "CAPTURE_PROGRESS_RESET"));
+  const unseenCargo = { mode: "capture", cargoId: "unseen", timeout: 100 };
+  assert.throws(() => S.validateCommands(w, "a", command([coast, capture, unseenCargo]), { assess: false }),
+    error => error.issues?.some(issue => issue.code === "CARGO_FIX_REQUIRED" && issue.legIndex === 2));
+  for (const [legs, index] of [[[coast, capture, escape], 1], [[capture, { ...escape, heading: 1 }], 0]]) {
+    const review = S.validateCommands(w, "a", command(legs), { assess: false });
+    assert.equal(review.valid, true);
+    assert.ok(!review.warnings?.some(warning => warning.code === "CAPTURE_PROGRESS_RESET"));
+    issue(legs);
+    assert.equal(ship.flightProgress.index, index);
+    assert.equal(ship.flightProgress.startedAt, startedAt);
+    assert.equal(slot(w, first).captureState.extraction.coupling, 23);
+  }
+  settle(276);
+  assert.equal(slot(w, first).captureState.extraction.coupling, 299);
+  const changedTail = [capture, { ...escape, heading: 2 }];
+  const path = S.preview(w, "a", command(changedTail), { horizon: 3, mandatorySafety: false }).paths.find(p => p.id === ship.id);
+  assert.equal(path.milestones.pickupAt, w.time + 1);
+  issue(changedTail);
+  const enemy = w.ships.find(s => s.id === "b-1");
+  Object.assign(enemy, { layer: ship.layer, x: ship.x + 500, y: ship.y, vx: ship.vx, vy: ship.vy });
+  w.history = {}; w.moduleHistory = {}; S.remember(w);
+  await B.enter(w, S, [[ship.id, enemy.id]]);
+  await advanceTo(w, w.time + 1);
+  assert.equal(w.relics[0].moduleId, first);
+  assert.equal(ship.flight.legs[ship.flightProgress.index].heading, 2);
 });
 test("native guidance and restore carry explicit pickup into the escape leg", async () => {
   const { w, bodyId, moduleIds: [first] } = await fixture({ excavation: 3600, idle: true, tactical: false });
@@ -423,12 +523,13 @@ test("v18 null task removes only that site's attendance and releases opposing wo
   const { w, bodyId, shipId, moduleIds } = await fixture({ groupFlight: true });
   const ship = w.ships.find(s => s.id === shipId), enemy = w.ships.find(s => s.side === "b");
   enemy.phase = "local";
-  (w.intel.b.bodyEvidence ||= {})[bodyId] = { bodyId, status: "surveyed", epoch: w.time };
+  alignCapture(w, enemy, bodyId);
+  Fleet.settleBubbles(w);
+  Fleet.ensureSurvey(enemy).bodyEvidence = { [bodyId]: { bodyId, status: "surveyed", epoch: w.time } };
   const second = w.relics.find(r => r.bodyId !== bodyId).bodyId;
   w.sites[second] = { excavation: 1800, lastWorkedAt: w.time };
   S.applyCommands(w, "a", { groups: [{ shipIds: [shipId],
     moduleMissions: { [moduleIds[1]]: { mode: "capture", bodyId: second } } }] }, { assess: false });
-  alignCapture(w, enemy, bodyId);
   const enemyModule = enemy.inventory.find(m => m.type === "capture");
   S.applyCommands(w, "b", { groups: [{ shipIds: [enemy.id],
     moduleMissions: { [enemyModule.id]: { mode: "capture", bodyId } } }] }, { assess: false });
@@ -543,14 +644,6 @@ test("v18 newly activated capture leg predicts its binding and preserves a modul
   assert.equal(w.sites[other]?.excavation ?? 0, 0);
   assert.equal(w.sites[bodyId].excavation, 3600);
 });
-test("rules17 retains its original bare-hull capture fallback", async () => {
-  const { w, bodyId, shipId, moduleIds } = await fixture({ groupFlight: true, rulesVersion: 17 });
-  const ship = w.ships.find(s => s.id === shipId), before = w.sites[bodyId].excavation;
-  S.applyCommands(w, "a", { groups: [{ shipIds: [shipId], moduleMissions: { [moduleIds[0]]: null } }] }, { assess: false });
-  w.time += 120; alignCapture(w, ship, bodyId); S.capture(w, 120);
-  assert.equal(w.sites[bodyId].excavation, before + 120);
-  assert.equal(slot(w, moduleIds[0]).captureState, undefined);
-});
 async function advanceTo(w, time, partition = 30) {
   while (w.time < time - 1e-8) {
     const before = w.time;
@@ -607,8 +700,8 @@ test("final coupling accumulates physical time continuously and resumes exactly 
 });
 
 test("partitioned and uninterrupted tactical work have identical physical state and replay continuation", async () => {
-  const { w, bodyId, origin } = await fixture();
-  const partitioned = S.clone(w);
+  const { w, bodyId, origin } = await fixture({ fixedSensors: true });
+  const partitioned = await restoreBoundary(w);
   await advanceTo(w, origin + 30);
   await advanceTo(partitioned, origin + 30, 2.5);
   assert.equal(w.sites[bodyId].excavation, 30);

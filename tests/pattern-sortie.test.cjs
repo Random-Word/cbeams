@@ -130,7 +130,7 @@ test("station guidance matches equivalent manual orders; a configured provider n
   assert.equal(child.captain.lastDecision.routing.reason, "pattern-local");
 });
 
-test("only the exact preview seals, conflict is atomic, and two fresh processes need no library", { timeout: 60000 }, async t => {
+test("sortie seal merges unrelated orders, rejects participant conflicts, and restores without a library", { timeout: 60000 }, async t => {
   const dir = path.join(".test-work", "pattern-sortie", crypto.randomUUID());
   const logs = path.join(dir, "logs"), profile = path.join(dir, "private");
   await fs.mkdir(dir, { recursive: true });
@@ -152,15 +152,27 @@ test("only the exact preview seals, conflict is atomic, and two fresh processes 
   await assert.rejects(send("a", "pattern", { ...request, command: { ...draft,
     reconfigure: [{ kind: "dock", shipId: "a-0", targetId: "a-1" }] } }), { code: "PATTERN_CONFLICT" });
   const preview = await send("a", "pattern", request);
-  const seal = { turn: view.turn, command: { ...draft, patternDetach: preview.token } };
-  const slotRequest = { turn: view.turn, boundaryRevision: view.boundaryRevision, draftRevision: 1,
-    forecastSlot: "ne", command: draft };
+  const [unrelated, reserve, remaining] = draft.continue.filter(id => id !== request.shipId);
+  const briefing = "Retain the approach and report any delivered contacts.";
+  const command = { ...draft, groups: [{ shipIds: [unrelated], briefing }],
+    continue: draft.continue.filter(id => id !== unrelated && id !== reserve),
+    hold: [{ shipIds: [reserve], purpose: "Stand by to cover the sortie." }] };
+  const seal = { turn: view.turn, command: { ...command, patternDetach: preview.token } };
+  const slotRequest = { turn: view.turn, boundaryRevision: view.boundaryRevision, draftRevision: 2,
+    forecastSlot: "ne", command };
   await assert.rejects(send("a", "pattern", slotRequest), { code: "PATTERN_STALE" });
   const forecast = await send("a", "pattern", { ...slotRequest, token: preview.token });
   assert.equal(forecast.path.id, preview.slots[0].childId);
-  await assert.rejects(send("a", "orders", { ...seal, command: { ...seal.command, continue: draft.continue.slice(1) } }), { code: "PATTERN_STALE" });
+  await assert.rejects(send("a", "orders", { ...seal, command: { ...seal.command,
+    continue: command.continue.filter(id => id !== request.shipId) } }), { code: "PATTERN_STALE" });
+  await assert.rejects(send("a", "validate", { ...seal, phase: "orders", command: { ...seal.command,
+    continue: command.continue.filter(id => id !== remaining) } }),
+  error => error.issues?.some(row => row.code === "SHIP_UNADDRESSED" && row.shipId === remaining));
   assert.equal((await send("a")).submitted, false);
-  assert.equal((await send("a", "orders", seal)).own.length, 10);
+  const pending = await send("a", "orders", seal);
+  assert.equal(pending.own.length, 10);
+  assert.deepEqual(require("../play-commands.js").holdIds(pending.ownPending), [reserve]);
+  assert.ok(pending.ownPending.groups.some(group => group.shipIds.includes(unrelated) && group.briefing === briefing));
   assert.equal((await send("a", "orders", seal)).own.length, 10);
   assert.equal((await send("b")).ownPending, null);
   await host.close();

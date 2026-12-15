@@ -29,7 +29,7 @@ function readFixture(directory) {
   const file = path.join(directory, "fixture.json");
   if (!fs.existsSync(file)) return null;
   const bytes = fs.readFileSync(file), fixture = JSON.parse(bytes);
-  if (fixture.version !== VERSION || fixture.rulesVersion !== 20 || typeof fixture.matchId !== "string" ||
+  if (fixture.version !== VERSION || fixture.rulesVersion !== 21 || typeof fixture.matchId !== "string" ||
       !Array.isArray(fixture.workloads) || !fixture.workloads.length ||
       fixture.captainStrategy?.id !== "standing-orders" || fixture.captainStrategy.builtin !== true)
     throw new Error("COMBAT_FIXTURE_IDENTITY");
@@ -47,14 +47,14 @@ function descriptor(directory, turn) {
   const bytes = fs.readFileSync(manifestFile), saveBytes = fs.readFileSync(saveFile);
   const manifest = JSON.parse(bytes);
   if (fileSha(bytes) !== pin.manifestSha256 || fileSha(saveBytes) !== pin.save.sha256 || saveBytes.length !== pin.save.bytes ||
-      manifest.id !== ID || manifest.turn !== turn || (manifest.objectiveOptions?.rulesVersion ?? 20) !== 20 ||
+      manifest.id !== ID || manifest.turn !== turn || (manifest.objectiveOptions?.rulesVersion ?? 21) !== 21 ||
       JSON.stringify(manifest.boundary.latest) !== JSON.stringify(pin.save) ||
       manifest.captainStrategy?.id !== "standing-orders" || manifest.captainStrategy.builtin !== true)
     throw new Error("COMBAT_FIXTURE_IDENTITY");
   const commands = Object.fromEntries(["a", "b"].map(side => [side,
     manifest.history.findLast(h => h.phase === "orders" && h.side === side && h.turn === turn)?.command]));
   if (!commands.a || !commands.b) throw new Error("COMBAT_FIXTURE_COMMANDS");
-  const identity = { version: VERSION, workload: "turn-" + turn, rulesVersion: 20, matchId: ID, turn,
+  const identity = { version: VERSION, workload: "turn-" + turn, rulesVersion: 21, matchId: ID, turn,
     descriptorSha256, saveSha256: pin.save.sha256, manifestSha256: pin.manifestSha256,
     expectedTurn: pin.expectedTurn, expectedTime: pin.expectedTime };
   return { identity, fixtureHash: sha(identity), dir, manifest, commands, save: pin.save, ID };
@@ -88,7 +88,7 @@ async function stage(config, fixture) {
 async function run(config) {
   const turn = config.fixture.turn, fixture = descriptor(config.fixtureDirectory, turn);
   if (!fixture) return { status: "INCOMPLETE", code: "COMBAT_FIXTURE_MISSING", windows: [],
-    fixture: { version: VERSION, workload: "turn-" + turn, rulesVersion: 20, fixtureHash: null } };
+    fixture: { version: VERSION, workload: "turn-" + turn, rulesVersion: 21, fixtureHash: null } };
   const { logDir, manifest } = await stage(config, fixture);
   // Live replay observes the host's single engine instance through native hooks, so
   // load order is irrelevant.
@@ -111,7 +111,7 @@ async function run(config) {
   async function begin(world) {
     if (window) return;
     // Default-created matches omit objectiveOptions.rulesVersion; the restored world is authoritative.
-    if (world.rules?.version !== 20) throw new Error("COMBAT_FIXTURE_RULES");
+    if (world.rules?.version !== 21) throw new Error("COMBAT_FIXTURE_RULES");
     if(config.doctrineMode)doctrineResult=require("./doctrine-recorded-cost.cjs").install(config.doctrineMode,S,world);
     global.gc?.(); global.gc?.();
     window = { world, from: world.time, heapBefore: process.memoryUsage().heapUsed, decisions: [] };

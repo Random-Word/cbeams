@@ -3,6 +3,8 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const C = require("./captain-model.js");
+const Commands = require("./play-commands.js");
+const Orders = require("./captain-orders.js");
 const Fleet = require("./fleet-intelligence.js");
 const { runBoundedJob } = require("./bounded-compile-job.cjs");
 const { cloneJSON: clone } = require("./json-snapshot.js");
@@ -11,7 +13,6 @@ const fail = (code, message) => Object.assign(new Error(message), { code, status
 const recovery = "Validate this draft again to read compilation progress; use a deterministic preset or edit the orders after failure. Nothing is installed until you seal.";
 function assertReady(command, capabilities) {
   if (!capabilities || !Array.isArray(command?.groups)) return;
-  const Orders = require("./captain-orders.js");
   const issues = command.groups.flatMap(group => {
     const p = group?.captain;
     if (!Orders.needsCompile(p)) return [];
@@ -24,9 +25,17 @@ function assertReady(command, capabilities) {
   if (issues.length) throw Object.assign(fail("INVALID_COMMAND", issues[0].message), { issues });
 }
 
-function receiverPacket(observation, shipId, program) {
+const contextFields = ["flight", "systems", "moduleMissions", "resetModuleMissions"];
+const contextSchema = Commands.object(Object.fromEntries(contextFields.map(key => [key, Commands[key]])));
+function receiverPacket(observation, shipId, program, context) {
   const source = observation.own.find(s => s.id === shipId && s.alive);
   if (!source) throw fail("CAPTAIN_COMPILE_SHIP", "Choose a surviving own hull at this planning boundary.");
+  if (context !== undefined) {
+    Commands.validate(context, contextSchema, "context");
+    const owned = new Set(source.inventory.map(m => m.id));
+    if (Object.keys(context.moduleMissions || {}).some(id => !owned.has(id)))
+      throw fail("CAPTAIN_COMPILE_CONTEXT", "Draft module missions must belong to this hull.");
+  }
   const own = clone(source), intelligence = Fleet.snapshot(own);
   delete own.serial;
   for (const m of own.inventory) { delete m.serial; delete m.overdriveExposure; }
@@ -36,10 +45,12 @@ function receiverPacket(observation, shipId, program) {
     if (!prior || (Fleet.observationEpoch(c) ?? -Infinity) >= (Fleet.observationEpoch(prior) ?? -Infinity))
       contacts.set(c.id, c);
   }
+  const fleetDirective = context === undefined ? own.captain?.fleetDirective || { flight: own.flight, systems: own.systems, program } :
+    Commands.effectiveCaptainDirective(own, { ...context, captain: program }, observation.time).directive;
   return { time: observation.time, own, contacts: [...contacts.values()], intelligence,
     standingOrders: clone(C.executableProgram(program)), actions: [], hpLoss: 0, events: ["orders"],
     captainTask: { compile: true, planning: true, availableAt: observation.time },
-    fleetDirective: clone(own.captain?.fleetDirective || { flight: own.flight, systems: own.systems, program }),
+    fleetDirective: { ...clone(fleetDirective), program: clone(program) },
     bodies: clone(observation.bodies || []),
     public: clone({ rules: observation.rules, flightFields: observation.flightFields,
       layerScales: require("./system-model.js").Space.SCALES, gateways: observation.gateways || [],
@@ -73,18 +84,18 @@ function createPlanningCompiler({ logDir, strategy, timeoutMs = 150000, write = 
     fallback: "Installed flight, systems and reflexes remain unchanged; pending or failed prose cannot seal.",
     recovery });
   const execution = {
-    async request({ matchId, observation, shipId, program, matchStrategy = strategy }) {
+    async request({ matchId, observation, shipId, program, context, matchStrategy = strategy }) {
       if (closed) throw fail("CAPTAIN_COMPILE_CLOSED", "Planning compiler is closing.");
       if (!/^[a-zA-Z0-9_-]{1,128}$/.test(matchId) ||
-          observation.phase !== "planning" || observation.submitted || observation.resolving)
+          observation.phase !== "planning" || observation.submitted || observation.resolving || observation.operatorPaused)
         throw fail("CAPTAIN_COMPILE_BOUNDARY", "Compilation requires the current unsealed planning boundary.");
       C.validateProgram(program);
-      if (!matchStrategy?.capabilities?.conversation)
+      if (!matchStrategy?.capabilities?.conversation || typeof matchStrategy.decide !== "function")
         return { shipId, status: "failed", error: { code: "CAPTAIN_COMPILE_UNAVAILABLE" }, recovery,
           fallback: "No captain provider is configured. Keep installed orders or choose a deterministic preset." };
-      const packet = receiverPacket(observation, shipId, program);
-      packet.fleetDirective.program = clone(program);
-      const id = digest({ matchId, side: observation.side, turn: observation.turn, shipId, policyHash: C.policyHash(program) });
+      const packet = receiverPacket(observation, shipId, program, context);
+      const id = digest({ matchId, side: observation.side, turn: observation.turn, shipId, policyHash: C.policyHash(program), context,
+        boundaryRevision: context === undefined ? undefined : observation.boundaryRevision });
       const key = `${matchId}:${observation.side}:${shipId}`, prior = jobs.get(key);
       if (prior?.id === id) return status(prior);
       if (!prior && jobs.size >= 256) {
@@ -136,6 +147,8 @@ function createPlanningCompiler({ logDir, strategy, timeoutMs = 150000, write = 
             C.authorize(result, packet);
             const compiled = clone(result.orders.captain);
             C.validateProgram(compiled);
+            C.validateDoctrines(compiled, packet);
+            Orders.validateHardware(compiled, packet.own);
             compiled.compiled = { id, policyHash: C.policyHash(compiled) };
             const record = { id, shipId, policyHash: job.policyHash, startedAt: start, deadline: job.deadline,
               status: "compiled", program: compiled, result, routing, metadata };

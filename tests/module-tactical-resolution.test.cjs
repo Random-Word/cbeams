@@ -1,7 +1,7 @@
 "use strict";
 const test = require("node:test"), assert = require("node:assert/strict");
 const S = require("../system-model.js"), B = require("../system-battle.js"), C = require("../combat-model.js");
-async function config(split = false, distance = 5000, spread = 0, receiving = 1, rulesVersion = 18) {
+async function config(split = false, distance = 5000, spread = 0, receiving = 1, rulesVersion = 21) {
   const w = S.create(1573, 12, { rulesVersion });
   for (const side of ["a", "b"]) {
     const p = S.initialPlan(side, w.entryBearings[side], w.arrival); p.ships = [p.ships[0]];
@@ -43,7 +43,7 @@ test("actual tactical instruments pool ten coincident emitters before associatio
   assert.equal(a.length, 1); assert.equal(b.length, 1);
   assert.ok(Math.abs(a[0].measuredPower - b[0].measuredPower) < 1e-15);
   assert.ok(Math.abs(a[0].measuredSNR - b[0].measuredSNR) < 1e-12);
-  const far = await measure(await config(true, 5000, 3)), near = await measure(await config(true, 50, 3));
+  const far = await measure(await config(true, 5000, 3)), near = await measure(await config(true, 20, 3));
   assert.equal(far.filter(m => m.receivedAt === far.at(-1).receivedAt).length, 1);
   assert.equal(near.filter(m => m.receivedAt === near.at(-1).receivedAt).length, 10);
   for (const m of ten) assert.ok(!JSON.stringify(m).includes("a-ray-") && !("sourceKey" in m));
@@ -62,15 +62,16 @@ test("separated paid receiving apertures preserve summed actual exposure informa
   const glued = await measure(cfg), separate = await measure(split);
   const epoch = glued.at(-1).receivedAt, a = glued.filter(m => m.receivedAt === epoch), b = separate.filter(m => m.receivedAt === epoch);
   assert.equal(a.length, 1); assert.equal(b.length, 2);
-  assert.ok(Math.abs(a.reduce((n, m) => n + m.measuredSNR, 0) - b.reduce((n, m) => n + m.measuredSNR, 0)) < 1e-12);
+  const information = rays => rays.reduce((n, m) => n + m.measuredSNR / m.measuredPower, 0);
+  assert.ok(Math.abs(information(a) / information(b) - 1) < 1e-12);
   assert.equal(a.reduce((n, m) => n + m.sensorModules, 0), b.reduce((n, m) => n + m.sensorModules, 0));
   assert.equal(glued.length * 2, separate.length);
   const phases = S.clone(split);
   phases.bodies.find(b => b.id === "b-aperture").modules.find(m => m.type === "sensor").nextSample = .25;
   const staggered = await measure(phases);
-  const firstEpochs = new Map();
-  for (const ray of staggered) if (!firstEpochs.has(ray.receiverId)) firstEpochs.set(ray.receiverId, ray.receivedAt);
-  assert.equal(firstEpochs.get("b-aperture") - firstEpochs.get("b-1"), .25, "physical sensor sampling epochs remain independent");
+  const firstEpoch = id => Math.min(...staggered.filter(ray => ray.receiverId === id).map(ray => ray.receivedAt));
+  assert.equal(Math.abs(firstEpoch("b-aperture") - firstEpoch("b-1")), .25,
+    "physical sensor sampling epochs remain independently staggered");
 });
 test("occlusion is applied before tactical return pooling and near-degenerate passive range cannot produce hidden distance contacts", async () => {
   const cfg = await config(true, 5000, 0);
@@ -82,10 +83,11 @@ test("occlusion is applied before tactical return pooling and near-degenerate pa
   assert.equal(blocked.length, 0);
 });
 test("active tactical range resolution uses delivered coded delay while co-angular passive photons remain unresolved", async () => {
-  const passive = await config(true, 5000, 0, 1, 17), active = S.clone(passive);
+  const passive = await config(true, 5000, 0, 1, 21), active = S.clone(passive);
   for (const cfg of [passive, active]) {
     for (const b of cfg.bodies.filter(b => b.team === "friendly" && b.id !== "a-1")) b.x = -1000;
     cfg.delayNoise = 1e-8;
+    cfg.minSNR = 1e-7;
   }
   active.bodies.find(b => b.id === "b-1").orders.sensor.active = true;
   const p = await measure(passive);

@@ -5,6 +5,92 @@ const ship = (id, modules) => ({ id, name: id, modules: { hull: 1, ...modules },
 const factory = ships => ship(`new-${ships.length}`, {});
 const totals = ships => ships.reduce((sum, s) => sum + TG.cost(s), 0);
 
+test("map labels keep their side as co-located contacts move and change width", () => {
+  const viewport = { width: 900, height: 600 }, placements = new Map(), sides = new Map();
+  for (let frame = 0; frame < 80; frame++) {
+    const x = 225 + frame * 3, y = 270 + Math.sin(frame) * 2;
+    const contacts = ["contact:1", "contact:2", "contact:3"].map((labelKey, i) =>
+      ({ labelKey, x: x + i, y: y + i, priority: 6, fit: true, w: 69 + (frame + i) % 4 }));
+    if (frame % 2) contacts.reverse();
+    const occupied = [{ x: x - 13, y: y - 13, w: 28, h: 28 },
+      { x: x + 17, y: y - 41 + frame % 2 * 8, w: 80, h: 26 }];
+    contacts.sort(UI.compareMapLabels);
+    assert.deepEqual(contacts.map(c => c.labelKey), ["contact:1", "contact:2", "contact:3"]);
+    for (const contact of contacts) {
+      const { labelKey } = contact;
+      const r = UI.placeMapLabel(contact, contact.w, viewport, occupied, [], placements.get(labelKey));
+      assert.ok(r, labelKey);
+      if (frame === 0) sides.set(labelKey, r.side);
+      assert.equal(r.side, sides.get(labelKey), `${labelKey} at frame ${frame}`);
+      assert.ok(occupied.every(p => r.x >= p.x + p.w || r.x + r.w <= p.x || r.y >= p.y + p.h || r.y + r.h <= p.y));
+      occupied.push({ x: r.x - 6, y: r.y - 2, w: r.w + 12, h: r.h + 4 });
+      placements.set(labelKey, r);
+    }
+  }
+  assert.equal(new Set(sides.values()).size, 2, "exercise both remembered sides");
+});
+
+test("a blocked map label moves to a nearby slot, then flips only when its side runs out of room", () => {
+  const viewport = { width: 500, height: 500 }, label = { x: 200, y: 240, fit: true };
+  const place = (l, obstacles, previous) => UI.placeMapLabel(l, 80, viewport, obstacles, [], previous);
+  const first = place(label, []);
+  const blocker = { x: first.x - 2, y: first.y, w: first.w + 30, h: first.h };
+  const shifted = place(label, [blocker], first);
+  assert.equal(shifted.side, first.side);
+  assert.ok(Math.abs(shifted.dy - first.dy) <= 24);
+  const retained = place(label, [], shifted);
+  assert.equal(retained.dy, shifted.dy);
+  const flipped = place({ ...label, x: 490 }, [], retained);
+  assert.equal(flipped.side, -first.side);
+  assert.ok(flipped.x + flipped.w < 490);
+  assert.equal(place(label, [], flipped).side, flipped.side);
+});
+
+test("map labels prefer a near slot on either side and recover from far offsets", () => {
+  const viewport = { width: 500, height: 600 }, label = { x: 240, y: 300, fit: true };
+  const place = (l, obstacles, previous) => UI.placeMapLabel(l, 80, viewport, obstacles, [], previous);
+  const initial = place(label, []);
+  const rightBlock = { x: 245, y: 185, w: 255, h: 415 };
+  const flipped = place(label, [rightBlock], initial);
+  assert.deepEqual([flipped.side, flipped.dy], [-1, -18], "prefer a close left slot over a distant right slot");
+
+  const far = place(label, [{ ...rightBlock, x: 0, w: 500 }], initial);
+  assert.deepEqual([far.side, far.dy], [1, -132], "use a distant slot only when neither side has a near slot");
+  const recovered = place(label, [], far);
+  assert.deepEqual([recovered.side, recovered.dy], [1, -18]);
+  const edge = place({ ...label, x: 490 }, [], far);
+  assert.deepEqual([edge.side, edge.dy], [-1, -18], "do not carry the old offset to the opposite side");
+});
+
+test("duplicate map label keys keep their own placements over successive frames", () => {
+  const viewport = { width: 500, height: 600 }, placements = new Map(), seenKeys = new Map();
+  for (let frame = 0; frame < 5; frame++) {
+    seenKeys.clear();
+    const occupied = [];
+    for (let i = 0; i < 2; i++) {
+      const label = { labelKey: "text:Same prefix", x: 240 + frame, y: 300 };
+      const key = UI.mapLabelOccurrenceKey(label.labelKey, seenKeys);
+      const r = UI.placeMapLabel(label, 80 + frame % 2, viewport, occupied, [], placements.get(key));
+      assert.equal(r.side, i === 0 ? 1 : -1, `label ${i} swapped sides at frame ${frame}`);
+      assert.equal(r.dy, -18);
+      occupied.push(r);
+      placements.set(key, r);
+    }
+    const literal = UI.mapLabelOccurrenceKey("text:Same prefix#2", seenKeys);
+    assert.equal(placements.has(literal), false, "an authored suffix cannot alias the second occurrence");
+  }
+});
+
+test("wide fitted map labels center above or below the anchor without covering its glyph", () => {
+  const viewport = { width: 700, height: 600 }, label = { x: 350, y: 300, fit: true };
+  const centered = UI.placeMapLabel(label, 350, viewport, [], [], null);
+  assert.deepEqual([centered.x, centered.y, centered.side], [175, 282, 0]);
+  const glyph = { x: 337, y: 287, w: 26, h: 26 };
+  const clear = UI.placeMapLabel(label, 350, viewport, [glyph], [], centered);
+  assert.ok(clear.y + clear.h <= glyph.y || clear.y >= glyph.y + glyph.h);
+  assert.equal(UI.placeMapLabel(label, 685, viewport, [], [], null), null);
+});
+
 test("fire-control readout names own shield recovery and does not present shots as confirmed hits", () => {
   const result = UI.fireControlReadout({ targets: [{ contactId: "received-track", pulsesEmitted: 3,
     evidenceAge: 4, withheld: { "own-active-shield": 5 }, recovery: "Coordinate shield openings with sync-open / laser duty." }],
@@ -14,6 +100,22 @@ test("fire-control readout names own shield recovery and does not present shots 
   assert.match(result.text, /Hits \/ enemy losses unconfirmed/);
   assert.match(result.tip, /sync-open/);
   assert.doesNotMatch(result.text, /undefined|stale fire: \?/);
+});
+
+test("fire-control readout names ranged training fixes and explains the binding policy", () => {
+  const blocker = { contactId: "contact-a-training-1-3", reason: "hit-probability-floor",
+    summary: "contact-a-training-1-3 hit probability is below the fire-policy floor (range or uncertainty too large)" };
+  const { text } = UI.fireControlReadout({ blocker, targets: [{ contactId: "contact-a-1-2", pulsesEmitted: 0,
+    allEvaluationsRejected: true, withheld: { "hit-probability-floor": 2 } }] });
+  assert.match(text, /Contact A-1-3 fix too imprecise to fire \(Standard policy\) — close range or cue active sensor/);
+  assert.match(text, /Contact A-1-2 · 0 pulses · target fix too imprecise/);
+  assert.doesNotMatch(text, /unranged contact|fire-policy floor|contact-a-/);
+  assert.match(UI.fireControlReadout({ blocker: { ...blocker, reason: "own-active-shield" } }).text,
+    /Own shield blocks laser — sync shield to laser or re-face/);
+  const speculative = UI.fireControlReadout({ blocker, standing: [{ firePolicy: "eliminate" }] }).text;
+  assert.match(speculative, /\(Eliminate policy\)/);
+  assert.doesNotMatch(speculative, /Standard|Eliminate allows/);
+  assert.equal(blocker.reason, "hit-probability-floor");
 });
 
 test("optional landmarks do not exile a hull-clear callout across the workspace", () => {

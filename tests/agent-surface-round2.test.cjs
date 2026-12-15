@@ -34,7 +34,9 @@ test("captain tool registration carries receiver-only facets and action authorit
   }] } } }));
   p.standingOrders.authority = { flightModes: [], systems: [], amendOrders: false };
   const readonly = O.toolsFor(p, { tools: {} }).tools;
-  assert.equal(readonly.stage_actions, undefined);
+  assert.doesNotThrow(() => readonly.stage_actions.validate({ changes: [{ action: "collision-avoidance", enabled: true }] }));
+  assert.throws(() => readonly.stage_actions.validate({ changes: [{ action: "collision-avoidance", enabled: false }] }));
+  assert.throws(() => readonly.stage_actions.validate({ changes: [{ action: "orbit", bodyId: "moon-1" }] }));
 });
 test("captain definitions stay byte-identical across calls and equivalent receiver authority", async () => {
   const p = packet(), authority = { flightModes: ["coast", "sequence"], systems: ["shield", "laser"] };

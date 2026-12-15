@@ -1,4 +1,5 @@
 "use strict";
+const { replaceDeliveredContacts } = require("./helpers/delivered-contact.cjs");
 const test = require("node:test"), assert = require("node:assert/strict");
 const C = require("../combat-model.js"), G = require("../game-model.js"), S = require("../system-model.js");
 const P = require("../play-state.js"), F = require("../fire-control-feedback.js"), UI = require("../tactical-ui.js");
@@ -24,9 +25,33 @@ function fixture() {
     evidenceAge: .51, evidenceEpoch: 1419.49, uncertaintyRadiusKm: 2.4, at: 1419.999, occlusion: visibility }] };
   F.accept(world, ship, counters);
   const view = P.commander({ time: 1420, turn: 49, phase: "planning", own: [ship], contacts: [target], bodies: [moon],
-    rules: { version: 17 }, turnReport: { startTime: 1360, endTime: 1420, ...world.turnReport.sides.a } });
+    rules: { version: 21 }, turnReport: { startTime: 1360, endTime: 1420, ...world.turnReport.sides.a } });
   return { world, ship, target, moon, view, counters };
 }
+test("bubble contact fire feedback and full inspection use the requested receiving hull", () => {
+  const { ship, target, view } = fixture();
+  const probe = { ...ship, id: "a-probe", inventory: [], contactPictureOwnerId: "a-probe" };
+  const outsider = { ...ship, id: "a-outside", contactPictureOwnerId: "a-outside" };
+  ship.contactPictureOwnerId = probe.id;
+  const shared = { ...target, ownerId: probe.id, measurementEpoch: view.time, deliveredAt: view.time,
+    fireControl: { evaluatedAt: view.time, source: "relayed", eligible: false, reasons: ["no-live-lasers"],
+      standing: { evaluatedAt: view.time, eligible: false, reasons: ["no-live-lasers"] } } };
+  const bubble = P.commander({ ...view.source, own: [ship, probe, outsider], contacts: [shared] });
+  const status = P.fireControl(bubble, ship, true);
+  assert.deepEqual(status.freshReceiverTargets.map(c => c.contactId), [target.id]);
+  assert.equal(status.freshReceiverTargets[0].forecast, undefined);
+  assert.equal(status.targetPriorities[0].targets[0].contactId, target.id);
+  assert.equal(status.targetPriorities[0].targets[0].forecast, undefined);
+  assert.equal(status.current.status, "unavailable", "the probe's forecast is not a firing veto on the armed receiver");
+  assert.deepEqual(P.fireControl(bubble, outsider).freshReceiverTargets, []);
+
+  const inspect = shipId => P.inspect(bubble, { kind: "contact", id: target.id, facet: "full", ...(shipId && { shipId }) }).data[0];
+  const scoped = inspect(ship.id);
+  assert.deepEqual([scoped.ownerId, scoped.receiverId], [ship.id, ship.id]);
+  assert.equal(scoped.fireControl, undefined);
+  assert.deepEqual(inspect(probe.id).fireControl, shared.fireControl);
+  assert.deepEqual(inspect().fireControl, shared.fireControl);
+});
 test("G40 hull headlines retain 7+13 lifetime pulses and fired quality when the new target has zero pulses", () => {
   const f = fixture(), ships = [1, 2].map(n => ({ ...structuredClone(f.ship), id: `a-${n}`,
     inventory: [{ id: `a-${n}:laser`, type: "laser", hp: 10 }], fireControl: undefined, fireControlBaseline: undefined }));
@@ -88,7 +113,7 @@ test("G40 hull headlines retain 7+13 lifetime pulses and fired quality when the 
     "Missing emission quality never becomes a zero-probability sample.");
 });
 test("G16 probability diagnostics distinguish standard center estimates from eliminate Gaussian lower bounds and retain their epochs", () => {
-  const w = S.create(1573, 12, { rulesVersion: 19 });
+  const w = S.create(1573, 12, { rulesVersion: 21 });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.ships = plan.ships.slice(0, 1); plan.ships[0].modules = { drive: 2, laser: 2, sensor: 1 };
@@ -106,7 +131,7 @@ test("G16 probability diagnostics distinguish standard center estimates from eli
       [.26062825652975846, .2057403163241202, .13023237603738397, .05311419928347806],
       [.20328992481204528, .30165297186673873, .05311419928347806, .14104128512458336],
     ] };
-  w.intel.a.contacts = [target];
+  replaceDeliveredContacts(w, "a", [target]);
   for (const m of source.inventory.filter(m => m.type === "laser")) m.launchedShotIndex = 11;
   const assess = firePolicy => S.validateCommands(w, "a", { groups: [{ shipIds: [source.id],
     systems: { laser: { enabled: true, mode: "track", targetId: target.id, firePolicy } } }] }, { assess: false }).fireGates[0];
@@ -213,7 +238,7 @@ test("G14 battery allocation differs module-target counters exactly and keeps mi
 });
 test("G14 actual native batteries retain their own target allocations and cone rejections", async () => {
   const B = require("../system-battle.js"), Captains = require("../captain-model.js");
-  const w = S.create(1573, 12, { rulesVersion: 19 });
+  const w = S.create(1573, 12, { rulesVersion: 21 });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.ships = plan.ships.slice(0, 1); plan.ships[0].modules = { drive: 2, capture: 1, laser: 2, sensor: 1, shield: 2 };
@@ -230,7 +255,7 @@ test("G14 actual native batteries retain their own target allocations and cone r
   const targets = ["primary", "alternate"].map((id, i) => ({ id, ownerId: ship.id, kind: "track", layer: 2,
     x: 400, y: 100 + i * 200, vx: 0, vy: 0, epoch: 0, measurementEpoch: 0, deliveredAt: 0,
     positionSigma: .01, velocitySigma: 0, observations: 4 }));
-  w.intel.a.contacts = targets;
+  replaceDeliveredContacts(w, "a", targets);
   S.applyCommands(w, "a", { groups: [{ shipIds: [ship.id], moduleMissions: Object.fromEntries(guns.map((m, i) => [m.id, {
     enabled: true, mode: "fixed", heading: i ? Math.atan2(200, 400) : 0, width: .1, firePolicy: "standard",
     schedule: { period: 2, duty: 1, phase: 0 } }])) }] }, { assess: false });
@@ -454,8 +479,7 @@ test("G28 a bearing-only blocker names the missing range, the ranged track along
   assert.match(blocker.summary, /no range on a bearing-only track/);
   assert.deepEqual(blocker.alongRangedTracks.map(t => [t.contactId, t.rangeKm, t.fireEligible]), [[f.target.id, 400, false]]);
   assert.match(blocker.recovery, /No installed operational sensor on a-2/);
-  assert.match(blocker.recovery, /more passive bearings from other observers do not create a fire-control range/i);
-  assert.doesNotMatch(blocker.recovery, /triangulat/);
+  assert.match(blocker.recovery, /separated probes can fix range when association and geometry permit/);
   const current = P.situationBoard(view).combat.hulls[0];
   assert.equal(current.current.reason, "bearing-only-no-range");
   assert.equal(current.recovery, blocker.recovery);
@@ -474,7 +498,7 @@ test("G28 a bearing-only blocker names the missing range, the ranged track along
   assert.equal(weapon.blocker, "bearing-only-no-range");
   assert.equal(weapon.alongRangedTrack, f.target.id);
   assert.match(weapon.nextObtainableEvidence, /^No range on a bearing-only track; it lies along ranged track local-b2/);
-  assert.match(weapon.nextObtainableEvidence, /More passive bearings from other observers do not create a fire-control range under these rules/);
+  assert.match(weapon.nextObtainableEvidence, /Fresh delivered passive rays from separated probes can fix range when association and geometry permit/);
 });
 test("own emissions with incomplete target/module diagnostics remain explicit, never invented as hits or zero modules", () => {
   const f = fixture();
@@ -579,18 +603,19 @@ test("wreck-like unsupported tracks warn nonblockingly, remain targets, and expo
   assert.equal(P.fireEvidenceWarnings(f.view).length, 0);
 });
 test("maxEvidenceAge validates ship/module intents and continued standing intent warns", () => {
-  const w = S.create(1573, 12, { rulesVersion: 19 });
+  const w = S.create(1573, 12, { rulesVersion: 21 });
   for (const side of ["a", "b"]) S.deploy(w, side, S.observe(w, side).plan);
   const gun = w.ships.find(s => s.side === "a" && s.inventory.some(m => m.type === "laser"));
   w.time = 200;
   const target = { ...fixture().target, id: "old-target", ownerId: gun.id, layer: gun.layer,
     epoch: 200, measurementEpoch: 33, deliveredAt: 199 };
-  w.intel.a.contacts = [target];
-  Object.assign(gun.systems.laser, { enabled: true, mode: "track", targetId: target.id, firePolicy: "eliminate" });
-  for (const m of gun.inventory.filter(m => m.type === "laser")) m.mission = clone(gun.systems.laser);
+  replaceDeliveredContacts(w, "a", [target]);
+  S.applyCommands(w, "a", { groups: [{ shipIds: [gun.id], systems: { laser: {
+    enabled: true, mode: "track", targetId: target.id, firePolicy: "eliminate",
+  } } }] }, { assess: false });
   const command = { groups: [], continue: [gun.id] };
-  const validation = S.validateCommands(w, "a", command, { assess: false });
-  assert.equal(validation.warnings[0].evidenceAge, 167);
+  const validation = S.validateCommands(w, "a", command);
+  assert.equal(validation.warnings?.find(warning => warning.code === "STALE_FIRE_EVIDENCE")?.evidenceAge, 167);
   const patch = value => ({ groups: [{ shipIds: [gun.id], systems: { laser: { maxEvidenceAge: value } } }] });
   const ageIssue = error => {
     assert.equal(error.code, "INVALID_COMMAND");
@@ -829,7 +854,7 @@ function effectFixture() {
   Object.assign(f.target, { epoch: 1419.1, measurementEpoch: 1419.1, receivedAt: 1419.15, deliveredAt: 1419.2,
     shieldEvidence: { raised: true, observedAt: 1419.1, receivedAt: 1419.15 } });
   f.view = P.commander({ ...f.view.source,
-    rules: { version: 17, shieldCapacity: 130, shieldCooldown: 30, shieldRecharge: 12 } });
+    rules: { version: 21, shieldCapacity: 130, shieldCooldown: 30, shieldRecharge: 12 } });
   return f;
 }
 function effectStatus(f) {
@@ -916,7 +941,7 @@ test("v18 shield-band feedback retains exposure clocks and ambiguity instead of 
   delete f.target.shieldEvidence;
   f.target.bands = law.fuseBands(null, { snr: law.BANDS.map(b => b === "shield" ? 10 : 0),
     present: 1 << law.BAND.shield, theta: law.LAW.presenceThreshold }, 1419.1, 10);
-  f.view = P.commander({ ...f.view.source, rules: { ...f.view.rules, version: 18 } });
+  f.view = P.commander({ ...f.view.source, rules: { ...f.view.rules, version: 21 } });
   const status = effectStatus(f), signal = status.targets[0].effects.latestShield;
   assert.equal(signal.state, "present");
   assert.equal(signal.kind, "shield-band");
@@ -1007,7 +1032,7 @@ test("C2 G4 acquisition diagnostic explains zero pulses from receiver-local evid
   ship.fireControl = { startTime: 1140, endTime: 1200, pulsesEmitted: 0,
     targets: [{ contactId: far.id, evaluated: 30, eligible: 0, pulsesEmitted: 0, withheld: { "pulse-reach": 30 } }] };
   const source = { time: 1200, turn: 20, phase: "planning", own: [ship, relay], contacts: [bearing, far, held], bodies: [],
-    rules: { version: 18 }, turnReport: { startTime: 1140, endTime: 1200, ships: {} } };
+    rules: { version: 21 }, turnReport: { startTime: 1140, endTime: 1200, ships: {} } };
   const before = JSON.stringify(source), view = P.commander(source);
   const result = P.inspect(view, { kind: "ship", id: ship.id, facet: "acquisition" }), data = result.data;
   assert.equal(data.applies, true); assert.equal(data.pulsesLastWindow, 0);

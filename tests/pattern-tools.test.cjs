@@ -312,16 +312,34 @@ test("two persistent scripted commanders pin isolated pattern revisions in a see
         await assert.rejects(tools.stage_pattern.call({ ...bound(draft.draftId), proposalId: preview.proposalId }),
           { code: "PATTERN_OMISSIONS" });
       }
+      const unrelated = view.own.find(hull => hull.editable && hull.id !== choice.shipId).id;
+      const edit = (id, action) => tools.orders.call({ ...bound(draft.draftId), stage: true,
+        changes: [{ hulls: [id], actions: [action] }] });
+      if (side === "a") await edit(unrelated, { ...hold, purpose: "Reserve until the carrier launches." });
       const forecastSlot = side === "a" ? "ne" : "nw";
       const detail = await tools.preview_pattern.call({ ...bound(draft.draftId), proposalId: preview.proposalId, forecastSlot });
       assert.equal(detail.shipId, `${side}-picket-1`);
       records[side].slotForecast = bytes(detail);
-      const stage = await tools.stage_pattern.call({ ...bound(draft.draftId), proposalId: preview.proposalId,
+      let stage = await tools.stage_pattern.call({ ...bound(draft.draftId), proposalId: preview.proposalId,
         acceptOmitted: preview.acceptOmitted });
       assert.equal(stage.validationRequired, true);
       await assert.rejects(tools.seal_draft.call(bound(draft.draftId)), { code: "INVALID_COMMAND" });
+      if (side === "a") {
+        const brief = { action: "captain", program: { briefing: "Watch the carrier, protect the rendezvous and withdraw if damaged." } };
+        assert.equal((await edit(unrelated, brief)).unstagedPattern, undefined);
+        assert.equal((await tools.validate_draft.call(bound(draft.draftId))).valid, true);
+        assert.equal((await edit(choice.shipId, brief)).unstagedPattern.kind, "sortie");
+        const read = await tools.read_draft.call({ draftId: draft.draftId, facet: "input" });
+        assert.equal(read.input.command.patternDetach, undefined);
+        await assert.rejects(tools.stage_pattern.call({ ...bound(draft.draftId), proposalId: preview.proposalId }),
+          { code: "PATTERN_STALE" });
+        preview = await tools.preview_pattern.call(choice);
+        stage = await tools.stage_pattern.call({ ...bound(draft.draftId), proposalId: preview.proposalId });
+      }
       assert.equal((await tools.validate_draft.call(bound(draft.draftId))).valid, true);
       const result = await tools.seal_draft.call({ ...bound(draft.draftId), hash: stage.hash,
+        ...(side === "a" ? { briefAll: "Watch the approach and cover the sortie. Withdraw if damaged.",
+          hold: [{ shipIds: [unrelated], purpose: "Cover the carrier while the slots deploy.", untilTurn: view.turn + 1 }] } : {}),
         hypotheses: [{ claim: "The opposing task group may approach from the public sector." }] });
       records[side].stage = bytes(stage);
       assert.equal(result.accepted, true);

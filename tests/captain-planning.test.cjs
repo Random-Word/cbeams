@@ -5,6 +5,7 @@ const S = require("../system-model.js"), C = require("../captain-model.js");
 const Orders = require("../captain-orders.js"), Officers = require("../officer-policy.cjs");
 const { createPlanningCompiler, receiverPacket } = require("../captain-planning.cjs");
 const { standingPath } = require("../captain-safety.js");
+const CaptainDraft = require("../system-captain-draft.js");
 function fixture() {
   const world = S.create(1573, 73, { decisionCadence: "fixed-planning" });
   for (const side of ["a", "b"]) {
@@ -135,11 +136,20 @@ test("G23 superseding a compile cancels its result but drains the same receiver'
   assert.equal((await poll(instance, next)).status, "compiled");
   assert.equal(calls, 2);
 });
-test("G23 authenticated compile endpoint records a private result without advancing or installing", async t => {
+test("the drawer polls the authenticated single-hull compiler, staging the whole program but not flight or systems", async t => {
   const logDir = path.resolve(".test-work", "captain-compile-host-" + crypto.randomUUID());
-  let calls = 0;
+  const packets = [];
   const strategy = { id: "planning-stub", version: "1", capabilities: { choice: false, conversation: true },
-    async decide(packet) { calls++; return { kind: "propose", orders: { captain: packet.standingOrders } }; } };
+    async decide(packet) {
+      packets.push(packet);
+      return { kind: "propose", orders: { captain: { ...packet.standingOrders,
+        responses: [{ id: "damage-passive", when: "damage", minHpLoss: 1, description: "Go passive.",
+          orders: { systems: { sensor: { active: false } } } }],
+        doctrines: [{ id: "listen", source: "s => ({systems:{sensor:{active:false}}})" }], doctrine: "listen",
+        watch: { options: [{ id: "listen", label: "Listen", chooseWhen: "Keep receiving.", doctrine: "listen" }],
+          wakeWhen: [{ id: "damage", condition: { type: "hp-loss", amount: 1 } }] },
+      } } };
+    } };
   const server = require("../game-server.cjs").createGameServer({ logDir, captainStrategy: strategy });
   t.after(async () => { await server.shutdown(); await fs.rm(logDir, { recursive: true, force: true }); });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -160,25 +170,83 @@ test("G23 authenticated compile endpoint records a private result without advanc
     const observation = (await call(side)).value;
     assert.equal((await call(side, "deploy", { plan: observation.plan })).status, 200);
   }
-  const before = (await call("a")).value, ship = before.own[0];
-  const body = { turn: before.turn, shipId: ship.id, program: Orders.compile({ orders: "Retain course and defend." }, ship) };
-  const started = await call("a", "compile", body);
-  assert.equal(started.status, 200);
-  assert.equal(started.value.status, "compiling");
-  let complete;
-  for (let i = 0; i < 50; i++) {
-    complete = (await call("a", "compile", body)).value;
-    if (complete.status === "compiled") break;
-    await new Promise(resolve => setTimeout(resolve, 5));
-  }
-  assert.equal(complete.status, "compiled");
-  assert.equal(calls, 1);
+  const before = (await call("a")).value, ship = before.own.find(row => row.inventory.some(m => m.type === "sensor"));
+  const context = { flight: { mode: "burn", heading: 1, power: .1, duration: 10 }, systems: { sensor: { active: true } } };
+  const program = Orders.compile({ orders: "Retain course and listen passively under damage.",
+    authority: { flightModes: [], systems: ["sensor"] } }, ship);
+  const body = { turn: before.turn, boundaryRevision: before.boundaryRevision, shipId: ship.id, program, context };
+  const states = [];
+  let draft = { ...context };
+  const drawer = CaptainDraft.compilation({
+    scope: () => before.turn, changed: () => {},
+    request: async body => {
+      const result = await call("a", "compile", body);
+      assert.equal(result.status, 200, JSON.stringify(result.value));
+      states.push(result.value.status);
+      return result.value;
+    },
+    apply: (shipId, captain) => { assert.equal(shipId, ship.id); draft = { ...draft, captain }; },
+  });
+  assert.equal(CaptainDraft.blocker(ship, program), "");
+  await drawer.start(body);
+  assert.deepEqual(states, ["compiling", "compiled"]);
+  const { captain, ...retained } = draft;
+  assert.deepEqual(retained, context);
+  assert.equal(captain.responses[0].id, "damage-passive");
+  assert.equal(captain.doctrines[0].id, "listen");
+  assert.equal(captain.watch.wakeWhen[0].condition.type, "hp-loss");
+  assert.equal(captain.compiled.policyHash, C.policyHash({ ...captain, compiled: undefined }));
+  assert.equal(packets.length, 1);
+  assert.deepEqual(packets[0].fleetDirective.flight, context.flight);
+  assert.equal(packets[0].fleetDirective.systems.sensor.active, true);
+  assert.deepEqual(packets[0].standingOrders.authority, program.authority);
   const after = (await call("a")).value;
   assert.equal(after.time, before.time);
-  assert.deepEqual(after.own[0].captain.program, before.own[0].captain.program);
+  assert.deepEqual(after.own.find(row => row.id === ship.id).captain.program, ship.captain.program);
   const foreign = await call("b", "compile", body);
   assert.equal(foreign.value.code, "CAPTAIN_COMPILE_SHIP");
-  assert.equal(calls, 1);
+  assert.equal(packets.length, 1);
+  const stale = await call("a", "compile", { ...body, boundaryRevision: before.boundaryRevision + 1 });
+  assert.equal(stale.value.code, "CAPTAIN_COMPILE_REQUEST");
+});
+test("drawer compilation ignores late replies on edited orders, hull switches, new turns, seal and cancel", async () => {
+  for (const change of ["edited", "switched", "new-turn", "sealed", "cancelled"]) {
+    let release, signal, scope = "draft";
+    const drawer = CaptainDraft.compilation({
+      scope: () => scope, changed: () => {}, request: (_, stop) => {
+        signal = stop;
+        return new Promise(resolve => { release = resolve; });
+      },
+      apply: () => assert.fail(`A ${change} draft adopted a late program`),
+    });
+    const pending = drawer.start({ shipId: "a-1" });
+    assert.equal(drawer.status("a-1").pending, true);
+    if (change === "cancelled") drawer.cancel("a-1");
+    else { scope = change === "sealed" ? null : change; drawer.sync(); }
+    assert.equal(signal.aborted, true);
+    release({ shipId: "a-1", status: "compiled", program: { compiled: {} } });
+    await pending;
+    assert.equal(drawer.status("a-1"), undefined);
+  }
+});
+test("offline compile availability and drawer policy readouts retain actionable information", () => {
+  for (const available of [undefined, { conversation: false }, { conversation: true, planningCompiler: false }])
+    assert.match(CaptainDraft.blocker({ officerRouting: { available } }), /unavailable.*Presets and manual programs/);
+  const f = fixture();
+  const program = Orders.compile({ preset: "hold-site", doctrine: "hold", doctrines: [{ id: "hold", source: "s=>s.hold()" }] }, f.ship);
+  const card = Orders.compactPolicyCard(program, { conversation: true, installed: true });
+  assert.equal(card.lunaExceptions, true);
+  const rows = Object.fromEntries(CaptainDraft.policyRows(card));
+  assert.match(rows.Triggers, /shield/);
+  assert.match(rows.Actions, /JS doctrine/);
+  assert.match(rows.Authority, /no flight/);
+  assert.match(rows.Reset, /restore/);
+  const report = { captainActivity: { [f.ship.id]: { intervention: { trigger: { ruleId: "withdraw" }, action: "burn",
+    replacedOrder: "capture", flightChanged: true, resumeStatus: "held-by-captain", count: 2 } } } };
+  const intervention = Orders.lastIntervention(f.ship, report);
+  assert.deepEqual(Object.fromEntries(CaptainDraft.interventionRows(intervention)), {
+    Trigger: "withdraw", Action: "burn", Replaced: "capture", "Flight owner": "commander", Resume: "commander retasked", Count: 2,
+  });
 });
 test("G23 planning timeouts and recording failures retain installed fallback without publishing compiled success", async t => {
   for (const storageFailure of [false, true]) {

@@ -21,7 +21,7 @@ test("unionContacts 3-way merge updates observation index so third picture merge
 });
 
 test("bubble merge preserves delivered messages from non-root pictures without dropping them", () => {
-  const w = S.create(1573, 19, { rulesVersion: 20 });
+  const w = S.create(1573, 19, { rulesVersion: 21 });
   for (const side of ["a", "b"]) S.deploy(w, side, S.initialPlan(side, w.entryBearings[side], w.arrival));
   const ships = w.ships.filter(s => s.side === "a").slice(0, 2);
   // Separate them initially into two distinct bubbles.
@@ -65,7 +65,7 @@ test("clockContactMetadata reuses cached clocked metadata in production when dev
   const prev = devFlags.devFlags.checks;
   devFlags.setDevFlags({ checks: false });
   try {
-    const w = S.create(1573, 23, { rulesVersion: 20 });
+    const w = S.create(1573, 23, { rulesVersion: 21 });
     for (const side of ["a", "b"]) S.deploy(w, side, S.initialPlan(side, w.entryBearings[side], w.arrival));
     const ship = w.ships[0];
     const frozenMeasurement = Object.freeze({ epoch: 12, receivedAt: 13, deliveredAt: 14 });

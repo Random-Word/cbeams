@@ -8,7 +8,7 @@ const ROOT = path.resolve(__dirname, "..");
 const S = require("../replay-live-hooks.cjs").load(ROOT);
 const B = require("../system-battle.js"), { snapshot } = require("../replay-frames.cjs");
 
-function deployed(rulesVersion = 20) {
+function deployed(rulesVersion = 21) {
   const w = S.create(1573, 12, { rulesVersion });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
@@ -55,7 +55,7 @@ test("own-module fields are identical whether an interval was integrated strateg
   } finally { B.discard(tactical); }
 });
 
-for (const rulesVersion of [19, 20]) test(`v${rulesVersion} contact identity, public fields and Kalman uncertainty survive entry, exit and delayed evidence`, async () => {
+for (const rulesVersion of [21]) test(`v${rulesVersion} contact identity, public fields and Kalman uncertainty survive entry, exit and delayed evidence`, async () => {
   const Fleet = require("../fleet-intelligence.js"), Combat = require("../combat-model.js");
   const w = deployed(rulesVersion), ship = w.ships[0];
   for (const hull of w.ships) {
@@ -76,8 +76,7 @@ for (const rulesVersion of [19, 20]) test(`v${rulesVersion} contact identity, pu
   deliver(0, .5, 1000); deliver(1, 1.5, 1002); deliver(.75, 2, 1001.5);
   const before = S.observe(w, "a").contacts[0], keys = Object.keys(before).sort();
   assert.match(before.id, /^contact-a-1-\d+$/);
-  const posterior = rulesVersion >= 20 ? Fleet.ensure(ship).contacts[before.id] :
-    w.intel.a.contacts.find(c => c.id === before.id);
+  const posterior = Fleet.ensure(ship).contacts[before.id];
   assert.equal(posterior.observations, 3);
   assert.deepEqual(posterior._evidence.map(m => m.epoch), [0, .75, 1]);
   const check = () => {
@@ -117,7 +116,7 @@ function disableReadouts(w) {
       if (["sensor", "laser"].includes(module.type)) module.mission = { ...hull.systems[module.type] };
   }
 }
-for (const rulesVersion of [19, 20]) test(`v${rulesVersion} delivered passive localization is identical before and after a handoff`, async () => {
+for (const rulesVersion of [21]) test(`v${rulesVersion} delivered passive localization is identical before and after a handoff`, async () => {
   const Fleet = require("../fleet-intelligence.js"), strategic = deployed(rulesVersion);
   disableReadouts(strategic);
   const ship = strategic.ships[0], epoch = 4;
@@ -207,7 +206,7 @@ for (const age of [12, 20]) test(`a first ranged return ${age}s old has the same
   } finally { B.discard(tactical); }
 });
 
-for (const rulesVersion of [19, 20]) test(`v${rulesVersion} pending measurements refresh seeded contacts across handoffs and rebuilds`, async () => {
+for (const rulesVersion of [21]) test(`v${rulesVersion} pending measurements refresh seeded contacts across handoffs and rebuilds`, async () => {
   const Combat = require("../combat-model.js"), w = deployed(rulesVersion), ship = w.ships[0];
   for (const hull of w.ships) {
     hull.systems.sensor.mode = "off"; hull.systems.laser.enabled = false;

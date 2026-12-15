@@ -1,4 +1,5 @@
 "use strict";
+const { replaceDeliveredContacts } = require("./helpers/delivered-contact.cjs");
 const test = require("node:test"), assert = require("node:assert/strict");
 const D = require("../captain-doctrine.cjs"), S = require("../system-model.js");
 const C = require("../captain-model.js"), Orders = require("../captain-orders.js");
@@ -16,7 +17,7 @@ function track(id, x = 500, y = 0, band = "laser") {
     deliveredAt: 0, observations: 10, positionSigma: .1, velocitySigma: .01,
     bands: Law.fuseBands(null, { snr, present: 1 << index, theta: 3 }, 0, 16) };
 }
-function fixture(source = SHIELDS, extra = {}, rulesVersion = 19, extraModules = {}) {
+function fixture(source = SHIELDS, extra = {}, rulesVersion = 21, extraModules = {}) {
   const w = S.create(1573, 12, { rulesVersion });
   for (const side of ["a", "b"]) {
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
@@ -33,6 +34,148 @@ function fixture(source = SHIELDS, extra = {}, rulesVersion = 19, extraModules =
   const review = async at => { w.time = at; await C.review(w, S, runtime); };
   return { w, ship, program, packet, runtime, review };
 }
+const doctrineLogs = w => w.events.filter(e => e.type === "captain-doctrine-log");
+function startReport(w) {
+  w.turnReport = { startTime: w.time, endTime: w.time, sides: Object.fromEntries(["a", "b"].map(side =>
+    [side, { counts: {}, ships: {}, notices: [], omittedNotices: 0 }])) };
+}
+test("doctrine logging normalizes and strips metadata, and still meters calls over the two-entry limit", () => {
+  const { packet } = fixture(), view = packet();
+  const message = "m".repeat(180), key = "k".repeat(60);
+  const source = `s=>{s.log(null);s.log("   ");s.log(" ${message} ", " ${key} ");s.log(" hold ");s.log("discarded");
+    return {log:"also discarded", systems:{laser:{enabled:false}}}}`;
+  const first = D.run({ id: "log", source }, view, null, patch => assert.deepEqual(patch, { systems: { laser: { enabled: false } } }));
+  assert.deepEqual(first.logs, [{ key: key.slice(0, 48), message: message.slice(0, 160) }, { key: "hold", message: "hold" }]);
+  assert.deepEqual(D.run({ id: "log", source }, view), first);
+  assert.deepEqual(D.run({ id: "patch-log", source: `s=>({log:{message:" Rest ",key:" "}})` }, view).logs,
+    [{ key: "Rest", message: "Rest" }]);
+  for (const log of ["17", "{}", "{message:s.hold}", "[]"]) {
+    const result = D.run({ id: "bad-log", source: `s=>({log:${log}})` }, view);
+    assert.deepEqual(result.patch, {});
+    assert.deepEqual(result.logs, []);
+  }
+  for (const source of [
+    `s=>{s.log("first");s.log("second");s.log("${message}");return s.hold()}`,
+    `s=>{const log=s.log;log("message","${key}");return s.hold()}`,
+    `s=>({log:"${message}"})`,
+  ]) {
+    const result = D.run({ id: "fuel-log", source, fuel: 50 }, view);
+    assert.equal(result.error.code, "BUDGET_EXCEEDED");
+    assert.equal(result.fuel, 50);
+    assert.deepEqual(result.logs, []);
+  }
+});
+test("doctrine notes on holds and applied patches reach only own-side turn and officer views", async () => {
+  const f = fixture(`s=>{if(s.time===0){s.log(" Deferred shot ", " roe ");return s.hold()}
+    return {systems:{laser:{enabled:false}},log:" Holding fire "}}`, { reviewSeconds: 5 });
+  startReport(f.w);
+  for (const at of [0, 5, 10]) {
+    await f.review(at);
+    f.w.turnReport.endTime = at;
+  }
+  const logs = doctrineLogs(f.w), own = S.observe(f.w, "a"), other = S.observe(f.w, "b");
+  assert.deepEqual(logs.map(({ at, key, message, changedOrders }) => [at, key, message, changedOrders]),
+    [[0, "roe", "Deferred shot", false], [5, "Holding fire", "Holding fire", true]]);
+  assert.equal(f.ship.systems.laser.enabled, false);
+  assert.deepEqual(f.ship.captain.doctrineState.lastPatch, { systems: { laser: { enabled: false } } });
+  assert.deepEqual(own.turnReport.notices.filter(e => e.type === "captain-doctrine-log"), logs);
+  const activity = own.turnReport.captainActivity[f.ship.id];
+  assert.deepEqual(activity.entries.filter(e => e.source === "doctrine:log").map(({ status, ...entry }) => {
+    assert.equal(status, null);
+    return entry;
+  }), logs.map(e => ({ at: e.at, ...e.activity })));
+  assert.equal(activity.intervention, undefined);
+  const view = Play.commander(own), notices = Play.situation(view).notices;
+  assert.deepEqual(notices.doctrineLogs.rows.map(row => row.message), ["Deferred shot", "Holding fire"]);
+  assert.deepEqual(Play.inspect(view, notices.doctrineLogs.inspect).data.map(row => row.event), logs);
+  assert.deepEqual(Play.decisionTurnBrief(view).history.doctrineLogs, notices.doctrineLogs);
+  assert.ok(notices.warnings.every(row => row.type !== "captain-doctrine-log"));
+  for (const [kind, facet] of [["officers", "trace"], ["ship", "doctrine"]]) {
+    const inspect = { kind, id: f.ship.id, facet };
+    for (const privateView of [view, Play.captain(f.packet())]) {
+      const page = Play.inspect(privateView, { kind, facet });
+      const rows = page.history ? Play.inspect(privateView, page.history).data : page.data;
+      assert.deepEqual(rows.filter(e => e.record === "doctrine-log").map(e => e.message), ["Holding fire", "Deferred shot"]);
+    }
+    assert.throws(() => Play.inspect(Play.commander(other), inspect));
+  }
+  assert.equal(JSON.stringify(other).includes("Deferred shot"), false);
+  assert.equal(other.events.some(e => e.type === "captain-doctrine-log"), false);
+  assert.equal(other.turnReport.notices.some(e => e.type === "captain-doctrine-log"), false);
+  const { createFrameSampler } = require("../replay-frames.cjs");
+  const frames = [], archiveEvents = [];
+  createFrameSampler({ game: S, onFrame: row => frames.push(row), onEvent: e => archiveEvents.push(e) }).sample(f.w, true);
+  assert.equal(archiveEvents.some(e => e.type === "captain-doctrine-log"), false);
+  assert.equal(JSON.stringify(frames).includes("Deferred shot"), false);
+});
+test("doctrine notes deduplicate across reviews and permit changed messages early only for applied orders", async () => {
+  const f = fixture(`s=>({ systems:{laser:{enabled:s.time===10}}, log:{
+    key:"range", message:s.time===15?"range 10":"range "+s.time } })`, { reviewSeconds: 5 });
+  for (const at of [0, 5, 10, 15, 20, 40]) await f.review(at);
+  assert.deepEqual(doctrineLogs(f.w).map(e => [e.at, e.message, e.changedOrders]),
+    [[0, "range 0", true], [10, "range 10", true], [40, "range 40", false]]);
+});
+test("doctrine logging spaces holds, caps each hull turn and evicts the oldest key", async () => {
+  const f = fixture(`s=>{s.log("first "+s.time);s.log("second "+s.time);return s.hold()}`, { reviewSeconds: 5 });
+  for (let at = 0; at <= 35; at += 5) await f.review(at);
+  const ledger = f.ship.captain.doctrineState.logState;
+  assert.deepEqual(doctrineLogs(f.w).map(e => e.message), [0, 5, 10, 15, 20, 25].map(at => `first ${at}`));
+  assert.equal(ledger.windowCount, 6);
+  assert.equal(ledger.windowSuppressed, 4);
+  for (const start of [40, 70]) {
+    f.w.turn++;
+    for (let at = start; at < start + 30; at += 5) await f.review(at);
+  }
+  assert.equal(ledger.turn, f.w.turn);
+  assert.equal(ledger.windowSuppressed, 0);
+  assert.equal(doctrineLogs(f.w).length, 18);
+  assert.equal(Object.keys(ledger.lastByKey).length, 16);
+  assert.equal(Object.hasOwn(ledger.lastByKey, "first 5"), false);
+  assert.equal(Object.hasOwn(ledger.lastByKey, "first 10"), true);
+  C.assign(f.ship, Orders.compile({ doctrine: "second", doctrines: [{ id: "second", source: `s=>({log:"new"})` }] }, f.ship), 100);
+  await f.review(100);
+  const replacement = f.ship.captain.doctrineState.logState;
+  assert.deepEqual(replacement.lastByKey, {});
+  assert.equal(replacement.windowSuppressed, 1, "reinstalling does not renew the hull's turn quota");
+});
+test("doctrine dry runs and preview are silent, and logging does not invalidate unchanged inputs", async () => {
+  const f = fixture(`s=>{s.log("Dry run is private");return {log:"also private"}}`, { reviewSeconds: 5 });
+  startReport(f.w);
+  const command = C.commandFor(f.ship.id, { captain: f.program });
+  S.validateCommands(f.w, "a", command, { assess: false });
+  assert.equal(JSON.stringify(S.preview(f.w, "a", command, { horizon: 60 })).includes("Dry run is private"), false);
+  assert.deepEqual(doctrineLogs(f.w), []);
+  assert.equal(f.ship.captain.doctrineState.logState, undefined);
+  D.evaluationMode(f.w, "evaluate-only");
+  await f.review(0);
+  assert.deepEqual(doctrineLogs(f.w), []);
+  assert.equal(f.ship.captain.doctrineState.logState, undefined);
+  const active = fixture(`s=>{s.log("Memoized");return s.hold()}`, { reviewSeconds: 5 });
+  await active.review(0);
+  active.w.turn++;
+  await active.review(305);
+  assert.equal(active.ship.captain.doctrineState.lastAt, 0);
+  assert.equal(active.ship.captain.doctrineState.logState.windowCount, 0);
+  assert.equal(doctrineLogs(active.w).length, 1, "dedup already expired, but unchanged inputs skip execution");
+});
+test("boundary saves restore doctrine log state and deduplication across turns", async t => {
+  const f = fixture(`s=>{s.time;return {log:{message:"Waiting for range",key:"toString"}}}`, { reviewSeconds: 5 });
+  await f.review(0);
+  const ledger = f.ship.captain.doctrineState.logState;
+  assert.deepEqual(JSON.parse(JSON.stringify(ledger)), ledger);
+  const { saveView } = require("../system-battle.js");
+  const { world } = await roundTrip(t, saveView(f.w, null));
+  const ship = world.ships.find(s => s.id === f.ship.id);
+  assert.deepEqual(ship.captain.doctrineState.logState, ledger);
+  const runtime = Object.assign(C.createRuntime({ strategy: C.algorithms }), { turn: ++world.turn });
+  world.time = 60;
+  await C.review(world, S, runtime);
+  assert.deepEqual(doctrineLogs(world).map(e => e.at), [0]);
+  assert.equal(ship.captain.doctrineState.logState.windowCount, 0);
+  world.time = 300;
+  await C.review(world, S, runtime);
+  assert.deepEqual(doctrineLogs(world).map(e => e.at), [0, 300]);
+});
 test("user shield doctrine assigns operational shields to closest delivered laser-band estimates, not bearings/hidden truth", () => {
   const f = fixture(), packet = f.packet(), shields = f.ship.inventory.filter(m => m.type === "shield");
   packet.own.inventory.find(m => m.id === shields[2].id).hp = 0;
@@ -236,7 +379,7 @@ test("widening a doctrine sensor derives focus from the displaced hull and group
 });
 test("expiry restores nullable deception bands after a boundary save and restore", async t => {
   const f = fixture(`s=>s.time<5?{systems:{deceiver:{concealBands:['drive'],projectBands:['laser']}}}:{}`,
-    { reviewSeconds: 5 }, 19, { deceiver: 1 });
+    { reviewSeconds: 5 }, 21, { deceiver: 1 });
   S.applySystemPatch(f.w, f.ship, { systems: { deceiver: { effect: "conceal", concealBands: null, projectBands: null } } });
   await f.review(0);
   assert.deepEqual(f.ship.systems.deceiver.concealBands, ["drive"]);
@@ -279,10 +422,10 @@ test("after a save, evasion ending at t=9 never resurrects the doctrine burn tha
       params: { band: "any", uncertaintySigma: 3, laser: false, shield: false, evade: true, evadeSeconds: 6, allowFlightChange: true } });
   await f.review(0);
   assert.equal(f.ship.flightOwner.id, "$doctrine:defend");
-  f.w.intel.a.contacts = [{
+  replaceDeliveredContacts(f.w, "a", [{
     ...track("payload", 50, 0, "warhead"), ownerId: f.ship.id, vx: -10,
     measurementEpoch: 3, epoch: 3, deliveredAt: 3,
-  }];
+  }]);
   await f.review(3);
   assert.equal(f.ship.flight.startedAt, 3, JSON.stringify(f.ship.captain.trace));
   assert.equal(flightResponse(f.ship, "evasion").expiry.at, 9);
@@ -302,17 +445,17 @@ function withdrawals(extraModules) {
       { from: "nearestContact", offset: Math.PI, seconds }], sustainSeconds: 10, return: { quietSeconds: 30, maxAwaySeconds: 30 } } });
   const f = fixture(`s=>({})`, { reviewSeconds: 5, responses: [
     { ...response("first", "damage", 10), minHpLoss: 1 }, response("second", "incoming-beams", 7),
-  ] }, 19, extraModules);
+  ] }, 21, extraModules);
   const fire = at => {
     f.w.time = at;
-    f.w.intel.a.contacts = [{ ...track("new-pressure", -500), ownerId: f.ship.id, vx: 1, epoch: at, measurementEpoch: at, deliveredAt: at }];
+    replaceDeliveredContacts(f.w, "a", [{ ...track("new-pressure", -500), ownerId: f.ship.id, vx: 1, epoch: at, measurementEpoch: at, deliveredAt: at }]);
     S.record(f.w, "combat-light-received", {
       time: at, side: f.ship.side, shipId: f.ship.id, incidenceBearing: Math.PI, incidenceBearingSigma: .01, energy: 1,
     });
   };
   const damage = () => {
     f.ship.inventory.find(m => m.type === "sensor").hp -= 2;
-    f.w.intel.a.contacts = [{ ...track("pressure", 500), ownerId: f.ship.id }];
+    replaceDeliveredContacts(f.w, "a", [{ ...track("pressure", 500), ownerId: f.ship.id }]);
   };
   return { ...f, fire, damage };
 }
@@ -575,8 +718,7 @@ test("seeded flight lifecycle sequences keep only live layers across regrouping 
           S.applySystemPatch(w, ship, { systems: { sensor: { groups: [
             { ...settings, id: "cue", name: "Cue", mode: "track", targetId: "unavailable", moduleIds: [a.id] }, search,
           ] } } });
-          install(ship, { preset: "range-the-shooter", params: { duration: 5, maxCount: 1, groupIds: ["cue"],
-            allowScheduleOverride: true, allowCueOverride: true } });
+          install(ship, { preset: "range-the-shooter", params: { duration: 5, maxCount: 1, groupIds: ["cue"] } });
           await C.review(w, S, f.runtime);
           assert.equal(ship.systems.sensor.groups.find(g => g.id === "cue")?.mode, "fixed");
           w.time += 5;
@@ -643,7 +785,7 @@ test("seeded flight lifecycle sequences keep only live layers across regrouping 
         }
         case "cue":
           if (!ship.inventory.some(m => m.type === "sensor" && m.hp > 0)) break;
-          install(ship, { preset: "range-the-shooter", params: { duration: 5, maxCount: 1, allowScheduleOverride: true } });
+          install(ship, { preset: "range-the-shooter", params: { duration: 5, maxCount: 1 } });
           fire(ship, random(3) - 1);
           await C.review(w, S, f.runtime);
           assert.equal(ledger.responseExpiry(ship, "range-the-shooter", w)?.at, w.time + 5,
@@ -1041,17 +1183,15 @@ test("realm builtins cannot retain mutable state across live or replay invocatio
     assert.equal(D.run({id:"throws",source:`s=>{throw ${thrown}}`},packet).error.code,"CAPTAIN_DOCTRINE_EXCEPTION");
 });
 test("validity-only command checks preserve rejection and physical application without building planning reports", () => {
-  for(const rulesVersion of [19,20]) {
-    const f=fixture(undefined,{},rulesVersion),command={groups:[{shipIds:[f.ship.id],systems:{shield:{width:.2}}}]};
-    const ordinary=S.clone(f.w),lean=S.clone(f.w);
-    const invalid={groups:[{shipIds:[f.ship.id],systems:{shield:{width:-1}}}]};
-    for(const diagnostics of [true,false])
-      assert.throws(()=>S.validateCommands(f.w,"a",invalid,{assess:false,diagnostics}),e=>e.code==="INVALID_COMMAND");
-    assert.equal(S.validateCommands(f.w,"a",command,{assess:false,diagnostics:false}).captainPolicy,undefined);
-    S.applyCommands(ordinary,"a",command,{assess:false,captain:true});
-    S.applyCommands(lean,"a",command,{assess:false,captain:true,diagnostics:false});
-    assert.deepEqual(lean,ordinary);
-  }
+  const f=fixture(),command={groups:[{shipIds:[f.ship.id],systems:{shield:{width:.2}}}]};
+  const ordinary=S.clone(f.w),lean=S.clone(f.w);
+  const invalid={groups:[{shipIds:[f.ship.id],systems:{shield:{width:-1}}}]};
+  for(const diagnostics of [true,false])
+    assert.throws(()=>S.validateCommands(f.w,"a",invalid,{assess:false,diagnostics}),e=>e.code==="INVALID_COMMAND");
+  assert.equal(S.validateCommands(f.w,"a",command,{assess:false,diagnostics:false}).captainPolicy,undefined);
+  S.applyCommands(ordinary,"a",command,{assess:false,captain:true});
+  S.applyCommands(lean,"a",command,{assess:false,captain:true,diagnostics:false});
+  assert.deepEqual(lean,ordinary);
 });
 test("development wall backstop is opt-in; production uses deterministic fuel, not elapsed pauses", () => {
   const { performance } = require("node:perf_hooks"), original = Object.getOwnPropertyDescriptor(performance,"now"), warning = process.emitWarning;
@@ -1117,6 +1257,7 @@ test("Decision1 may switch only named doctrines after minimum dwell, retaining p
     } } });
   await f.review(0);
   assert.equal(choices, 0); assert.equal(f.ship.captain.doctrineState.active, "defend");
+  replaceDeliveredContacts(f.w, "a", [{ ...track("delivered-threat"), ownerId: f.ship.id, epoch: 5, measurementEpoch: 5, deliveredAt: 5 }]);
   await f.review(5);
   assert.equal(choices, 1); assert.equal(f.ship.captain.doctrineState.active, "quiet", JSON.stringify(f.ship.captain.lastDecision));
   await f.review(6);
@@ -1150,17 +1291,55 @@ test("Decision1 may switch only named doctrines after minimum dwell, retaining p
   await officer.tools.submit_decision.call({ reason: "Return to the installed defense doctrine." });
   assert.deepEqual(officer.decision().orders, { doctrine: "defend" });
 });
+test("doctrine descriptions round-trip through validation and distinguish the active doctrine in own views", () => {
+  const doctrines = [
+    { id: "defend", source: "s=>s.hold()" },
+    { id: "silent", source: "s=>s.hold()", description: "Retain orders while guarding the site.", fuel: 200 },
+  ];
+  const f = fixture(undefined, { doctrines });
+  assert.deepEqual(f.program.doctrines, doctrines);
+  const change = captain => ({ groups: [{ shipIds: [f.ship.id], captain }] });
+  S.validateCommands(f.w, "a", change(f.program), { assess: false });
+  for (const description of ["", "x".repeat(241), 1]) {
+    const invalid = { ...f.program, doctrines: [{ ...doctrines[0], description }] };
+    assert.throws(() => D.validate(invalid), { field: "doctrines[0].description" });
+    assert.throws(() => S.validateCommands(f.w, "a", change(invalid), { assess: false }), error =>
+      error.issues?.some(issue => issue.path.endsWith("doctrines[0].description") || issue.path.endsWith("doctrines.0.description")));
+  }
+  f.ship.captain.doctrineState.active = "silent";
+  const view = Play.commander(S.observe(f.w, "a")), ship = view.own.find(s => s.id === f.ship.id);
+  const expected = [{ id: "defend", active: false }, { id: "silent", active: true, description: doctrines[1].description }];
+  const card = Orders.compactPolicyCard(ship.captain.program, { doctrineState: ship.captain.doctrineState });
+  assert.deepEqual(card.doctrines, expected);
+  assert.deepEqual(Commands.effectiveOrderTable(ship).doctrines, expected);
+  const review = Play.decisionReview(view, { continue: [ship.id] });
+  assert.deepEqual(review.ships[0].effectiveOrders.doctrines, expected);
+  assert.deepEqual(Play.validationSummary({ valid: true, review }).doctrines.rows[0].active, expected[1]);
+  assert.deepEqual(Play.inspect(view, { kind: "ship", id: ship.id, facet: "summary" }).data.doctrines, expected);
+  assert.deepEqual(Play.inspect(view, { kind: "officers", id: ship.id, facet: "summary" }).data.doctrines, expected);
+  const ui = require("../system-captain-draft.js");
+  assert.equal(ui.activeDoctrineLabel(card), doctrines[1].description);
+  assert.deepEqual(ui.policyRows(card).slice(0, 2), [
+    ["Installed doctrine", "defend"], ["Active doctrine", doctrines[1].description],
+  ]);
+  assert.equal(ui.activeDoctrineLabel(Orders.compactPolicyCard(f.program)), "defend");
+  const staged = Commands.effectiveOrderTable(ship, { patch: { captain: f.program } });
+  assert.equal(staged.status, "draft-not-installed");
+  assert.deepEqual(staged.doctrines.map(row => row.active), [true, false]);
+});
 test("captain advanced editor accepts, dry-runs and stages doctrines through the planning compiler", async () => {
   const f = fixture("s=>s.hold()"), packet = f.packet(), Policy = require("../officer-policy.cjs");
   packet.actions = []; packet.events = ["orders"]; packet.captainTask = { planning: true, compile: true };
-  const { tools, readTools } = Policy.toolsFor(packet, { tools: { validate: async () => ({ valid: true }) } });
+  const { tools, readTools, decision } = Policy.toolsFor(packet, { tools: { validate: async () => ({ valid: true }) } });
   assert.match(require("../play-state.js").rules(require("../play-state.js").captain(packet), "officers").doctrineReference, /receiver-local signature/);
   await tools.open_program_editor.call({});
   const revise = program => readTools().revise_watch.call({ program });
-  const definition = { id: "authored", source: 's=>({systems:{laser:{enabled:false}}})' };
+  const definition = { id: "authored", description: "Hold laser fire.", source: 's=>({systems:{laser:{enabled:false}}})' };
   const result = await revise({ doctrines: [definition], doctrine: "authored" });
   assert.equal(result.staged, true);
   await assert.rejects(() => revise({ doctrines: [{ id: "bad", source: "s=>{while(true){}}" }], doctrine: "bad" }),
     e => e.code === "CAPTAIN_DOCTRINE");
+  await tools.submit_decision.call({ reason: "Use the authored doctrine." });
+  assert.deepEqual(decision().orders.captain.doctrines.find(row => row.id === definition.id), definition);
 });
 module.exports = { fixture, track, SHIELDS };

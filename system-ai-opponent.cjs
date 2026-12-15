@@ -4,11 +4,18 @@ const { promisify } = require("node:util"), exec = promisify(require("node:child
 const { atomicJSON, readJSON, privateDirectory } = require("./durable-store.cjs");
 const Player = require("./system-acp-player.cjs"), Match = require("./system-acp-match.cjs");
 const Debrief = require("./system-player-run.cjs");
+const difficulties = Object.freeze([
+  { id: "easy", label: "Easy", model: "gpt-6.1-terra", modelName: "Terra 6.1", cost: "Lower cost" },
+  { id: "normal", label: "Normal", model: "gpt-6.2-sol", modelName: "Sol 6.2", cost: "Standard cost" },
+  { id: "hard", label: "Hard", model: "gemini-4-neon", modelName: "Neon 4", cost: "Higher cost" },
+  { id: "expert", label: "Expert", model: "gpt-6.2-astra", modelName: "Astra 6.2", cost: "Highest cost" },
+].map(Object.freeze));
+const defaultDifficulty = "normal";
 const models = Object.freeze([
+  ...difficulties.map(({ model: id, modelName: name, cost }) => ({ id, name, cost })),
   { id: "gpt-6-luna", name: "Luna", cost: "Lower cost" },
-  { id: "gpt-6.2-sol", name: "Sol", cost: "Higher cost than Luna" },
   { id: "claude-sonnet-5.5", name: "Sonnet 5.5", cost: "Higher cost than Luna" },
-]);
+].map(Object.freeze));
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
 async function capability({ provider = process.env.CBEAMS_AI_PROVIDER || "sdk", disabled = process.env.CBEAMS_AI_OPPONENT === "0",
   runtime = async kind => {
@@ -24,20 +31,34 @@ async function capability({ provider = process.env.CBEAMS_AI_PROVIDER || "sdk", 
     "Copilot ACP runtime is missing from the server PATH."); }
   try { await environment(); }
   catch { reasons.push("Copilot credentials are not configured; use gh auth login or configure COPILOT_GITHUB_TOKEN on the server."); }
-  return { available: reasons.length === 0, provider, models, reason: reasons.join(" ") };
+  return { available: reasons.length === 0, provider, models, difficulties, defaultDifficulty, reason: reasons.join(" ") };
 }
-function validate(options) {
+function resolveOpponent(options) {
   if (!options || typeof options !== "object" || Array.isArray(options)) throw fail("Expected match options.");
+  const { aiDifficulty, aiModel } = options;
   const ai = options.controllers?.b === "ai";
   if (options.controllers?.a === "ai" || ai && (options.controllers.a !== "external" ||
       Object.keys(options.controllers).some(side => !["a", "b"].includes(side))))
     throw fail("AI commander is supported only as side B, against a human side A.");
-  if (options.aiModel !== undefined && !ai) throw fail("AI model is only for an AI commander on side B.");
-  if (ai && !models.some(model => model.id === (options.aiModel === undefined ? models[0].id : options.aiModel)))
-    throw fail("Choose gpt-6-luna, gpt-6.2-sol or claude-sonnet-5.5.");
-  if (ai && ["engineProfile", "resumeFrom", "resumeStateHash", "resumeMigration"].some(key => options[key] !== undefined))
+  if (!ai) {
+    if (aiDifficulty !== undefined || aiModel !== undefined)
+      throw fail("AI difficulty and model are only for an AI commander on side B.");
+    return null;
+  }
+  const chosen = difficulties.find(tier => tier.id === aiDifficulty);
+  if (aiDifficulty !== undefined && !chosen)
+    throw fail(`Choose aiDifficulty from: ${difficulties.map(tier => tier.id).join(", ")}.`);
+  if (aiModel !== undefined && !models.some(model => model.id === aiModel))
+    throw fail(`Choose aiModel from: ${models.map(model => model.id).join(", ")}.`);
+  if (chosen && aiModel !== undefined && chosen.model !== aiModel)
+    throw fail(`aiDifficulty "${chosen.id}" requires aiModel "${chosen.model}", not "${aiModel}".`);
+  if (["engineProfile", "resumeFrom", "resumeStateHash", "resumeMigration"].some(key => options[key] !== undefined))
     throw fail("AI commander launch requires a new ordinary Relic Run match.");
-  return ai;
+  const tier = chosen || difficulties.find(tier => aiModel === undefined ? tier.id === defaultDifficulty : tier.model === aiModel);
+  return { model: tier?.model ?? aiModel, difficulty: tier?.id ?? null };
+}
+function validate(options) {
+  return resolveOpponent(options) !== null;
 }
 function createOpponents({ logDir, sourceRoot = __dirname, probe, supervisorOptions = {} }) {
   probe ||= async () => {
@@ -88,16 +109,17 @@ function createOpponents({ logDir, sourceRoot = __dirname, probe, supervisorOpti
       }
     },
     async create(options, createMatch, url) {
-      if (!validate(options)) return createMatch(options);
+      const opponent = resolveOpponent(options);
+      if (!opponent) return createMatch(options);
       if (closing) throw fail("Server is shutting down; start a game after restart.", 503);
       const available = await probe();
       if (!available.available) throw fail(available.reason || "AI runtime is unavailable.", 503);
       await privateDirectory(root);
-      const model = options.aiModel ?? models[0].id, { aiModel, ...settings } = options;
-      const made = await createMatch({ ...settings, controllers: { a: "external", b: "external" } });
+      const { model, difficulty } = opponent, { aiModel, aiDifficulty, ...settings } = options;
+      const made = await createMatch({ ...settings, controllers: { a: "external", b: "external" }, automatedSides: ["b"] });
       const dir = directory(made.matchId);
       await privateDirectory(dir);
-      await atomicJSON(path.join(dir, "launch.json"), { matchId: made.matchId, model, provider: available.provider, url });
+      await atomicJSON(path.join(dir, "launch.json"), { matchId: made.matchId, model, difficulty, provider: available.provider, url });
       try {
         const credential = path.join(dir, "b-credential.json");
         await atomicJSON(credential, { ...made.players.b, matchId: made.matchId, url });
@@ -133,7 +155,8 @@ function createOpponents({ logDir, sourceRoot = __dirname, probe, supervisorOpti
           player?.phase === "recovering" ? "recovering" : player?.phase === "waiting" ? "waiting" :
             player?.phase === "playing" ? "thinking" : "starting";
       const name = launch.model === "gpt-6.1-sol" ? "Sol 6.1" : models.find(model => model.id === launch.model)?.name || "AI";
-      return { model: launch.model, name, state: phase,
+      const difficulty = difficulties.find(tier => tier.id === launch.difficulty);
+      return { model: launch.model, name, difficulty: difficulty?.id ?? null, difficultyLabel: difficulty?.label ?? null, state: phase,
         ...(reason ? { reason: ["authentication", "configuration", "dns", "timeout", "connectivity"].includes(category) ? category : reason.toLowerCase().replaceAll("_", " "),
           detail: reason, recovery: state ? recovery :
             "Controller initialization is incomplete. Preserve its local artifacts, repair server storage/runtime and start a new game." } : phase === "paused" ? { recovery } : {}),
@@ -165,4 +188,4 @@ function createOpponents({ logDir, sourceRoot = __dirname, probe, supervisorOpti
     },
   };
 }
-module.exports = { createOpponents, capability, validate, models };
+module.exports = { createOpponents, capability, validate, models, difficulties, defaultDifficulty };

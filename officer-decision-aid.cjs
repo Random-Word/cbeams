@@ -1,6 +1,7 @@
 "use strict";
 const Orders = require("./captain-orders.js");
 const Play = require("./play-state.js");
+const { law } = require("./ordinary-rules.js");
 const finite = Number.isFinite;
 const round = value => finite(value) ? Math.round(value * 1000) / 1000 : null;
 const choiceId = action => action.verb === "option" ? action.target : `@${action.verb}:${action.target}`;
@@ -113,7 +114,7 @@ function build(packet, actions) {
   const shields = live.filter(m => m.type === "shield");
   const beam = packet.own.incomingBeams?.groups?.find(g => finite(g.bearing) && packet.time >= g.lastAt && packet.time - g.lastAt <= 30);
   const coverage = beam ? Orders.protectiveCoverage(packet.own, packet.public?.rules || {}, { at: packet.time, bearing: beam.bearing }) : null;
-  const fusePolicy = packet.public?.rules?.fusePolicy;
+  const striking = packet.own.flight?.mode === "strike";
   const control = Orders.autonomySummary(packet.own, packet.standingOrders);
   const cues = Play.sensorCueDiagnostics(Play.captain(packet), packet.own);
   const cueAges = cues.slice(0, 4).map(c => ({ moduleId: c.moduleId, cue: c.cue,
@@ -137,11 +138,9 @@ function build(packet, actions) {
           heading: m.mission?.heading ?? null, width: m.mission?.width ?? null, lastHit: m.lastHit ?? null })),
         omittedBanks: Math.max(0, shields.length - 8), capacityPerModule: packet.public?.rules?.shieldCapacity ?? null },
       warheads: { operational: live.filter(m => m.type === "warhead").length,
-        fusePolicy: fusePolicy ?? null,
-        armPolicy: fusePolicy === "strike-armed-v1" ?
-          packet.own.flight?.mode === "strike" ? packet.own.flight.arm ?? "terminal" : "inert outside strike" :
-          "Legacy or unspecified fuse policy; do not infer strike-only arming.",
-        armRangeKm: fusePolicy === "strike-armed-v1" && packet.own.flight?.mode === "strike" ? packet.own.flight.armRange ?? 100 : null,
+        fusePolicy: law.defaultFusePolicy,
+        armPolicy: striking ? packet.own.flight.arm ?? "terminal" : "inert outside strike",
+        armRangeKm: striking ? packet.own.flight.armRange ?? 100 : null,
         armedState: packet.own.strikeState ?? "not delivered; do not infer an arming latch" },
       capture: { task: packet.own.flight?.mode === "capture", progress: packet.own.captureProgress ?? null,
         cargoCount: packet.own.cargoModules?.length ?? 0 } },

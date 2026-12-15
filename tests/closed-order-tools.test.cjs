@@ -24,7 +24,7 @@ const issue = (tool, args, path, suppliedScope) => {
 test("commander inspect schema and dispatcher accept the recorded r6 inspection forms", () => {
   const schema = Typed.wire(Play.commanderInspectSchema("planning"));
   const inspect = args => Play.inspect(view, Typed.validate(args, schema, { tool: "inspect" })).data;
-  const view = Play.commander({ time: 600, phase: "planning", rules: { version: 20 },
+  const view = Play.commander({ time: 600, phase: "planning", rules: { version: 21 },
     own: [{ id: "b-4", alive: true }], contacts: [
       { id: "track-4", ownerId: "b-4", kind: "track", layer: 0, x: 20, y: 0, vx: 0, vy: 0, epoch: 599,
         measurementEpoch: 599, deliveredAt: 599, positionSigma: 2, velocitySigma: 1 },
@@ -43,12 +43,53 @@ test("inline orders allow an empty changes list and advertise complete eliminate
   const { orders } = Registry.planning({ commitFields: {}, duration: Commands.command.properties.duration });
   assert.deepEqual(orders.decode({ snapshotId: "s1", changes: [], continue: ["a-1"] }).steps, []);
   issue(orders, { snapshotId: "s1", stage: true, changes: [] }, "input.changes");
+  issue(orders, { ...input({ action: "coast" }), stage: true, continueRest: true }, "input.continueRest");
+  assert.doesNotThrow(() => orders.decode({ ...input({ action: "coast" }), continueRest: true }));
   const fire = settings => input({ action: "fire", settings });
   const auto = issue(orders, fire({ mode: "auto", firePolicy: "eliminate" }), "input.changes[0].actions[0].settings.targetId");
   assert.equal(orders.decode(auto.error.correctiveCall.arguments).steps[0].patch.systems.laser.firePolicy, "standard");
   const tracked = issue(orders, fire({ firePolicy: "eliminate", targetId: "contact-b-4-36" }), "input.changes[0].actions[0].settings.mode");
   assert.deepEqual(orders.decode(tracked.error.correctiveCall.arguments).steps[0].patch.systems.laser,
     { mode: "track", firePolicy: "eliminate", targetId: "contact-b-4-36" });
+});
+
+test("commander orders can lock a complete pass, not an individual sequence leg", () => {
+  const { orders } = Registry.planning({ commitFields: {}, duration: Commands.command.properties.duration });
+  const lock = { captainFlightLock: "until-pass" };
+  const legs = [{ mode: "burn", heading: 0, power: .1, duration: 5 }, { mode: "coast", duration: 10 }];
+  const flight = orders.decode(input({ action: "sequence", legs, ...lock })).steps[0].patch.flight;
+  assert.deepEqual(flight, { mode: "sequence", legs, ...lock });
+  assert.throws(() => Commands.validate({ flight }, Commands.scopedOrders), e => e.code === "INVALID_COMMAND");
+  assert.throws(() => orders.decode(input({ action: "sequence", legs: [{ ...legs[0], ...lock }, legs[1]] })),
+    e => e.code === "INVALID_COMMAND");
+});
+
+test("the missile strike cue skips remote darts and ranks nearby darts by current track distance", () => {
+  const { missileStrikeCue, missileDesignationFacet } = require("../system-acp-strike.cjs");
+  const inspect = { inputSchema: Typed.record({ snapshotId: { type: "string" }, id: { type: "string" },
+    kind: Typed.enumeration("ship"), facet: Typed.enumeration(missileDesignationFacet) }) };
+  const tools = { ...Registry.planningPatterns({ strikes: true }), inspect };
+  const dart = (id, x) => ({ id, alive: true, layer: 0, contactPictureOwnerId: "a-1", x, y: 0, vx: 0, vy: 0,
+    acceleration: 1, inventory: [{ type: "warhead", hp: 10 }] });
+  const track = { id: "local", kind: "track", ownerId: "a-1", layer: 0, x: 3680000, y: 0, vx: 0, vy: 0,
+    epoch: 100, measurementEpoch: 100, deliveredAt: 100, positionSigma: 2 };
+  const far = { ...dart("a-1", 0), receivedIntel: { contacts: { [track.id]: track } } };
+  const cue = own => missileStrikeCue(tools, Play.commander({
+    own, contacts: [track], phase: "planning", turn: 1, time: 100, rules: {},
+  }), "s1", { snapshotId: "s1", id: "d1", input: { command: {} } });
+  assert.equal(cue([far])?.preview, undefined);
+  assert.deepEqual(cue([far, dart("a-2", track.x + 1200), dart("a-3", track.x - 400)]).preview.arguments.shipIds, ["a-3", "a-2"]);
+});
+
+test("fixed rollout durations have an integer enum in the published orders schema", () => {
+  const { orders } = Registry.planning({ commitFields: {}, duration: Commands.command.properties.duration });
+  const fleet = orders.inputSchema.properties.changes.items.anyOf.find(row => !row.properties.hulls);
+  const rollout = fleet.properties.actions.items.anyOf.find(row => row.properties.action.enum.includes("rollout"));
+  assert.deepEqual(rollout.properties.duration, { type: "integer", enum: [60, 600] });
+  assert.deepEqual(Typed.enumeration(60, 60.5), { type: "number", enum: [60, 60.5] });
+  assert.deepEqual(Typed.enumeration(false, true), { type: "boolean", enum: [false, true] });
+  assert.deepEqual(Typed.enumeration("auto", "fixed"), { type: "string", enum: ["auto", "fixed"] });
+  assert.deepEqual(Typed.enumeration("auto", 60), { enum: ["auto", 60] });
 });
 
 test("nested separate advertises own-side child IDs and rejects illegal IDs before using them as hull references", () => {
@@ -132,13 +173,12 @@ test("a standalone capture timeout is rejected and offers the equivalent clocked
   assert.equal(args.changes[0].actions[0].timeout, 600);
 });
 
-test("registered orbit actions require a body-relative point only for a station hold", () => {
+test("registered orbit station actions accept an implicit current site or an explicit point", () => {
   const orbit = { action: "orbit", bodyId: "site", altitude: 80 };
   assert.doesNotThrow(() => core.decode(input(orbit), scope));
   assert.doesNotThrow(() => core.decode(input({ ...orbit, hold: "station", arrivalAngle: 0 }), scope));
-  const { field } = issue(core, input({ ...orbit, hold: "station" }), "input.changes[0].actions[0].arrivalAngle", scope);
-  assert.match(field.recovery, /counter-clockwise from \+x/);
-  assert.match(field.recovery, /omit hold/);
+  assert.deepEqual(core.decode(input({ action: "orbit", bodyId: "site", hold: "station" }), scope).steps[0].patch.flight,
+    { mode: "orbit", bodyId: "site", hold: "station" });
 });
 
 test("the broker returns path-level rejection and the corrected example before invoking the action", async () => {
@@ -161,6 +201,7 @@ test("the broker returns path-level rejection and the corrected example before i
     assert.equal(detail.issues[0].path, "input.changes[0].actions[0].timeout");
     assert.ok(detail.issues[0].allowedFields.includes("bodyId"));
     assert.equal(detail.correctiveCall.tool, core.name);
+    Typed.validate(detail.correctiveCall.arguments, broker.schemas[0].inputSchema);
     const good = await request(detail.correctiveCall.arguments);
     assert.equal(good.isError, undefined);
     assert.equal(handled[0].steps[0].patch.flight.legs[0].timeout, 600);
@@ -247,8 +288,7 @@ test("commander actions compile to canonical edits, topology order, and separate
   const args = { ...input({ action: "fire", settings: { enabled: false } },
     { action: "fire", settings: { mode: "track", targetId: "c1" } },
     { action: "module", mission: { moduleId: "s1", kind: "shield", settings: { strategy: "steady" } } },
-    { action: "brief", briefing: "Screen the carrier." },
-    { action: "preset", name: "steady-shield" }),
+    { action: "captain", program: { briefing: "Screen the carrier.", presets: [{ name: "steady-shield" }] } }),
   draftId: "d1" };
   args.changes.push({ hulls: ["a-2"], actions: [{ action: "hold", purpose: "Guard the route.", reviewAfterSeconds: 240 }] },
     { actions: [{ action: "separate", shipId: "a-1", childId: "a-3", moduleIds: ["l1"] },
@@ -315,14 +355,18 @@ test("a captain receives only actions and leg modes within its authority", () =>
   assert.deepEqual(mode.field.allowedValues, ["burn"]);
   assert.deepEqual(stage.decode({ changes: [{ action: "reset" }] }), { reset: true, orders: {} });
   assert.deepEqual(Object.keys(Registry.captain({ authority: { ...authority, evasion: true }, planning: true })), []);
+  const jammer = Registry.captain({ authority: { ...authority, systems: ["deceiver"] } }).stage_actions;
+  const settings = { mode: "jam", targetId: "c1", width: .35, enabled: false,
+    schedule: { period: 10, duty: .5, phase: 0 } };
+  assert.deepEqual(jammer.decode({ changes: [{ action: "deceiver", settings }] }).orders.systems, { deceiver: settings });
 });
 
 test("advanced authoring is registered only on explicit open and compiles closed response module rows", () => {
   assert.deepEqual(Object.keys(Registry.planning()), ["edit_actions", "open_program_editor"]);
   const editor = Registry.planning({ advanced: true }).edit_program;
   const tuned = { name: "steady-shield", params: { rangeKm: 200 } };
-  const coreError = issue(core, input({ action: "preset", ...tuned }), "input.changes[0].actions[0].params");
-  assert.deepEqual(coreError.field.allowedFields, ["action", "name"]);
+  const inline = core.decode(input({ action: "captain", program: { presets: [tuned] } }), scope);
+  assert.deepEqual({ name: inline.programs[0].preset, params: inline.programs[0].params }, tuned);
   const preset = editor.decode({ snapshotId: "s1", hulls: ["a-1"], program: { presets: [tuned] } }, scope);
   assert.deepEqual({ name: preset.preset, params: preset.params }, tuned);
   const args = { snapshotId: "s1", hulls: ["a-1"], program: { responses: [{ id: "shield", when: "damage",
@@ -344,6 +388,36 @@ test("advanced authoring is registered only on explicit open and compiles closed
   const watch = Registry.captain({ planning: true, compile: true, advanced: true,
     authority: { flightModes: ["burn"], systems: ["shield"], moduleMissions: true } }).revise_watch;
   assert.deepEqual(watch.decode({ program: args.program }).responses[0].orders.moduleMissions, { s1: { strategy: "steady" } });
+});
+
+test("commander authoring advertises only nested watch while the compiler accepts legacy fields", () => {
+  const { edit_actions, edit_program } = Registry.planning({ advanced: true });
+  const Captain = require("../captain-orders.js");
+  const programArgs = program => ({ snapshotId: "s1", hulls: ["a-1"], program });
+  const inlineArgs = program => input({ action: "captain", program });
+  const watch = {
+    options: [{ id: "shield", label: "Steady shield", chooseWhen: "Under fire",
+      change: { systems: { shield: { strategy: "steady" } } } }],
+    wakeWhen: [{ id: "damage", condition: { type: "hp-loss", amount: 1 } }],
+    points: [{ id: "station", name: "Station", x: 10, y: 0, vx: 0, vy: 0, layer: 0 }],
+  };
+  const nested = { watch };
+  assert.deepEqual(edit_program.decode(programArgs(nested), scope).watch, watch);
+  assert.doesNotThrow(() => edit_actions.decode(inlineArgs(nested), scope));
+  const invalid = structuredClone(nested);
+  invalid.watch.options[0].change.systems.shield.stratgey = "steady";
+  assert.throws(() => edit_actions.validate(inlineArgs(invalid)), error =>
+    error.issues[0].path === "input.changes[0].actions[0].program.watch.options[0].change.systems.shield.stratgey");
+  for (const key of Object.keys(watch)) {
+    const legacy = { [key]: watch[key] };
+    issue(edit_program, programArgs(legacy), `input.program.${key}`, scope);
+    issue(edit_actions, inlineArgs(legacy), `input.changes[0].actions[0].program.${key}`, scope);
+  }
+  const ship = { id: "a-1", inventory: [{ id: "s1", type: "shield", hp: 10 }] };
+  const compiled = Captain.compile(nested, ship);
+  assert.deepEqual(compiled.watch, watch);
+  assert.deepEqual(Captain.compile(watch, ship), compiled);
+  assert.throws(() => Captain.compile({ watch, ...watch }, ship), { code: "CAPTAIN_PROGRAM", field: "watch" });
 });
 
 test("captain module delegation and separation constrain both staged and nested watch orders", () => {
@@ -382,7 +456,8 @@ test("captain tool witnesses and runtime authorization agree across generated sc
     evasive: { duration: 5 }, orbit: { bodyId: "body" }, waypoint: { point: { x: 0, y: 0, vx: 0, vy: 0, layer: 0 } },
     station: { bodyId: "body", offset: { x: 0, y: 0 } }, intercept: { contactId: "contact" },
     strike: { contactId: "contact" }, rendezvous: { bodyId: "body" }, translate: { nodeId: "gate" },
-    "crash-translate": { toLayer: 1 }, capture: { bodyId: "body" }, sequence: { legs: [{ mode: "coast", duration: 5 }] } };
+    "crash-translate": { toLayer: 1 }, "breach-intercept": { contactId: "contact" },
+    capture: { bodyId: "body" }, sequence: { legs: [{ mode: "coast", duration: 5 }] } };
   assert.deepEqual(new Set(Object.keys(flightFields)), new Set(Captain.flightModeNames));
   const actions = [
     ...Captain.flightModeNames.map(mode => [{ action: mode, ...flightFields[mode] }, { flight: { mode, ...flightFields[mode] } }]),
@@ -452,7 +527,7 @@ test("captain program element authority agrees with runtime response and watch d
       sensorModuleIds: ["sensor"], lateral: { side: 1, seconds: 4, power: .5, maxDisplacementKm: 10 } }],
     coldHunter: ["cold-hunter", { isolationKm: 100, maxSigmaKm: 1, rangeKm: 1500, minClosingKmS: 1,
       sensorModuleIds: ["sensor"] }],
-    mutualAid: ["mutual-aid"], evasion: ["evade-on-fire"], heatGuard: ["heat-guard"],
+    mutualAid: ["mutual-aid"], evasion: ["evade-on-fire"], heatGuard: ["heat-guard"], pickupEscape: ["escape-on-pickup"],
   };
   const dynamicEvents = Object.entries(Reflexes.kinds);
   assert.deepEqual(new Set(Object.keys(presets)), new Set([...dynamicEvents.map(([kind]) => kind), "mutualAid", "evasion", "heatGuard"]));
@@ -464,7 +539,8 @@ test("captain program element authority agrees with runtime response and watch d
     }
   };
   for (const [kind, [preset, params]] of Object.entries(presets)) {
-    const own = kind === "steadyShield" ? { ...ship, inventory: ship.inventory.filter(m => m.type !== "laser") } : ship;
+    const own = kind === "steadyShield" ? { ...ship, inventory: ship.inventory.filter(m => m.type !== "laser") } :
+      kind === "pickupEscape" ? { ...ship, inventory: [...ship.inventory, { id: "capture", type: "capture", hp: 1 }] } : ship;
     const program = Orders.compile({ preset, params }, own);
     compiled.set(kind, { own, program, response: program.responses.find(r => r[kind] !== undefined) });
   }
@@ -493,7 +569,7 @@ test("captain program element authority agrees with runtime response and watch d
     }
     if (Reflexes.kinds[kind]) {
       const { revise_watch: watch } = Registry.captain({ authority: base, packet: { own }, advanced: true });
-      for (const [path, limits] of [[[], Commands.reflexNumbers[kind]],
+      for (const [path, limits] of [[[], Commands.reflexNumbers[kind] || {}],
         ...(kind === "fireQuality" ? [[["lateral"], Commands.lateralNumbers]] : [])]) {
         for (const [field, { maximum, type }] of Object.entries(limits)) {
           const row = structuredClone(response);
@@ -680,7 +756,7 @@ test("drive-only module delegation does not offer resets or suggest drive IDs", 
   const authority = { systems: ["shield"], moduleMissions: true, moduleSystems: ["drive"] };
   const { stage_actions: stage } = Registry.captain({ authority });
   const reset = { changes: [{ action: "module", mission: { moduleId: "d1", kind: "reset" } }] };
-  assert.deepEqual(issue(stage, reset, "input.changes[0].action").field.allowedValues, ["shield", "reset"]);
+  assert.deepEqual(issue(stage, reset, "input.changes[0].action").field.allowedValues, ["shield", "collision-avoidance", "reset"]);
   const { stage_actions: mixed } = Registry.captain({ authority: { ...authority, moduleSystems: ["drive", "shield"] } });
   assert.deepEqual(issue(mixed, reset, "input.changes[0].mission.moduleId", { shipId: "a-1",
     modulesFor: () => new Map([["d1", "drive"], ["s1", "shield"]]) }).field.alternatives, ["s1"]);
@@ -692,7 +768,10 @@ test("the advanced editor exposes exactly the compiler's presets and accepted pa
   const root = editor.inputSchema;
   const resolve = row => row.$ref ? resolve(root.$defs[row.$ref.slice(8)]) : row;
   const program = resolve(resolve(root.anyOf[0]).properties.program);
-  const variants = resolve(resolve(program.properties.presets).items).anyOf.map(resolve);
+  const selection = resolve(program.properties.presets);
+  assert.match(selection.description, /"presets": \["escape-on-pickup"\]/);
+  const [bare, ...variants] = resolve(selection.items).anyOf.map(resolve);
+  assert.deepEqual(bare.enum, Captain.presets);
   assert.deepEqual(variants.map(row => row.properties.name.enum[0]), Captain.presets);
   for (const { properties: { name, params } } of variants)
     assert.deepEqual(Object.keys(resolve(params).properties).sort(), Captain.presetParams(name.enum[0]).sort());
@@ -703,6 +782,36 @@ test("the advanced editor exposes exactly the compiler's presets and accepted pa
   const compiled = Captain.compile(decoded, { id: "a-1", inventory: [{ id: "d1", type: "drive", hp: 10 }], flight: { mode: "coast" } });
   assert.equal(compiled.preset, "evade-and-return");
   assert.equal(compiled.responses[0].whileExtracting, "hold");
+  const args = { snapshotId: "s1", hulls: ["a-1"], program: { presets: [
+    { name: "withdraw-on-fire", params: { evadeSeconds: 10, shieldBasis: "any-facing", return: true } }
+  ] } };
+  assert.equal(editor.decode(args, scope).preset, "withdraw-on-fire");
+  args.program.presets[0].params.evadeSeconds = 181;
+  assert.throws(() => editor.decode(args, scope));
+  args.program.presets[0] = { name: "escape-on-pickup", params: { heading: 0.3 } };
+  const pickup = editor.decode(args, scope);
+  assert.equal(pickup.preset, "escape-on-pickup");
+  assert.equal(pickup.params.heading, 0.3);
+});
+
+test("inline and advanced captain programs accept both preset spellings and show the repair example", () => {
+  const { edit_program } = Registry.planning({ advanced: true });
+  const { orders } = Registry.planning({ commitFields: {}, duration: Commands.command.properties.duration });
+  const inline = program => ({ ...input({ action: "captain", program }), stage: true });
+  const editor = program => ({ snapshotId: "s1", hulls: ["a-1"], program });
+  for (const entry of ["escape-on-pickup", { name: "escape-on-pickup" }]) {
+    const program = { presets: [entry] };
+    assert.equal(orders.decode(inline(program), scope).programs[0].preset, "escape-on-pickup");
+    assert.equal(edit_program.decode(editor(program), scope).preset, "escape-on-pickup");
+  }
+  for (const [tool, makeArgs, path] of [[orders, inline, "input.changes[0].actions[0].program"],
+    [edit_program, editor, "input.program"]]) {
+    for (const value of [{ preset: "escape-on-pickup" }, { presets: "escape-on-pickup" }]) {
+      const { error, field } = issue(tool, makeArgs(value), `${path}.${Object.keys(value)[0]}`);
+      for (const recovery of [field.recovery, error.recovery])
+        assert.match(recovery, /"presets": \["escape-on-pickup"\]/);
+    }
+  }
 });
 
 test("assembly is a phase-specific budget-independent vocabulary with no mission settings", () => {

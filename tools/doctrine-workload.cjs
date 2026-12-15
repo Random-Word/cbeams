@@ -12,7 +12,7 @@ const SOURCE = `(s)=>{
 const sha = value => crypto.createHash("sha256").update(typeof value==="string"?value:JSON.stringify(value)).digest("hex");
 const median = xs => [...xs].sort((a,b)=>a-b)[Math.floor(xs.length/2)];
 function fixture(S) {
-  const F = require("./cost-fixture.cjs"), log = F.makeLog(S,{totalHulls:10,shape:"clustered",rulesVersion:20});
+  const F = require("./cost-fixture.cjs"), log = F.makeLog(S,{totalHulls:10,shape:"clustered",rulesVersion:21});
   log.options.budget = 125;
   for (const side of SIDES) {
     const ships = log.plans[side].ships;
@@ -93,7 +93,7 @@ async function worker(config) {
     const timing=D.timing(),body={ships:world.ships.map(s=>({id:s.id,alive:s.alive,x:s.x,y:s.y,vx:s.vx,vy:s.vy,
       inventory:s.inventory.map(m=>({id:m.id,hp:m.hp,mission:m.mission}))})),time:world.time,turn:world.turn};
     return {schema:"doctrine-workload-run/1",status:world.time>=config.until-1e-6&&!doctrineErrors?"complete":"INCOMPLETE",
-      mode:config.mode,sourceFiles,fixture:log.fixture,fixtureSha256:sha(log),rulesVersion:20,sourceSha256:sha(SOURCE),
+      mode:config.mode,sourceFiles,fixture:log.fixture,fixtureSha256:sha(log),rulesVersion:21,sourceSha256:sha(SOURCE),
       requestedSeconds:config.until,actualSeconds:world.time,turns:world.turn,wallMs:elapsed,cpuMs:cpu,
       wallMsPerSimSecond:elapsed/world.time,cpuMsPerSimSecond:cpu/world.time,peakRSSBytes:peakRSS,peakHeapBytes:peakHeap,
       memorySamples:samples,firstContacts,maxDeliveredContacts,doctrineErrors,doctrineTiming:timing,windows,

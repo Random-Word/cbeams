@@ -2,8 +2,8 @@
 const test = require("node:test"), assert = require("node:assert/strict");
 const S = require("../system-model.js"), Combat = require("../combat-model.js");
 
-function fixture({ rulesVersion = 18, moving = false, start = 120, count = 1 } = {}) {
-  const world = S.create(1573, 73, { rulesVersion });
+function fixture({ moving = false, start = 120, count = 1 } = {}) {
+  const world = S.create(1573, 73);
   world.ships = [];
   world.bodies = moving ? [
     { id: "star", kind: "star", radius: 1, mu: 0 },
@@ -68,13 +68,4 @@ test("equal-epoch and simultaneous recoveries retain separate physical phases", 
     assert.equal(relic.history.length, 3);
     assert.equal(photon(relic.history, 1, { x: 0, y: 0 }).anchored, true);
   }
-});
-test("rules17 keeps its original across-recovery interpolation and metadata", () => {
-  const world = fixture({ rulesVersion: 17 }); step(world, 5);
-  const history = world.relics[0].history;
-  assert.equal(world.rules.relicHistoryPolicy, undefined);
-  assert.deepEqual(history.map(p => [p.time, p.x, p.anchored]), [[0, 120, false], [5, 0, true]]);
-  assert.ok(history.every(p => p.segment === undefined && p.phase === undefined && p.historyPolicy === undefined));
-  const sample = photon(history, 1, { x: 96, y: 0 });
-  assert.ok(Math.abs(sample.x - 96) < 1e-6); assert.equal(sample.anchored, false);
 });
