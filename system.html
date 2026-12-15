@@ -330,6 +330,62 @@
   </div>
 </div>
 <div id="error" role="alert" data-hud-obstacle hidden><div id="incidentChips" class="incident-chips" hidden></div><details id="errorDetails" class="error-details" open><summary id="errorDetailsSummary"></summary><span id="errorMessage"></span></details></div>
+<dialog id="encounter" class="instrument-dialog" aria-labelledby="encTitle" data-hud-obstacle>
+  <header>
+    <strong id="encTitle">Coordinate</strong><span id="encSource"></span>
+    <span id="encDrift"></span>
+    <button id="encHelp" class="icon-button" aria-label="Encounter planning help" data-tip="Drag a numbered group or its velocity handle. Use the fields for precision. Positions and velocities are relative to the delivered track, assuming constant velocity. The dashed ring shows projected uncertainty. Flights do not home on new readings. Reopen Coordinate to revise them.">?</button>
+    <button id="encClose" class="icon-button" aria-label="Cancel encounter planning"></button>
+  </header>
+  <section id="encDesign" aria-label="Encounter objectives">
+    <div class="enc-line">
+      <label>Meet in (s)<input id="encAfter" type="number" required min="0.05" max="86400" step="0.05"></label>
+      <label class="enc-lock" data-tip="Only consider this common clock plus each group’s offset."><input type="checkbox" id="encLock"> Lock time</label>
+      <label data-tip="Minimum continuous drive-off time before each ship reaches its slot.">Final coast ≥ (s)<input id="encCoast" type="number" required min="0" step="any" value="0"></label>
+      <label data-tip="Maximum drive activity per hull above the cold baseline, in signature units. Leave blank for no cap.">Drive peak ≤<input id="encPeak" type="number" min="0" step="any" placeholder="No cap"></label>
+    </div>
+    <div class="enc-heading"><strong id="encGroupTitle"></strong><span id="encGroupCount"></span></div>
+    <div class="enc-line">
+      <label>Offset (s)<input id="encOffset" data-slot="offsetSeconds" type="number" step="0.05" required></label>
+      <label>Spacing (km)<input data-slot="spacingKm" type="number" min="0" step="any" required></label>
+      <label>X (km)<input data-slot="x" type="number" step="any" required></label>
+      <label>Y (km)<input data-slot="y" type="number" step="any" required></label>
+    </div>
+    <div class="enc-line">
+      <label>Vx (km/s)<input data-slot="vx" type="number" step="any" required></label>
+      <label>Vy (km/s)<input data-slot="vy" type="number" step="any" required></label>
+      <button id="encMatch" data-tip="Set the group’s relative arrival velocity to zero.">Match velocity</button>
+      <button id="encFit" data-tip="Fit requested positions and velocities around the contact.">Fit slots</button>
+    </div>
+    <div class="enc-hull"><span>Hull</span><span>Group</span><span>km/s²</span><span>Rated peak</span></div>
+    <div id="encShips" aria-label="Assign hulls to groups"></div>
+    <div class="enc-heading">
+      <strong>Flight options</strong>
+      <button id="encSolve" class="dialog-primary">Find flights</button>
+    </div>
+    <div class="enc-option"><span>Proposal</span><span>Meet in</span><span>Peak</span><span>Coast</span><span>Result</span></div>
+    <div id="encOptions" role="group" aria-label="Forecast alternatives"></div>
+    <output id="encStatus" role="status"></output>
+  </section>
+  <section id="encPlot" aria-label="Contact-relative map and emission history">
+    <div class="enc-readout"><strong id="encClock"></strong><span id="encSigma"></span><span id="encScale"></span>
+      <button id="encOverview" data-tip="Fit all forecast flight paths in the contact frame.">Full paths</button>
+    </div>
+    <canvas id="encMap" width="1160" height="548" tabindex="0" aria-label="Relative encounter map. Arrow keys move the selected group. Shift and arrows change relative velocity. Use the fields for precise values."></canvas>
+    <div class="enc-readout">
+      <button id="encNow">Now</button><input type="range" id="encTime" min="0" step="any" aria-label="Encounter forecast time"><button id="encArrival">Group arrival</button>
+    </div>
+    <div class="enc-lane"><span>Hull</span><span>Drive activity · burn / coast</span><span>Powered</span><span>Peak</span><span>Final coast</span><span>Δv km/s</span></div>
+    <div id="encLanes" aria-label="Forecast drive activity by hull"></div>
+    <div id="encBands" tabindex="0" data-tip="Cold hardware → with configured systems active and forecast thrust at the cursor. Source levels before concealment, pointing or duty gaps. Excludes transients. Not a detection forecast."></div>
+  </section>
+  <footer class="dialog-footer">
+    <button id="encCancel" class="dialog-ghost">Cancel</button>
+    <span id="encScope"></span>
+    <button id="encBrief" data-tip="Stage these flights and open the existing captain editor. No change to captain authority.">Stage &amp; brief captains</button>
+    <button id="encStage" class="dialog-primary">Stage flights</button>
+  </footer>
+</dialog>
 <dialog id="siteCourse" class="instrument-dialog" aria-labelledby="courseTitle" data-hud-obstacle>
   <div class="course-heading">
     <strong id="courseTitle"></strong>
@@ -1118,6 +1174,8 @@
 <script src="system-preview-client.js"></script>
 <script src="system-captain-draft.js"></script>
 <script src="system-site-courses.js"></script>
+<script src="encounter-planner.js"></script>
+<script src="system-encounter.js"></script>
 <script src="system.js"></script>
 </body>
 </html>

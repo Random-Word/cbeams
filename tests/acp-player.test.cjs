@@ -3,6 +3,7 @@ require("../dev-flags.cjs").setDevFlags({ experiment: true, metrics: true });
 const test = require("node:test"), assert = require("node:assert/strict");
 const fs = require("node:fs/promises"), path = require("node:path"), os = require("node:os");
 const { EventEmitter } = require("node:events"), { PassThrough, Writable } = require("node:stream");
+const { isDeepStrictEqual } = require("node:util");
 const { createGameServer } = require("../game-server.cjs");
 const { initialize, playerRuntime: runtime, status, control, recovery, commandBrief, prepareCloseout } = require("../system-acp-player.cjs");
 const { playerBriefForPhase, startupStrategyGuide } = require("../system-player-run.cjs");
@@ -200,6 +201,122 @@ async function compactController(t, { side = "a", matchId = require("node:crypto
       try { return await runtime.step(); } finally { await runtime.close(); }
     } };
 }
+async function encounterController(t, { locked = false } = {}) {
+  const S = require("../system-model.js");
+  const w = S.create(1573, 25, { rulesVersion: 21 });
+  for (const side of ["a", "b"]) {
+    const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
+    plan.ships = plan.ships.slice(0, side === "a" ? 2 : 1);
+    plan.ships[0].modules = { drive: 2, capture: 1, shield: 1 };
+    if (side === "a") plan.ships[1].modules = { drive: 1 };
+    S.deploy(w, side, plan);
+  }
+  w.time = 1000;
+  const [lead, wing] = w.ships;
+  Object.assign(lead, { layer: 2, x: 60000, y: 0, vx: 0, vy: 1 });
+  if (locked) lead.flight = { mode: "burn", heading: 0, power: .1, startedAt: w.time, duration: 60, captainFlightLock: "until-pass" };
+  require("./helpers/delivered-contact.cjs").replaceDeliveredContacts(w, "a", [
+    { id: "encounter-track", ownerId: lead.id, kind: "track", layer: 2, epoch: 999,
+      x: 60010, y: 10, vx: 0, vy: 1, positionSigma: 6, velocitySigma: .03 },
+  ]);
+  const observation = S.observe(w, "a"), calls = [];
+  const f = await compactController(t, { allowSubmissions: true, observationOverrides: { ...observation, boundaryRevision: 7 }, respond: async (url, opts) => {
+    if (opts.method !== "POST") return;
+    const { turn, command, horizon } = JSON.parse(opts.body);
+    const action = url.split("/").at(-1);
+    calls.push({ action, command });
+    if (action === "preview") {
+      assert.equal(turn, observation.turn);
+      return Response.json(await S.previewAsync(w, "a", command, { horizon }));
+    }
+  } });
+  const intent = { contactId: "encounter-track", ownerId: lead.id, after: 120, minCoast: 12, timeLocked: true,
+    groups: [{ shipIds: [lead.id], x: 118, y: -9, vx: 1, vy: .2, spacingKm: 0, offsetSeconds: 0 }] };
+  return { ...f, intent, calls, lead: lead.id, wing: wing.id, shield: lead.inventory.find(m => m.type === "shield").id };
+}
+test("encounter preview stages only an exact reviewed flight and leaves validation and seal separate", async t => {
+  const f = await encounterController(t);
+  const result = await f.step(async ({ tools }) => {
+    const { snapshotId } = await tools.situation.call({});
+    const unavailable = await tools.preview_encounter.call({ snapshotId, intent: { ...f.intent, contactId: "undelivered-track" } });
+    assert.ok(unavailable.options.every(option => !option.feasible && !option.next));
+    assert.match(unavailable.options[0].issue, /track|contact/i);
+    assert.deepEqual(f.calls, []);
+    const undrafted = await tools.preview_encounter.call({ snapshotId, intent: f.intent });
+    assert.equal(undrafted.draftId, null);
+    assert.ok(undrafted.options[0].next);
+    const setup = { snapshotId, shipId: f.lead, patch: { flight: { mode: "coast" }, systems: { shield: { enabled: false } },
+      moduleMissions: { [f.shield]: { enabled: false } }, briefing: "Hold the existing captain remit." },
+    hold: [{ shipIds: [f.wing], purpose: "Reserve." }] };
+    const policy = await tools.set_captain_orders.call({ snapshotId, ships: [f.lead], preset: "hold-site" });
+    const first = await tools.draft_edit.call({ ...setup, draftId: policy.draftId });
+    await assert.rejects(tools.stage_encounter.call(undrafted.options[0].next.arguments),
+      error => error.issues?.[0]?.code === "ENCOUNTER_STALE");
+    const read = () => tools.read_draft.call({ draftId: first.draftId, facet: "input" });
+    const before = (await read()).input.command;
+    assert.ok(before.groups.some(g => g.shipIds.includes(f.lead) && g.captain?.authority));
+    const bound = { snapshotId, draftId: first.draftId, intent: f.intent };
+    await assert.rejects(tools.preview_encounter.call({ snapshotId, intent: f.intent }),
+      error => error.issues?.[0]?.code === "DRAFT_MISMATCH");
+    const preview = await tools.preview_encounter.call(bound);
+    assert.equal(preview.revision, first.revision);
+    assert.equal(preview.staged, false);
+    assert.ok(preview.options[0].feasible, JSON.stringify(preview.options));
+    const [row] = preview.options[0].rows;
+    assert.ok(row[preview.columns.indexOf("trackSigmaKm")] > 0);
+    const burns = row[preview.columns.findIndex(c => c.startsWith("driveBurns"))];
+    assert.ok(burns.length && burns.every(([from, through, level]) => through > from && level > 0));
+    assert.ok(Buffer.byteLength(JSON.stringify(preview)) < tools.preview_encounter.resultBytes);
+    assert.doesNotMatch(JSON.stringify(preview), /"path":|"points":|"flights":/);
+    assert.deepEqual((await read()).input.command, before, "preview did not change the draft");
+    const same = await tools.draft_edit.call({ ...setup, draftId: first.draftId });
+    assert.equal(same.hash, first.hash, "the repeated edit keeps the command hash");
+    await assert.rejects(tools.stage_encounter.call(preview.options[0].next.arguments),
+      error => error.issues?.[0]?.code === "ENCOUNTER_STALE");
+    const reviewed = await tools.preview_encounter.call(bound);
+    const next = reviewed.options[0].next;
+    assert.equal(next.tool, "stage_encounter");
+    await assert.rejects(tools.stage_encounter.call({ ...next.arguments, flight: { mode: "coast" } }), { code: "INVALID_COMMAND" });
+    const staged = await tools.stage_encounter.call(next.arguments);
+    assert.equal(staged.sealed, false);
+    assert.equal(staged.validationRequired, true);
+    const after = (await read()).input.command;
+    const flight = after.groups.find(group => group.shipIds.includes(f.lead)).flight;
+    assert.equal(flight.mode, "sequence");
+    assert.equal(flight.captainFlightLock, undefined);
+    assert.ok(f.calls.length > 0 && f.calls.every(call => call.action === "preview"));
+    assert.ok(f.calls.some(call => isDeepStrictEqual(call.command, after)),
+      "staged command used the exact flight from an ordinary preview");
+    assert.deepEqual(after, { ...before, groups: before.groups.map(group => group.shipIds.includes(f.lead) ? { ...group, flight } : group) });
+    await assert.rejects(tools.stage_encounter.call(next.arguments), error => error.issues?.[0]?.code === "ENCOUNTER_STALE");
+    await assert.rejects(tools.seal_draft.call({ draftId: staged.draftId, snapshotId }),
+      error => error.issues?.[0]?.code === "DRAFT_NOT_VALIDATED");
+    assert.equal((await tools.validate_draft.call(staged.next.arguments)).valid, true);
+    await tools.seal_draft.call({ draftId: staged.draftId, snapshotId });
+    return {};
+  });
+  assert.equal(result.phase, "waiting", JSON.stringify(result.lastError));
+  assert.deepEqual(f.calls.filter(call => call.action !== "preview").map(call => call.action), ["validate", "orders"]);
+});
+test("encounter rejects other sides' hulls and active or drafted captain flight locks", async t => {
+  const f = await encounterController(t, { locked: true });
+  const result = await f.step(async ({ tools }) => {
+    const { snapshotId } = await tools.situation.call({});
+    const preview = intent => tools.preview_encounter.call({ snapshotId, intent });
+    await assert.rejects(preview({ ...f.intent, groups: [{ ...f.intent.groups[0], shipIds: ["b-1"] }] }), { code: "INVALID_COMMAND" });
+    await assert.rejects(preview({ ...f.intent, groups: [f.intent.groups[0], f.intent.groups[0]] }), /one encounter slot/);
+    await assert.rejects(preview(f.intent), error => error.issues?.[0]?.code === "ENCOUNTER_CAPTAIN_LOCK");
+    const { draftId } = await tools.draft_edit.call({ snapshotId, shipId: f.wing,
+      patch: { flight: { mode: "burn", heading: 0, power: .1, duration: 60, captainFlightLock: "until-pass" } } });
+    await assert.rejects(tools.preview_encounter.call({ snapshotId, draftId, intent: { ...f.intent,
+      groups: [{ ...f.intent.groups[0], shipIds: [f.wing] }] } }), error => error.issues?.[0]?.code === "ENCOUNTER_CAPTAIN_LOCK");
+    const { input } = await tools.read_draft.call({ draftId, facet: "input" });
+    assert.equal(input.command.groups[0].flight.captainFlightLock, "until-pass");
+    return {};
+  });
+  assert.equal(result.lastError?.code, "PLAYER_INCOMPLETE", JSON.stringify(result.lastError));
+  assert.deepEqual(f.calls, []);
+});
 test("ordinary and experiment commanders receive optional strategy in both gameplay phases", async t => {
   const S = require("../system-model.js");
   for (const experiment of [false, true]) {
