@@ -1086,7 +1086,7 @@
   function fleetContactRow(view, group, full = false, weaponLimit = 4) {
     const exact = contactRow(view, group.representative);
     const row = full ? exact : pick(exact, ["kind", "layer", "epoch", "stateEpoch", "measurementEpoch", "age", "exposureAt", "receivedAt", "deliveredAt",
-      "x", "y", "vx", "vy", "positionSigma", "velocitySigma", "wedge", "evidenceAge", "stale", "sweptClear", "pinnedBy", "motion", "weaponEvidence", "bands"]);
+      "x", "y", "vx", "vy", "positionSigma", "velocitySigma", "wedge", "siteRay", "evidenceAge", "stale", "sweptClear", "pinnedBy", "motion", "weaponEvidence", "bands"]);
     if (exact.crossFix) Object.assign(row, { crossFix: exact.crossFix, provenance: exact.provenance });
     delete row.weaponEvidence;
     const fireControl = view.own.filter(s => s.alive !== false &&
@@ -1204,6 +1204,7 @@
     const ageRanges = group.reports.map(r => r.ageRangeSeconds).filter(Boolean);
     return compactNumbers({ id: best.id, kind: c.kind, layer: c.layer ?? 0, status: best.status,
       evidenceAgeSeconds: best.evidenceAge, observedAt: measurementEpoch(c) ?? null,
+      ...bearingSiteCue(view, c),
       estimate: c.kind === "bearing" ? { originX: c.receiverX ?? c.originX ?? null, originY: c.receiverY ?? c.originY ?? null } :
         { ...pick(c, ["x", "y", "vx", "vy"]), at: c.stateEpoch ?? c.epoch ?? null, model: "delivered-CV-estimate-not-fused" },
       uncertainty: c.kind === "bearing" ? { bearingRad: c.bearing ?? c.angle ?? null,
@@ -2671,6 +2672,27 @@
     return { present, weak, notDetected, ...(notDetected.length ? { upperBound } : {}),
       epoch, ageSeconds: finite(epoch) ? view.time - epoch : null };
   }
+  function bearingSiteCue(view, c, bodyPose = hooks.system?.bodyPose) {
+    if (c.kind !== "bearing" || c.layer !== 0 || !view.publicRelicSites?.length || c.stale ||
+        c.sweptClear || c.retiredAt != null || c.mergedInto || c.supersededBy || Targeting.expired(c, view.time)) return;
+    const at = measurementEpoch(c), angle = c.bearing ?? c.angle;
+    const x = c.receiverX ?? c.originX, y = c.receiverY ?? c.originY;
+    if (![at, angle, x, y, c.deliveredAt, view.time, view.rules?.captureAltitude].every(finite) ||
+        at > view.time || c.deliveredAt > view.time) return;
+    const dx = Math.cos(angle), dy = Math.sin(angle), sites = [];
+    for (const { bodyId } of view.publicRelicSites) {
+      const body = view.bodies.find(b => b.id === bodyId);
+      if (!body || !finite(body.radius)) continue;
+      const p = at === view.time ? body : body.parentId && bodyPose?.(view.bodies, bodyId, at);
+      if (!p || !finite(p.x) || !finite(p.y)) continue;
+      const rx = p.x - x, ry = p.y - y, radius = body.radius + view.rules.captureAltitude;
+      // A receiver inside the shell sees an intersection in every direction.
+      if (rx * dx + ry * dy <= 0 || Math.hypot(rx, ry) <= radius) continue;
+      const miss = Math.abs(rx * dy - ry * dx);
+      if (miss <= radius) sites.push({ bodyId, centerMissKm: Math.round(miss) });
+    }
+    if (sites.length) return { siteRay: { at, sites, basis: "Ray crosses public capture zone; no range or occupancy inferred." } };
+  }
   function contactRow(view, c) {
     const row = pick(c, ["id", "kind", "bodyId", "evidenceId", "layer", "epoch", "exposureAt", "receivedAt", "deliveredAt", "x", "y", "vx", "vy",
       "positionSigma", "velocitySigma", "covariance", "positionCovariance", "velocityCovariance",
@@ -2690,6 +2712,7 @@
     Object.assign(row, { age: contactAge(view, c), measurementEpoch: measurementEpoch(c) ?? null,
       stateEpoch: c.stateEpoch ?? c.epoch ?? null });
     if (c.kind === "bearing" || !finite(c.x) || !finite(c.y)) {
+      Object.assign(row, bearingSiteCue(view, c));
       row.wedge = { origin: { x: c.receiverX ?? c.originX ?? c.x, y: c.receiverY ?? c.originY ?? c.y }, direction: c.bearing ?? c.angle,
         uncertainty: c.sigma ?? c.bearingSigma, range: null };
     }
@@ -3240,7 +3263,7 @@
     fixedArcs, fixes, fleetContactRow, fleetPicture, flightFeasibility, flightStatus, formationBrief, friendlyOcclusion,
     geometry, groupedEvents, groupedEvidenceMeaning, hasRangedPosition, hitConfirmation, holdStatus, hullCrisis, idleHulls, idleOutbound,
     interruptBrief, kindFacets, kinds, laserIntents, laserTargeting, lineOfFireReasons, matchesContact,
-    measurementChannel, measurementEpoch, minimumCommanderWindow, mission, noEffectiveOrders, nominalCoverage,
+    bearingSiteCue, measurementChannel, measurementEpoch, minimumCommanderWindow, mission, noEffectiveOrders, nominalCoverage,
     objectiveClock, objectiveWarning, orderLifecycle, originalContacts, passOf, pick, planningQuestion, planningWindow,
     projectedCrossFix, publicGeometry, publicRoutes, receiverFacets, receiverKinds, receiverFormationBrief, receiverHoldsContact, rejectionFamily,
     rejectionHints, rejectionSummary, reserveReviewWarning, resolveReceiverContact, resources, rounded,
@@ -3267,7 +3290,7 @@
     updatePlanningMemory, planningQuestion, orderLifecycle, nominalCoverage, fleetContacts, contactAge, contactPins,
     captainBriefings,
     laserIntents, fireGateView, routeExposure, strikeDefensiveExposure, routeSafety, routeThreatSummary,
-    trackPicture, stationCaptureStatus, unsealedDecision,
+    bearingSiteCue, trackPicture, stationCaptureStatus, unsealedDecision,
     orderStatus, situationSummary, outcomeSummary, ownStrikeExecution, isStrikeExecutionReceipt,
     activeStrikeSlotReview, decisionSituation, decisionBriefing, decisionTurnBrief, materialReview,
     firstPlanningGaps, compactCommitment, previewObjective, officerFailureDecision,

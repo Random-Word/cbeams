@@ -1643,6 +1643,7 @@ function unrangedEvidence(view) {
         const bearingObserverId = c.measurement?.originReceiverId ?? c.sensorSourceId ??
           c.measurement?.sourceId ?? c.sourceId ?? c.origin?.observerId ?? receiverId;
         return { id: g.id, receiverId, contactId: c.id, layer: c.layer ?? 0,
+          ...ctx.bearingSiteCue(view, c),
           ...(bearingObserverId !== receiverId ? { bearingObserverId } : {}),
           bearing: ctx.finite(bearing) ? Math.round(bearing * 1000) / 1000 : null,
           sigma: ctx.finite(c.bearingSigma) ? Math.round(c.bearingSigma * 1000) / 1000 : null,
