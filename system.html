@@ -84,90 +84,12 @@
     <button type="button" data-close-dialog class="dialog-close" aria-label="Close new game"></button>
   </header>
   <form id="newGameForm" novalidate>
+    <h3>Opponent</h3>
     <div class="setup-row">
-      <label for="pointsBudget">Fleet points</label>
-      <div>
-      <div class="setup-range">
-        <input id="pointsBudgetRange" type="range" min="25" max="300" step="5" value="125" aria-label="Points per player slider">
-        <input id="pointsBudget" type="number" min="25" max="300" step="5" value="125" required autofocus aria-describedby="pointsBudgetError">
-        <span>pts</span>
-      </div>
-      <small id="pointsBudgetError" class="setup-field-error" role="alert" hidden></small>
-      <a id="budgetSplit" class="setup-budget-split" href="/spec.html#fleet-setup" target="_blank" rel="noopener" data-tip="The editable starting template spends the full allowance. Both players receive the same budget."></a>
-      </div>
-    </div>
-    <div class="setup-row">
-      <span id="relicChoicesLabel">Relics</span>
-          <div id="relicChoices" class="setup-segments" role="radiogroup" aria-labelledby="relicChoicesLabel">
-            <label><input type="radio" name="setupRelics" value="1"><span>1</span></label>
-            <label><input type="radio" name="setupRelics" value="2"><span>2</span></label>
-            <label><input type="radio" name="setupRelics" value="3" checked><span>3</span></label>
-          </div><input id="relicCount" type="hidden" value="3">
-    </div>
-    <div class="setup-row">
-      <span id="extractionChoicesLabel">To win</span>
-          <div id="extractionChoices" class="setup-segments" role="radiogroup" aria-labelledby="extractionChoicesLabel">
-            <label><input type="radio" name="setupExtractions" value="1"><span>1</span></label>
-            <label><input type="radio" name="setupExtractions" value="2" checked><span>2</span></label>
-            <label><input type="radio" name="setupExtractions" value="3"><span>3</span></label>
-          </div><input id="victoryTarget" type="hidden" value="2">
-    </div>
-    <div class="setup-row">
-      <div class="setup-field-heading"><label for="executionWindow">Turn length</label>
-        <a id="windowDetails" href="/spec.html#match-settings" target="_blank" rel="noopener" class="setup-info" aria-label="Turn length help">
-          <svg class="glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M9 9C9 5 16 6 15 10L12 13M12 16v1"/></svg>
-        </a>
-      </div>
-      <div>
-      <div class="setup-range">
-        <input id="executionWindowRange" type="range" max="60" step="0.5" value="15" aria-label="Turn length slider in minutes">
-        <input id="executionWindow" type="number" max="60" step="0.5" value="15" required aria-label="Turn length in minutes" aria-describedby="executionWindowError">
-        <span>min</span>
-      </div>
-      <small id="executionWindowError" class="setup-field-error" role="alert" hidden></small>
-      </div>
-    </div>
-    <div class="setup-row">
-      <label for="objectiveVisibility">Relic sites</label>
-      <select id="objectiveVisibility" data-tip="Public starting sites qualify for capture without survey. They do not reveal current occupancy, opposing hulls or mobile cargo."><option value="public-v1">Public</option><option value="hidden-v1">Hidden</option></select>
-    </div>
-    <div class="setup-row">
-      <span id="gameTimeLimitLabel">Game time limit</span>
-      <div>
-        <div id="gameTimeLimitChoices" class="setup-segments" role="radiogroup" aria-labelledby="gameTimeLimitLabel" data-tip="Simulated time. At the limit: extractions, then materiel destroyed in purchase points (warheads 0), else draw.">
-          <label><input type="radio" name="setupTimeLimit" value="" checked><span>None</span></label>
-          <label><input type="radio" name="setupTimeLimit" value="1350"><span>22.5 min</span></label>
-          <label hidden><input type="radio" name="setupTimeLimit" value="4500"><span>75 min</span></label>
-          <label><input type="radio" name="setupTimeLimit" value="21600"><span>6 h</span></label>
-          <label><input type="radio" name="setupTimeLimit" value="43200"><span>12 h</span></label>
-          <label><input type="radio" name="setupTimeLimit" value="86400"><span>24 h</span></label>
-          <label><input type="radio" name="setupTimeLimit" value="172800"><span>48 h</span></label>
-        </div><input id="gameTimeLimit" type="hidden" value="">
-        <small id="gameTimeLimitError" class="setup-field-error" role="alert" hidden></small>
-      </div>
-    </div>
-    <div class="setup-row">
-      <span id="planningClockLabel">Planning clock</span>
-      <div>
-        <div id="planningClockChoices" class="setup-segments" role="radiogroup" aria-labelledby="planningClockLabel" data-tip="Wall-clock thinking bank per side, separate from simulated time. It runs only while your planning decision is unsealed; each new planning boundary adds the increment. At 0, standing orders continue for every hull and unsealed drafts are discarded; not a loss. Deployment is untimed.">
-          <label><input type="radio" name="setupPlanningClock" value="" checked><span>Untimed</span></label>
-          <label><input type="radio" name="setupPlanningClock" value="standard"><span>Standard 45m+90s</span></label>
-          <label><input type="radio" name="setupPlanningClock" value="rapid"><span>Rapid 20m+45s</span></label>
-          <label><input type="radio" name="setupPlanningClock" value="custom"><span>Custom</span></label>
-        </div><input id="planningClock" type="hidden" value="">
-        <div id="planningClockCustom" class="setup-clock-custom" hidden>
-          <input id="clockInitialMinutes" type="number" min="1" max="1440" step="1" value="45" aria-label="Initial planning bank in minutes" aria-describedby="clockInitialMinutesError"><span>min +</span>
-          <input id="clockIncrementSeconds" type="number" min="0" max="3600" step="1" value="90" aria-label="Planning clock increment per boundary in seconds" aria-describedby="clockIncrementSecondsError"><span>s</span>
-        </div>
-        <small id="clockInitialMinutesError" class="setup-field-error" role="alert" hidden></small>
-        <small id="clockIncrementSecondsError" class="setup-field-error" role="alert" hidden></small>
-      </div>
-    </div>
-    <div class="setup-row">
-      <label for="opponent">Opponent</label>
+      <label for="opponent">Play against</label>
       <div><select id="opponent" aria-describedby="opponentError">
         <option value="external">Human</option>
-        <option value="ai" disabled data-tip="Checking the server's AI runtime and credentials.">AI commander</option>
+        <option value="ai" disabled data-tip="Checking AI availability…">AI commander</option>
       </select>
       <small id="opponentError" class="setup-field-error" role="alert" hidden></small>
       </div>
@@ -183,6 +105,90 @@
         </select>
         <span id="opponentDifficultyReason" hidden>Only for AI commander.</span>
         <small id="opponentDifficultyError" class="setup-field-error" role="alert" hidden></small>
+      </div>
+    </div>
+    <h3>Fleet and objectives</h3>
+    <div class="setup-row">
+      <div class="setup-field-heading">
+        <label for="pointsBudget">Fleet budget</label>
+        <a id="budgetSplit" class="setup-info" href="/spec.html#fleet-setup" target="_blank" rel="noopener"></a>
+      </div>
+      <div>
+      <div class="setup-range">
+        <input id="pointsBudgetRange" type="range" min="25" max="300" step="5" value="125" aria-label="Points per player slider">
+        <input id="pointsBudget" type="number" min="25" max="300" step="5" value="125" required aria-describedby="pointsBudgetError">
+        <span>pts</span>
+      </div>
+      <small id="pointsBudgetError" class="setup-field-error" role="alert" hidden></small>
+      </div>
+    </div>
+    <div class="setup-row">
+      <span id="extractionChoicesLabel">Extraction goal</span>
+      <div class="setup-objective">
+        <div id="extractionChoices" class="setup-segments" role="radiogroup" aria-labelledby="extractionChoicesLabel">
+          <label><input type="radio" name="setupExtractions" value="1"><span>1</span></label>
+          <label><input type="radio" name="setupExtractions" value="2" checked><span>2</span></label>
+          <label><input type="radio" name="setupExtractions" value="3"><span>3</span></label>
+        </div><input id="victoryTarget" type="hidden" value="2">
+        of
+        <div id="relicChoices" class="setup-segments" role="radiogroup" aria-labelledby="relicChoicesLabel">
+          <label><input type="radio" name="setupRelics" value="1"><span>1</span></label>
+          <label><input type="radio" name="setupRelics" value="2"><span>2</span></label>
+          <label><input type="radio" name="setupRelics" value="3" checked><span>3</span></label>
+        </div><input id="relicCount" type="hidden" value="3">
+        <span id="relicChoicesLabel">relics</span>
+      </div>
+    </div>
+    <div class="setup-row">
+      <label for="objectiveVisibility">Starting sites</label>
+      <select id="objectiveVisibility" data-tip="Public starting sites qualify for capture without survey. They do not reveal current occupancy, opposing hulls or mobile cargo."><option value="public-v1">Public</option><option value="hidden-v1">Hidden</option></select>
+    </div>
+    <h3>Simulation</h3>
+    <div class="setup-row">
+      <div class="setup-field-heading"><label for="executionWindow">Maximum turn</label>
+        <a id="windowDetails" href="/spec.html#match-settings" target="_blank" rel="noopener" class="setup-info" aria-label="Turn length help">
+          <svg class="glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M9 9C9 5 16 6 15 10L12 13M12 16v1"/></svg>
+        </a>
+      </div>
+      <div>
+      <div class="setup-range">
+        <input id="executionWindowRange" type="range" max="60" step="0.5" value="15" aria-label="Turn length slider in minutes">
+        <input id="executionWindow" type="number" max="60" step="0.5" value="15" required aria-label="Turn length in minutes" aria-describedby="executionWindowError">
+        <span>min</span>
+      </div>
+      <small id="executionWindowError" class="setup-field-error" role="alert" hidden></small>
+      </div>
+    </div>
+    <div class="setup-row">
+      <span id="gameTimeLimitLabel">Match limit</span>
+      <div>
+        <div id="gameTimeLimitChoices" class="setup-segments" role="radiogroup" aria-labelledby="gameTimeLimitLabel" data-tip="Simulated time. At the limit: extractions, then materiel destroyed in purchase points (warheads 0), else draw.">
+          <label><input type="radio" name="setupTimeLimit" value="" checked><span>None</span></label>
+          <label><input type="radio" name="setupTimeLimit" value="1350"><span>22.5 min</span></label>
+          <label hidden><input type="radio" name="setupTimeLimit" value="4500"><span>75 min</span></label>
+          <label><input type="radio" name="setupTimeLimit" value="21600"><span>6 h</span></label>
+          <label><input type="radio" name="setupTimeLimit" value="43200"><span>12 h</span></label>
+          <label><input type="radio" name="setupTimeLimit" value="86400"><span>24 h</span></label>
+          <label><input type="radio" name="setupTimeLimit" value="172800"><span>48 h</span></label>
+        </div><input id="gameTimeLimit" type="hidden" value="">
+        <small id="gameTimeLimitError" class="setup-field-error" role="alert" hidden></small>
+      </div>
+    </div>
+    <div class="setup-row setup-clock">
+      <span id="planningClockLabel"><svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.85" fill="none" aria-hidden="true"><path d="M3 13A9 9 0 1 0 21 13A9 9 0 1 0 3 13 M9 1H15M12 5V13L17 15"/></svg>Planning clock <span>/ real time</span></span>
+      <div>
+        <div id="planningClockChoices" class="setup-segments" role="radiogroup" aria-labelledby="planningClockLabel" data-tip="Wall-clock thinking bank per side, separate from simulated time. It runs only while your planning decision is unsealed; each new planning boundary adds the increment. At 0, standing orders continue for every hull and unsealed drafts are discarded; not a loss. Deployment is untimed.">
+          <label><input type="radio" name="setupPlanningClock" value="" checked><span>Untimed</span></label>
+          <label><input type="radio" name="setupPlanningClock" value="standard"><span>Standard 45m+90s</span></label>
+          <label><input type="radio" name="setupPlanningClock" value="rapid"><span>Rapid 20m+45s</span></label>
+          <label><input type="radio" name="setupPlanningClock" value="custom"><span>Custom</span></label>
+        </div><input id="planningClock" type="hidden" value="">
+        <div id="planningClockCustom" class="setup-clock-custom" hidden>
+          <input id="clockInitialMinutes" type="number" min="1" max="1440" step="1" value="45" aria-label="Initial planning bank in minutes" aria-describedby="clockInitialMinutesError"><span>min +</span>
+          <input id="clockIncrementSeconds" type="number" min="0" max="3600" step="1" value="90" aria-label="Planning clock increment per boundary in seconds" aria-describedby="clockIncrementSecondsError"><span>s</span>
+        </div>
+        <small id="clockInitialMinutesError" class="setup-field-error" role="alert" hidden></small>
+        <small id="clockIncrementSecondsError" class="setup-field-error" role="alert" hidden></small>
       </div>
     </div>
     <details id="setupAdvanced" class="setup-advanced">
@@ -209,9 +215,9 @@
     <footer class="dialog-footer setup-footer">
       <div class="dialog-action-group">
         <button type="button" class="text-button dialog-ghost" data-close-dialog aria-label="Cancel new game">Cancel</button>
-        <button type="button" class="dialog-ghost" id="newInviteMatch" data-tip="Start this match and generate a one-time Player B invite link.">Invite friend</button>
+        <button type="button" class="dialog-ghost" id="newInviteMatch">Invite friend</button>
       </div>
-      <button class="dialog-primary" id="newMatch" type="submit">Start game</button>
+      <button class="dialog-primary" id="newMatch" type="submit">Start game<svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" aria-hidden="true"><path d="M9 4L17 12L9 20"/></svg></button>
     </footer>
   </form>
 </dialog>
@@ -226,7 +232,8 @@
   </section>
   <form id="joinInviteForm" class="match-section">
     <label for="joinInviteInput">Join by invite link</label>
-    <input id="joinInviteInput" type="text" placeholder="Paste invite link" autocomplete="off" spellcheck="false" maxlength="1024" required>
+    <input id="joinInviteInput" type="text" placeholder="Paste invite link" autocomplete="off" spellcheck="false" maxlength="1024" required autofocus>
+    <button id="joinInviteBtn" class="primary dialog-primary" type="submit">Join</button>
   </form>
   <p id="loadGameError" class="setup-error" role="alert" hidden></p>
   <footer class="dialog-footer">
@@ -235,7 +242,6 @@
       <button id="saveOwnCredential" class="dialog-ghost" type="button" hidden>Save my credential</button>
     </div>
     <input id="credentialFile" type="file" accept="application/json,.json" hidden>
-    <button id="joinInviteBtn" class="primary dialog-primary" type="submit" form="joinInviteForm">Join</button>
   </footer>
 </dialog>
 <dialog id="inviteDialog" class="instrument-dialog match-dialog" aria-labelledby="inviteTitle">
@@ -243,7 +249,7 @@
     <h2 id="inviteTitle">Invite Player B</h2>
     <button type="button" data-close-dialog class="dialog-close" aria-label="Close Player B invite"></button>
   </header>
-  <output id="inviteStatus" role="status"></output>
+  <div class="invite-state"><output id="inviteStatus" role="status"></output><time id="inviteExpiry" hidden></time></div>
   <input id="inviteUrlField" class="match-url" aria-label="Player B invite link" type="text" readonly hidden>
   <p id="inviteError" class="setup-error" role="alert" hidden></p>
   <footer class="dialog-footer">
@@ -251,7 +257,7 @@
       <button type="button" class="text-button dialog-ghost" data-close-dialog>Done</button>
       <button id="regenerateInviteBtn" class="dialog-ghost" type="button">Regenerate link</button>
     </div>
-    <button id="copyInviteDialogBtn" class="primary dialog-primary" type="button">Copy invite link</button>
+    <button id="copyInviteDialogBtn" class="primary dialog-primary" type="button" aria-live="polite">Copy invite link</button>
   </footer>
 </dialog>
 <dialog id="displayDialog" class="instrument-dialog" aria-labelledby="settingsTitle">
@@ -317,10 +323,10 @@
   <span id="phaseReadout"></span><span id="timeLimitCountdown" tabindex="0" hidden><svg class="glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></svg><span id="timeLimitRemaining"></span></span><button id="aiOpponentStatus" type="button" hidden></button>
   <div id="timeLimitOutcome" hidden></div>
   <div id="postMatchActions" role="group" aria-label="Match actions" hidden>
-    <button id="postMatchMainMenu" class="primary" type="button">Main menu</button>
+    <a id="postMatchReplay">Watch replay</a>
+    <button id="postMatchMainMenu" type="button">Main menu</button>
     <button id="postMatchNextTutorial" type="button" hidden>Next simulation</button>
     <button id="postMatchRestartTutorial" type="button" hidden>Restart simulation</button>
-    <a id="postMatchReplay">Watch replay</a>
   </div>
 </div>
 <div id="error" role="alert" data-hud-obstacle hidden><div id="incidentChips" class="incident-chips" hidden></div><details id="errorDetails" class="error-details" open><summary id="errorDetailsSummary"></summary><span id="errorMessage"></span></details></div>
@@ -331,14 +337,38 @@
     <button id="courseClose" type="button" class="icon-button" aria-label="Cancel route preview"></button>
   </div>
   <div id="courseChoices" hidden>
-    <div class="course-columns"><span id="courseExits"></span><span>Gates</span><span id="courseETA"></span><span id="courseMetric"></span></div>
+    <div class="course-columns"><span id="courseExits"></span><span>Gates</span><span id="courseETA"></span><span id="courseMetric"></span><span class="course-result">Last goal · gap</span></div>
     <div id="courseOptions" role="radiogroup" aria-label="Public gateway routes"></div>
+    <section id="courseWindows" hidden aria-label="Arrival windows">
+      <div id="courseLimits">
+        <button type="button" id="courseFleet" aria-pressed="true">Whole fleet</button>
+        <button type="button" id="courseGroups" aria-pressed="false">By group</button>
+        <label>Maximum gap <input id="courseLimit" type="number" min="0" step="1" value="60"> s</label>
+      </div>
+      <div id="courseLanes"></div>
+      <div id="courseGap" role="status"></div>
+    </section>
+    <div id="courseHead" hidden><span>Hull</span><span>Group</span><span>km/s²</span><span>Transit est.</span><span>Orbit goal</span><span>Task</span></div>
     <div id="courseShips"></div>
   </div>
+  <section id="courseChart" hidden aria-label="Course forecast">
+    <div class="course-line"><strong id="courseClock"></strong>
+      <button type="button" id="courseSystem" aria-pressed="true">System</button>
+      <button type="button" id="courseLocal" aria-pressed="false">Local</button>
+    </div>
+    <canvas width="1000" height="600" id="courseMap" role="img" aria-label="Forecast paths and public orbital positions"></canvas>
+    <input type="range" id="courseScrub" min="0" step="any" aria-label="Forecast time">
+    <div class="course-line"><span id="coursePlace"></span>
+      <button type="button" id="courseNow">Now</button>
+      <button type="button" id="courseLast">Last arrival</button>
+      <button type="button" id="courseRetry" hidden>Retry forecast</button>
+    </div>
+  </section>
   <div id="courseExcluded"></div>
   <div id="courseStatus" role="status"></div>
   <footer class="dialog-footer">
     <button id="courseCancel" type="button" class="dialog-ghost">Cancel</button>
+    <button id="courseCoordinate" type="button" aria-expanded="false" aria-controls="courseChart" data-tip="Compare orbit goals with a physical flight forecast. Grouping and gap checks do not retime orders." hidden>Coordinate</button>
     <button id="courseStage" type="button" class="dialog-primary">Stage flights</button>
   </footer>
 </dialog>
@@ -353,11 +383,12 @@
 <main>
   <aside class="planner" data-hud-obstacle>
     <section id="deployment" hidden>
-      <div class="instrument-heading"><h2>Assemble</h2><p id="budget" class="budget-readout"></p>
+      <div class="instrument-heading"><h2>Assemble</h2><p id="budget" class="budget-readout" aria-describedby="budgetBalance"></p>
         <div class="assembly-history"><button id="undoFleet" aria-label="Undo assembly"></button><button id="redoFleet" aria-label="Redo assembly"></button></div></div>
-      <div id="deploymentBudgetWarning" class="assembly-budget-warning" hidden><button id="refundExcess" type="button">Choose modules to refund…</button></div>
       <div class="assembly-option-row">
         <select id="assemblyDoctrine" aria-label="Load fleet doctrine"><option value="">Fleet doctrine…</option></select>
+        <output id="budgetBalance"></output>
+        <div id="deploymentBudgetWarning" class="assembly-budget-warning" hidden><button id="refundExcess" type="button" aria-label="Choose modules to refund…" data-tip="Choose modules to refund">Refund…</button></div>
       </div>
       <div id="fleetBuilder"></div>
       <div id="fleetDetails"></div>
@@ -734,7 +765,10 @@
       <label id="markerFuseField" hidden>Fuse (km)<input id="markerFuse" type="number" min="1" max="12" step="1" placeholder="Auto"></label>
       <span id="targetParameterStatus" class="target-param-status" role="status"></span>
     </div>
-    <span id="relicSummary" class="map-evidence" data-hud-obstacle></span>
+    <span id="relicSummary" class="map-evidence" data-hud-obstacle>
+      <span id="relicReadout"></span>
+      <button id="layerSites" type="button" class="public-sites" aria-haspopup="menu" hidden></button>
+    </span>
     <div id="objectiveInstrument" data-hud-obstacle><button id="objectiveScore" class="objective-score" data-open-dialog="evidenceDialog" hidden aria-label="Relic extraction score"></button><button id="focusRelic" type="button" data-tip-avoid="[data-hud-obstacle]" hidden>Focus relic fix</button></div>
     <div id="extractionAlert" class="extraction-alert" role="status" data-hud-obstacle hidden></div>
     <button id="vectorReadout" class="vector-readout" aria-controls="vectorDialog" aria-expanded="false" data-hud-obstacle hidden></button>
@@ -760,6 +794,7 @@
     <div id="contactBands" class="contact-bands" role="group" hidden></div>
     <canvas id="map" tabindex="-1" aria-label="Orbital map. Click to select; double-click to focus. Wheel/trackpad to zoom. F fits selection; Home fits system; arrows pan."></canvas>
     <div id="shipCommandCallout" data-hud-obstacle hidden>
+    <button id="shipSites" type="button" class="public-sites" aria-haspopup="menu" data-hud-obstacle hidden></button>
     <div id="shipCommandStrip" role="group" aria-label="Selected ship commands">
       <div class="ship-command-name">
         <span id="shipCommandState"></span>
@@ -780,7 +815,10 @@
       <button id="shipCaptain" class="ship-command-icon" type="button" aria-controls="planning"></button>
       <button id="shipExtract" type="button"></button>
       <button id="shipRevert" class="ship-command-icon" type="button"></button>
-      <div id="shipCommandHardware" class="selected-hardware" role="group" aria-label="Selected ship hardware" hidden></div>
+      <div class="ship-readout">
+        <div id="shipCommandHardware" class="selected-hardware" role="group" aria-label="Selected ship hardware" hidden></div>
+        <span id="shipDisposition"></span>
+      </div>
     </div>
       <div id="squadronCommands" role="group" aria-label="Squadron commands" hidden>
         <button id="squadronAction" type="button" aria-controls="squadronEditor" aria-haspopup="dialog" hidden></button>
@@ -854,14 +892,56 @@
     </section>
     <button id="undoRegroup" class="icon-button" aria-label="Undo regroup" hidden></button>
     <div id="intro" class="system-intro" aria-label="Start a game">
-      <div class="intro-command dialog-frame">
-        <header class="dialog-header"><h1>Cbeams · Relic Run</h1></header>
-        <button class="primary dialog-primary" data-open-dialog="scenarioDialog">New game</button>
-        <div class="dialog-footer intro-utilities">
-          <button class="dialog-ghost" data-open-dialog="loadGameDialog">Load game</button>
-          <button class="dialog-ghost" id="introTutorial" aria-haspopup="dialog" aria-controls="tutorialDialog" data-tip="Choose a tactical simulation">Tutorial</button>
-          <button class="dialog-ghost" data-open-dialog="displayDialog">Settings</button>
-        </div>
+      <div class="intro-chart">
+        <svg id="titleArt" viewBox="0 0 1920 1080" fill="none" aria-hidden="true">
+          <defs>
+            <clipPath id="titleDisc"><circle cx="1432" cy="516" r="329"/></clipPath>
+            <linearGradient id="titleLand" x1="0" y1="0" x2="1" y2=".7">
+              <stop stop-color="#85fbff"/><stop offset=".47" stop-color="#2994ac"/><stop offset="1" stop-color="#0b2b3e"/>
+            </linearGradient>
+          </defs>
+          <g stroke="#24617b">
+            <circle cx="1432" cy="516" r="407" opacity=".79"/>
+            <circle cx="1432" cy="516" r="526" opacity=".66" stroke-dasharray="2 9"/>
+            <circle cx="1432" cy="516" r="737" opacity=".53"/>
+            <circle cx="1432" cy="516" r="892" opacity=".4"/>
+          </g>
+          <path id="titleDegrees" stroke="#448699" opacity=".78"/>
+          <circle cx="1432" cy="516" r="329" stroke="#59cddc" stroke-width="1.5" fill="#05151f"/>
+          <g id="titleContours" clip-path="url(#titleDisc)" stroke="url(#titleLand)"></g>
+          <circle cx="1432" cy="516" r="336" stroke="#367483" opacity=".7"/>
+          <path d="M1102 514A330 330 0 0 1 1432 186" stroke="#a2feff" stroke-width="3"/>
+          <g id="titleBelt" fill="#478395"></g>
+          <circle cx="1019" cy="841" r="56" stroke="#ffbd38" opacity=".9" stroke-width="1.5" fill="#100f0e"/>
+          <g id="titleMoon" transform="translate(1019 841)" stroke="#ffbd38" stroke-opacity=".4" stroke-width=".8"></g>
+          <path d="M496 1120Q793 887 929 566T1202 180Q1296 113 1451 115" stroke="#00e5ff" stroke-width="2"/>
+          <path d="M1451 115Q1756 139 1837 466" stroke="#00e5ff" stroke-width="2" opacity=".9" stroke-dasharray="9 11"/>
+          <g transform="translate(897.13 635.56) rotate(26.28)" stroke="#050c12" stroke-width="6" paint-order="stroke" fill="#348aff">
+            <path d="M0 -15L9 11L0 6L-9 11Z" fill="#99fbff"/>
+            <path transform="translate(-40 61)" d="M0 -15L9 11L0 6L-9 11Z"/>
+            <path transform="translate(40 61)" d="M0 -15L9 11L0 6L-9 11Z"/>
+            <path d="M-43 78V109 M-37 78V97 M37 78V109 M43 78V97" stroke="#409aff" stroke-width="1.4" opacity=".84"/>
+          </g>
+          <g transform="translate(1451 115)" stroke="#c5a6ff">
+            <circle r="35" opacity=".5"/><circle r="24" opacity=".8"/>
+            <path d="M0 -16L16 0L0 16L-16 0Z" stroke-width="3" fill="#14182f"/>
+            <circle r="4" fill="#c5a6ff" stroke="none"/>
+            <path d="M0 36V61M-36 0H-73M36 0H73M0 -36V-61" stroke-width="1.5"/>
+          </g>
+          <circle cx="1837" cy="466" r="4" fill="#00e5ff"/>
+          <g transform="translate(225 299)" stroke="#d4f9ff" stroke-width="8" stroke-linejoin="bevel">
+            <path d="M63 5H18L5 18V58L18 71H63 M91 5H141L151 15V28L141 38H91V71H141L151 61V48L141 38M91 5V31 M244 5H184V71H244 M184 38H231 M270 74L302 5H311L343 74 M284 48H329 M371 74V5L405 48L439 5V74 M538 5H481L471 15V28L481 38H527L537 48V61L527 71H471"/>
+            <path stroke="#00e5ff" stroke-width="3" d="M-55 38H43 M546 38H631"/>
+          </g>
+        </svg>
+        <h1 aria-label="Cbeams · Relic Run">Relic Run</h1>
+        <nav class="intro-command" aria-label="Main menu">
+          <button class="primary dialog-primary" data-open-dialog="scenarioDialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 20H8Q12 20 12 16V10Q12 6 16 6H22 M17 1L22 6L17 11 M4 17V23"/></svg>New game<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4L17 12L9 20"/></svg></button>
+          <button data-open-dialog="loadGameDialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3H15L20 8V21H5Z M15 3V8H20 M8 11H16 M8 15H16 M8 18H13"/></svg>Load game</button>
+          <button id="introTutorial" aria-haspopup="dialog" aria-controls="tutorialDialog" data-tip="Choose a tactical simulation"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 16H8V22H2Z M8 16L20 4 M11 4H20V13"/></svg>Tutorial</button>
+          <a href="/replays.html"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3L21 12L7 21Z"/></svg>Replays</a>
+          <button data-open-dialog="displayDialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6H11M16 6H21M3 17H7M12 17H21M11 3H16V9H11ZM7 14H12V20H7Z"/></svg>Settings</button>
+        </nav>
       </div>
     </div>
     <div id="mapSelection" class="context-note"></div>
@@ -880,7 +960,9 @@
     <p data-ordinary-objective-only>Arrive in layer 2 at 240 local km/s by default. Drag the approach-vector tip or open its precision annotation to choose shared 0-600 speed and course. Momentum versus steering margin is your choice. Explicitly ascend through a 2→1 junction, then a 1→0 junction; bodies and excavation exist only in layer 0. Junctions accept high-speed swept crossings without docking or a braking tax, preserving local velocity. Fold-boundary excursions are warnings, not defeat or proof a junction is unreachable.</p>
     <p>Intercept context offers velocity match, earliest found range entrance and combat flyby. Fast/flyby do not require matching target velocity. Flyby seeks at least three scheduled laser cadence opportunities inside range; opportunities are not guaranteed legal shots or hits. Preview uses delivered constant-velocity evidence, not enemy truth. Standard retains its 12% floor and 8-second freshness; explicit Eliminate samples a designated enemy track's uncertainty region, even stale evidence, only for positive estimated harm. Lasers have no stored charge; firing may expose the ship, and stale-region fire is speculative. Pointing, shields, friendly safety and reach still apply. No route found within a bounded horizon is not universal impossibility.</p>
     <p>Before initial deployment, spend exactly the displayed allowance on any legal fleet. New games default to 125 points, configurable from 25 to 300 in steps of 5. The ordinary 125-point template is Armed Pathfinders; experimental public-relics-v1 uses Trident Assault. Templates are editable and fleet examples optional. Refunding modules blocks deployment until you spend the remainder or undo. Nothing is purchased automatically; losses during play create no refit obligation.</p>
-    <p data-public-only hidden>Public relic sites: genuine body sites are public at the start. Their hollow diamond markers and PUBLIC START labels never claim current occupancy, a pickup or an enemy route. Use Focus public starting sites to see them in layer 0. Select a ship, choose Acquire relic, then explicitly choose a body on the map or in Destination. Initial public knowledge qualifies capture without a survey; your own authenticated empty, secured or invalidated result still matters. Received current evidence remains separately labelled with its age.</p>
+    <p data-public-only hidden>Open <strong>Public sites</strong> beside a selected ship, in Orders or below the layers. Choose a body to inspect it in L0. A hollow diamond marks a public starting site, not current occupancy, a pickup or an enemy route. Public sites qualify for capture without a survey; your own empty, secured or invalidated results still apply.</p>
+    <p>With ships in folded space, right-click a body in L0 and choose <strong>Plot route here</strong> (P). The transit estimate omits braking. Open <strong>Coordinate</strong> to forecast the selected exit, inspect arrivals in the moving body’s frame and compare gaps across the fleet or within each group. Grouping does not retime ships. Escape restores the view. Nothing changes your orders until you stage a flight.</p>
+    <p><strong>Continue remaining</strong> keeps the standing orders and clocks of ships still awaiting a decision. It does not advance time. Review the changes and turn maximum above the bar, then use <strong>End Turn</strong> to seal. The turn can stop earlier. A seal locks your orders; it does not confirm a durable save.</p>
     <p data-time-limit-only hidden>The match ends at <span data-rule="simulatedTimeLimit"></span> simulated seconds unless the extraction target or concession ends it earlier. At the limit, extracted relics rank first, then purchase points of destroyed opposing non-warhead modules, including star and collision losses. Every warhead module scores zero, even if intercepted; destroyed non-warhead missile support counts. Exact ties draw. Opposing material totals are revealed only at the terminal outcome, never inferred from live contacts.</p>
     <p data-legacy-only>Legacy hidden sites: three physical relics occupy distinct planet-and-moon families. Public geometry does not reveal the hidden choices. Geographic diversity does not imply equal travel times. Survey weak candidates with sustained close, stacked or focused sensors; acquire an independently surveyed body.</p>
     <p data-ordinary-objective-only>First fleet to extract two wins. For individual extractions, the first does not end the match. Loaded capture modules score once at a layer-0 boundary crossing; multiple loaded modules may score together. Scored vessels stay in flight, cargo-free, without refit or respawn. Excavation takes <span data-rule="excavationDwell">3600</span> s shared persistent work plus <span data-rule="captureDwell">300</span> s uninterrupted final coupling in low orbit. Each operational capture module holds one cargo; extra modules add capacity, not excavation rate. For loose cargo, explicitly choose its independently delivered mobile track, not another body's fix.</p>
@@ -979,12 +1061,18 @@
       <p id="commitOrders" hidden></p>
     </section>
   </div>
-  <label class="commit-span-label"><svg class="glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="13" r="7"/><path d="M12 9v4l2 2M10 3h4m-2 0v3"/></svg><select id="duration" data-native aria-label="Maximum requested turn"></select><small id="cadenceNotice" class="sr-only" hidden></small></label>
+  <label class="commit-span-label"><span class="turn-maximum" aria-hidden="true">≤</span><select id="duration" data-native aria-label="Maximum requested turn"></select><small id="cadenceNotice" class="sr-only" hidden></small></label>
   <label id="continueLabel" class="commit-span-label" data-tip="Maximum quiet execution windows. Both sides must agree; significant changes stop continuation." hidden><span aria-hidden="true">×</span><select id="continueWindows" data-native aria-label="Maximum quiet execution windows">
     <option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="6">6</option>
   </select></label>
   <span id="planningClockReadout" class="planning-clock" role="timer" tabindex="0" hidden><svg class="glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 4h10M7 20h10M8 4c0 5 8 5 8 8s-8 3-8 8M16 4c0 5-8 5-8 8s8 3 8 8"/></svg><span id="planningClockFlag" class="planning-clock-flag" hidden></span><span id="planningClockValue"></span></span>
   <button id="roll" class="primary">End Turn</button>
+  <section id="turnReview" aria-labelledby="turnReviewTitle" data-hud-obstacle hidden>
+    <div><strong id="turnReviewTitle"></strong><span id="turnDisposition"></span></div>
+    <div id="turnChanges"></div>
+    <div><span id="turnCarry"></span><button type="button" id="turnAction" hidden></button></div>
+    <div class="turn-ceiling"><span>Turn maximum</span><span id="turnMaximum"></span></div>
+  </section>
 </footer>
 <div id="playbackBanner" data-hud-obstacle hidden>
   <span id="playbackNotice" class="playback-notice">PLAYBACK</span>

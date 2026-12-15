@@ -27,6 +27,8 @@ test("new-game setup supports keyboard cancellation, inline recovery, persisted 
       await page.screenshot({ path: path.join(process.env.RULES_SETUP_SHOTS, `setup-${name}.png`) });
     };
     await page.goto(url + "/system.html");
+    await page.evaluate(() => document.fonts.ready);
+    await shot("title");
     await page.locator('#intro [data-open-dialog="scenarioDialog"]').click();
     await page.mouse.move(400, 500);
     await page.locator("#scenarioDialog").waitFor({ state: "visible" });
@@ -46,27 +48,33 @@ test("new-game setup supports keyboard cancellation, inline recovery, persisted 
       rowOpacity: getComputedStyle(el.closest(".setup-row")).opacity,
       cursor: getComputedStyle(el).cursor
     }));
-    assert.deepEqual(style, { rowOpacity: "0.45", cursor: "not-allowed" }, "the entire unavailable row is dimmed");
+    assert.deepEqual(style, { rowOpacity: "0.5", cursor: "not-allowed" }, "the entire unavailable row is dimmed");
     assert.equal(await page.locator('#gameTimeLimitChoices input:checked').inputValue(), "");
-    assert.equal(await page.locator("#pointsBudget").evaluate(el => el === document.activeElement), true);
+    assert.equal(await page.evaluate(() => document.activeElement.id), "opponent-combobox");
     assert.equal(await page.isDisabled('#gameTimeLimitChoices input:checked'), false);
     assert.equal(await difficulty.getAttribute("aria-disabled"), "true");
     assert.equal(await page.isVisible("#gameTimeLimitChoices"), true);
     assert.equal(await difficulty.isVisible(), true);
     assert.equal(await page.locator("#scenarioDialog p:visible, #scenarioDialog small:visible").count(), 0);
-    assert.equal(await page.locator("#scenarioDialog h3").count(), 0);
+    assert.deepEqual(await page.locator("#scenarioDialog h3").allTextContents(), ["Opponent", "Fleet and objectives", "Simulation"]);
+    assert.match(await page.innerText("#planningClockLabel"), /real time/);
     assert.equal(await page.locator("#setupSummary").count(), 0);
     const visibleSentences = (await page.locator("#scenarioDialog").innerText()).match(/\S[^.!?\n]*[.!?](?=\s|$)/g) || [];
     assert.deepEqual(visibleSentences, [], "default setup has no explanatory sentences");
     const initial = await page.locator("#scenarioDialog").boundingBox();
-    assert.ok(initial.height < 650 && initial.width <= 660);
+    assert.ok(initial.height < 810 && initial.width <= 680);
+    assert.equal(await page.locator("#scenarioDialog").evaluate(el => el.scrollWidth > el.clientWidth), false);
+    const clockLabel = await page.locator("#planningClockLabel").boundingBox();
+    const clockOptions = await page.locator("#planningClockChoices").boundingBox();
+    assert.ok(clockLabel.height <= clockOptions.height && clockLabel.x + clockLabel.width < clockOptions.x,
+      "the real-time label and clock choices share a row");
     if (process.env.RULES_SETUP_SHOTS) {
       await fs.mkdir(process.env.RULES_SETUP_SHOTS, { recursive: true });
       await fs.writeFile(path.join(process.env.RULES_SETUP_SHOTS, "setup-metrics.json"), JSON.stringify({
         viewport: { width: 1920, height: 1080 }, dialog: initial,
         occupiedPercent: initial.width * initial.height / (1920 * 1080) * 100,
         visibleSentences: visibleSentences.length, visibleFieldRows: await page.locator(".setup-row").count(),
-        unavailableRows: 1, emptyStartTargetHeight: 32
+        unavailableRows: 1, emptyStartTargetHeight: (await page.locator("#intro .primary").boundingBox()).height
       }, null, 2));
     }
     assert.equal(await page.locator("#pointsBudget").evaluate(el => getComputedStyle(el).appearance), "textfield");
@@ -82,8 +90,10 @@ test("new-game setup supports keyboard cancellation, inline recovery, persisted 
     for (const selector of [".mapTools", ".layer-stack", ".planner", "#status"])
       assert.equal(await page.isVisible(selector), false, `${selector} is absent before a game`);
     assert.equal(await page.locator("#map").evaluate(el => el.tabIndex), -1);
-    assert.deepEqual(await page.locator("#intro button").allTextContents(), ["New game", "Load game", "Tutorial", "Settings"]);
-    for (const button of await page.locator("#intro button").all()) assert.equal((await button.boundingBox()).height, 32);
+    const actions = page.locator("#intro :is(button,a)");
+    assert.deepEqual(await actions.allTextContents(), ["New game", "Load game", "Tutorial", "Replays", "Settings"]);
+    for (const action of await actions.all()) assert.ok((await action.boundingBox()).height >= 51);
+    assert.equal(await page.locator("#titleContours").evaluate(el => el.getBBox().width > 600), true);
     const primaryStyles = await page.locator("#intro .primary, #newMatch").evaluateAll(buttons => buttons.map(el => {
       const style = getComputedStyle(el);
       return { background: style.backgroundColor, color: style.color, weight: style.fontWeight };
@@ -107,6 +117,8 @@ test("new-game setup supports keyboard cancellation, inline recovery, persisted 
     assert.equal(await page.getAttribute("#pointsBudget", "aria-invalid"), "true");
     assert.equal(await page.locator("#pointsBudget").evaluate(el => getComputedStyle(el).borderColor), "rgb(255, 83, 102)");
     assert.equal(await page.isDisabled("#newMatch"), true);
+    assert.equal(await page.isDisabled("#newInviteMatch"), true);
+    assert.match(await page.getAttribute("#newInviteMatch", "aria-describedby"), /pointsBudgetError/);
     await page.keyboard.press("Enter");
     await page.evaluate(() => document.querySelector("#newGameForm").requestSubmit());
     const start = await page.locator("#newMatch").boundingBox();
@@ -164,6 +176,7 @@ test("new-game setup supports keyboard cancellation, inline recovery, persisted 
     assert.equal(await page.textContent("#opponent-combobox"), "Human (second tab)");
     await page.click("#newMatch");
     await page.waitForFunction(() => window.__systemUI.state.view?.phase === "deployment" && !window.__systemUI.state.busy);
+    assert.equal(await page.locator("#titleArt").count(), 0);
     assert.deepEqual(payload, { seed: 73129, budget: 150, relicCount: 1, victoryTarget: 1, arrivalScenario: "fold-arrival",
       decisionCadence: "standard", timeLimit: null, objectiveVisibility: "public-v1", executionWindow: 300, controllers: { a: "external", b: "external" } });
     const view = await page.evaluate(() => window.__systemUI.state.view);

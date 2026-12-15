@@ -139,14 +139,11 @@
     const result = !completed ? "Unfinished" : winner === "draw" ? "Draw" :
       ["a", "b"].includes(winner) ? `Side ${winner.toUpperCase()} won` : "Completed";
     const terminal = index.outcome?.reason ?? index.terminalReason ?? index.finalState?.terminalReason;
-    const last = index.events?.truth?.at(-1);
     const reason = index.terminalReason === "defect_reported" ? "Game defect reported · unfinished" : !completed ? "Archive ends before a result" :
       terminal ? ({ "time-limit": "Time limit reached", "simulated-time-limit": "Time limit reached", time_limit: "Time limit reached",
         "extraction-target": "Extraction target reached", "relic-extracted": "Extraction target reached",
         "no-capture-hardware": "No capture hardware remains",
-        "relic-lost-to-star": "Remaining relics lost to the star" }[terminal] || titleCase(terminal)) :
-      ["a", "b"].includes(winner) ? "Extraction target reached" :
-      last && ["time-limit", "no-capture-hardware", "relic-lost-to-star"].includes(last.type) ? eventName(last.type) : "Match ended";
+        "relic-lost-to-star": "Remaining relics lost to the star" }[terminal] || titleCase(terminal)) : "Reason unavailable";
     const finite = n => typeof n === "number" && Number.isFinite(n) && n >= 0;
     const tally = values => ["a", "b"].map(s => `${s.toUpperCase()} ${finite(values?.[s]) ? values[s] : "—"}`).join(" · ");
     const rows = [
@@ -163,8 +160,7 @@
   function preferences(storage) {
     const get = key => { try { return storage?.getItem(key); } catch { return null; } };
     const set = (key, value) => { try { storage?.setItem(key, String(value)); } catch { /* Playback works without local storage. */ } };
-    return { collapsed: get("cbeams.replay.resultCollapsed") !== "false", forensic: get("cbeams.replay.forensic") === "true",
-      setCollapsed(value) { this.collapsed = !!value; set("cbeams.replay.resultCollapsed", this.collapsed); },
+    return { forensic: get("cbeams.replay.forensic") === "true",
       setForensic(value) { this.forensic = !!value; set("cbeams.replay.forensic", this.forensic); } };
   }
   const keyTypes = /translation|separat|merg|dock|acquir|captur|pickup|extract|score|destroy|damage|kill|fire|shield|blast|mode|failed|flight-leg|tactical|strategic|complete|lost|arrived|time-limit/;
@@ -249,12 +245,15 @@
     let index = null, matchId = null, postmortem = false, time = 0, frame = null, playing = false, selected = null, follow = false;
     let perspective = "a", layer = 0, loading = false, loadSerial = 0, controller = null, drag = null, lastTick = 0, followCargo = null;
     let tickSignature = "", tickCursor = -1, rawSignature = "";
-    let terminalCollapsed = false, facings = true;
+    let terminalCollapsed = false, returnTime = null, facings = true;
     const pages = new Map(), inFlight = new Map(), past = new Map(), reachedTimes = new Map();
     const orientations = new Map();
     const rotation = () => perspective === "truth" ? 0 : orientations.get(perspective) || 0;
     let resultSignature = "";
-    const resultCollapsed = () => prefs.collapsed && (terminalCollapsed || !frame || frame.time < index.duration);
+    const atEnd = () => !!frame && time === index.duration && frame.time === time;
+    const terminalReached = () => atEnd() && !postmortem && frame.phase === "complete" &&
+      !((frame.outcome ?? index.outcome)?.time > time);
+    const resultCollapsed = () => !atEnd() || terminalCollapsed;
     function disclosure() {
       const collapsed = resultCollapsed();
       document.body.dataset.forensic = String(prefs.forensic);
@@ -262,14 +261,22 @@
       $("forensicPanel").hidden = !prefs.forensic || !index;
       $("outcome").classList.toggle("collapsed", collapsed);
       $("outcomeToggle").setAttribute("aria-expanded", String(!collapsed));
-      $("outcomeToggle").setAttribute("aria-label", collapsed ? "Show post-match result" : "Collapse post-match result");
+      $("outcome").classList.toggle("jump", !atEnd());
+      const label = !frame && returnTime !== null ? `Back to ${returnTime.toFixed(1)} s` :
+        !atEnd() ? postmortem ? "Skip to last frame" : "Skip to final result" :
+        terminalReached() ? "Final result" : "End of recording";
+      $("outcomeToggle").firstElementChild.textContent = label;
+      $("backToTime").hidden = returnTime === null;
+      $("backToTime").textContent = returnTime === null ? "" : `Back to ${returnTime.toFixed(1)} s`;
       $("outcomeDetails").hidden = collapsed;
     }
     function resultCard() {
-      $("outcome").hidden = !index;
+      $("outcome").hidden = !index || (!frame && returnTime === null);
       if (index && !resultCollapsed()) {
-        const terminal = frame?.phase === "complete" && frame.outcome && frame.outcome.time <= frame.time;
-        const outcome = outcomeData(terminal ? { ...index, outcome: frame.outcome, finalScore: frame.score ?? index.finalScore } : index);
+        const terminal = terminalReached();
+        const recorded = terminal ? frame.outcome ?? index.outcome : null;
+        const outcome = outcomeData({ ...index, completed: terminal, finalScore: frame.score,
+          outcome: recorded && { ...recorded, score: frame.score } });
         const signature = JSON.stringify(outcome);
         if (signature !== resultSignature) {
           resultSignature = signature;
@@ -346,6 +353,12 @@
     }
     let size = { width: innerWidth, height: innerHeight }, generationTimer;
     function status(message, error = false) { $("status").textContent = message; $("status").classList.toggle("error", error); }
+    const perspectiveName = () => perspective === "truth" ? "TRUTH · post-match" : `Side ${perspective.toUpperCase()} · delivered evidence`;
+    function perspectiveLabel() {
+      const capture = index?.capture;
+      const gap = capture?.gaps?.length || capture?.complete === false;
+      return `${postmortem ? "UNFINISHED POSTMORTEM · " : ""}${perspectiveName()}${gap ? " · Replay gap" : ""}${index?.sensorChannels === "legacy-unavailable" ? " · LEGACY CAPTURE · sensor channels unavailable" : ""}`;
+    }
     function clearFrame() {
       frame = null; $("selection").hidden = true; $("eventLabel").textContent = "";
       resultCard();
@@ -412,9 +425,13 @@
       }).catch(error => { inFlight.delete(key); throw error; });
       inFlight.set(key, promise); return promise;
     }
+    function crossesGap(from, to) {
+      return index.capture?.gaps?.some(g => to > (g.from ?? -Infinity) && from < (g.to ?? Infinity));
+    }
     async function seek(value) {
       if (!index) return;
       time = Math.max(index.startTime ?? 0, seekTime(value, index.duration));
+      if (time < index.duration) { terminalCollapsed = false; returnTime = null; }
       $("scrub").value = time;
       timeline();
       $("eventLabel").textContent = "";
@@ -425,13 +442,22 @@
       loading = true;
       try {
         let samples = await page(n, side);
-        if (n > 0 && time < samples[0].time) samples = [...await page(n - 1, side), ...samples];
-        if (n + 1 < index.chunks.length && time >= samples.at(-1).time) samples = [...samples, ...await page(n + 1, side)];
+        if (serial !== loadSerial) return;
+        if (n > 0 && (!samples.length || time < samples[0].time)) samples = [...await page(n - 1, side), ...samples];
+        if (serial !== loadSerial) return;
+        if (n + 1 < index.chunks.length && time >= samples.at(-1)?.time) samples = [...samples, ...await page(n + 1, side)];
         const opening = side !== "truth" && !orientations.has(side) ? (await page(0, side)).find(f => f.time <= requestedTime && f.ships.length) : null;
         if (serial !== loadSerial || side !== perspective || requestedTime !== time) return;
-        const before = samples.findLast(f => f.time <= time) || samples[0];
+        const before = samples.findLast(f => f.time <= time);
         const after = samples.find(f => f.time > time);
-        frame = interpolate(before, after, time, reducedMotion);
+        if (!before || (before.time !== time && (time === index.duration || crossesGap(before.time, time)))) {
+          clearFrame();
+          $("epoch").textContent = "Replay gap · no frame";
+          status(perspectiveLabel());
+          return;
+        }
+        const discontinuity = after && crossesGap(before.time, after.time);
+        frame = interpolate(before, discontinuity ? null : after, time, reducedMotion);
         reachedTimes.set(side, Math.max(requestedTime, reachedTimes.get(side) ?? index.startTime ?? 0));
         if (opening) {
           const own = opening.ships.filter(s => !s.side || s.side === side);
@@ -455,7 +481,7 @@
     async function load(id) {
       play(false); clearTimeout(generationTimer); controller?.abort(); controller = new AbortController();
       loadSerial++; pages.clear(); past.clear(); inFlight.clear(); orientations.clear(); reachedTimes.clear(); frame = null; index = null; selected = null;
-      terminalCollapsed = false;
+      terminalCollapsed = false; returnTime = null; time = 0;
       tickCursor = -1; tickSignature = ""; rawSignature = "";
       $("rawEvents").textContent = ""; $("selection").hidden = true;
       resultCard(); availability(); timeline(); clearFrame();
@@ -661,11 +687,11 @@
       if (!frame) return;
       resultCard();
       document.body.dataset.perspective = perspective;
-      status(`${postmortem ? "UNFINISHED POSTMORTEM · " : ""}${perspective === "truth" ? "TRUTH · post-match" : `Side ${perspective.toUpperCase()} · delivered evidence`}${index.sensorChannels === "legacy-unavailable" ? " · LEGACY CAPTURE · sensor channels unavailable" : ""}`);
+      status(perspectiveLabel());
       const turn = replayTurn(index, frame);
       $("clock").textContent = `${time.toFixed(1)} / ${index.duration.toFixed(1)} s · turn ${turn ?? "unavailable"}`;
-      $("score").textContent = `A ${frame.score.a} : ${frame.score.b} B`;
-      $("epoch").textContent = frame.approximate ? `≈ motion · evidence @ ${frame.time.toFixed(1)} s` : `Actual frame @ ${frame.time.toFixed(1)} s`;
+      $("score").textContent = `At ${frame.time.toFixed(1)} s · A ${frame.score?.a ?? "—"} : ${frame.score?.b ?? "—"} B`;
+      $("epoch").textContent = perspectiveName() + (frame.approximate ? " · ≈ motion" : time !== frame.time ? " · recorded frame" : "");
       const event = pastEvents(index.events?.[perspective], time, index.startTime ?? 0).at(-1);
       $("eventLabel").textContent = event ? `${Number(event.time).toFixed(1)} s · ${eventDescription(event)}${prefs.forensic ? ` · ${event.type}` : ""}` : "";
       if (followCargo) {
@@ -697,6 +723,21 @@
       ctx.clearRect(0, 0, size.width, size.height);
       if (!frame) return;
       ctx.font = ui.canvasStyle.labelFont; ctx.lineWidth = ui.canvasStyle.reference;
+      const labels = [], occupied = [];
+      function caption(text, x, y, font = ui.canvasStyle.labelFont) {
+        ui.mapText(ctx, text, x, y, font);
+        if (!frame.contacts?.length) return;
+        ctx.font = font;
+        occupied.push({ x: x - 6, y: y - 15, w: ctx.measureText(text).width + 12, h: 22 });
+        ctx.font = ui.canvasStyle.labelFont;
+      }
+      function evidence(contact, p, text, markRadius, crossFix = false) {
+        if (p.x < 0 || p.x > size.width || p.y < 0 || p.y > size.height) return;
+        const radius = markRadius + 8;
+        occupied.push({ x: p.x - radius, y: p.y - radius, w: radius * 2, h: radius * 2 });
+        labels.push({ ...p, labelKey: contact.id, text, fit: true, evidence: true, crossFix, markRadius,
+          priority: contact.kind === "bearing" ? 0 : 1, color: contact.stale ? "#b8849c" : "#ff83b0" });
+      }
       if (index.effectsVersion === 1) {
         for (const effect of effectsAt(index, perspective, time)) {
           if ((effect.layer ?? 0) !== layer || !Number.isFinite(effect.x) || !Number.isFinite(effect.y)) continue;
@@ -728,30 +769,31 @@
           const evidence = perspective !== "truth" && ui.relicMarkerKind(frame.relic, object.id);
           if (evidence) ui.mapGlyph(ctx, { kind: evidence }, p, Math.max(12, radius + 4));
           if (starting || selected === object.id || !object.id.includes("moon") || object.radius * camera.scale > 2) {
-            ctx.fillStyle = "#72949d"; ui.mapText(ctx, `${object.name || object.id}${starting ? " / PUBLIC START t0" : ""}`, p.x + 8, p.y - 6);
+            ctx.fillStyle = "#72949d"; caption(`${object.name || object.id}${starting ? " / PUBLIC START t0" : ""}`, p.x + 8, p.y - 6);
           }
           continue;
         }
         const active = isActor(object), enemy = perspective === "truth" ? object.side === "b" : object.side && object.side !== perspective;
         const color = active ? enemy ? "#ff367d" : "#348aff" : "#6198ae";
         const trail = (past.get(`${perspective}:${object.id}`) || []).filter(p => p.time <= frame.time && p.layer === layer);
-        for (let i = 1; i < trail.length; i++) if (!trail[i].boundary && trail[i].layer === trail[i - 1].layer) line(trail[i - 1], trail[i], color + "30");
+        for (let i = 1; i < trail.length; i++) if (!trail[i].boundary && trail[i].layer === trail[i - 1].layer &&
+          !crossesGap(trail[i - 1].time, trail[i].time)) line(trail[i - 1], trail[i], color + "30");
         const p = circle(object, selected === object.id ? 9 : active ? 4 : 3, color, !active, active);
         if (facings) drawFacings(ctx, p, object, perspective, rotation(), index.sensorChannels);
         ctx.fillStyle = color;
-        if (active || selected === object.id) ui.mapText(ctx, `${object.id}${object.cargoCount ? ` ◆${object.cargoCount}` : ""}${!active ? " ×" : ""}`, p.x + 10, p.y - 5);
+        if (active || selected === object.id) caption(`${object.id}${object.cargoCount ? ` ◆${object.cargoCount}` : ""}${!active ? " ×" : ""}`, p.x + 10, p.y - 5);
         if (selected === object.id && active) {
           const velocityEnd = { x: object.x + object.vx * 60, y: object.y + object.vy * 60 };
           line(object, velocityEnd, color, true, true);
           const velocityPoint = point(velocityEnd);
-          ctx.fillStyle = color; ui.mapText(ctx, `v ${Math.hypot(object.vx, object.vy).toFixed(1)} km/s`, velocityPoint.x + 5, velocityPoint.y + 12, ui.canvasStyle.numberFont);
+          ctx.fillStyle = color; caption(`v ${Math.hypot(object.vx, object.vy).toFixed(1)} km/s`, velocityPoint.x + 5, velocityPoint.y + 12, ui.canvasStyle.numberFont);
           const intent = activeIntent(object);
           if (intent.mode === "burn") {
             const angle = intent.heading || 0, length = 55 / camera.scale;
             const burnEnd = { x: object.x + Math.cos(angle) * length, y: object.y + Math.sin(angle) * length };
             line(object, burnEnd, "#ffbd38", false, true);
             const burnPoint = point(burnEnd);
-            ctx.fillStyle = "#f5dda0"; ui.mapText(ctx, `burn · ${Number(intent.power ?? 1).toFixed(2)} power`, burnPoint.x + 5, burnPoint.y - 7);
+            ctx.fillStyle = "#f5dda0"; caption(`burn · ${Number(intent.power ?? 1).toFixed(2)} power`, burnPoint.x + 5, burnPoint.y - 7);
           }
         }
       }
@@ -764,15 +806,19 @@
           if (!origin) continue;
           const length = 140 / camera.scale;
           const end = { x: origin.x + Math.cos(contact.bearing) * length, y: origin.y + Math.sin(contact.bearing) * length };
-          line(origin, end, "#bda78b88", true);
-          const p = point(end); ctx.fillStyle = "#bda78b";
-          ui.mapText(ctx, `unresolved bearing · ${contact.id} · age ${(frame.time - (contact.deliveredAt ?? frame.time)).toFixed(1)} s`, p.x + 5, p.y);
+          line(origin, end, "#ff639b88", true);
+          const degrees = (Math.round(contact.bearing * 180 / Math.PI) + 360) % 360;
+          evidence(contact, point(end), `${degrees}° · No range · ${contact.id} · age ${(frame.time - (contact.deliveredAt ?? frame.time)).toFixed(1)} s`, 0);
           continue;
         }
         if ((state.layer ?? contact.layer ?? 0) !== layer || !Number.isFinite(state.x) || !Number.isFinite(state.y)) continue;
-        const sigma = state.positionSigma ?? contact.positionSigma ?? contact.uncertainty?.position ?? 0;
-        const p = circle(state, Math.max(8, Number(sigma) * camera.scale), "#bda78b", true);
-        ctx.fillStyle = "#bda78b"; ui.mapText(ctx, `return · ${contact.id || "unresolved"} · epoch ${Number(contact.epoch ?? contact.time ?? frame.time).toFixed(1)}`, p.x + 10, p.y + 12);
+        const sigma = state.positionSigma ?? contact.positionSigma ?? contact.uncertainty?.position;
+        const radius = Math.max(8, (sigma || 0) * camera.scale);
+        const p = circle(state, radius, "#ff639b", true);
+        const crossFix = contact.crossFix?.status === "localized" || contact.channel === "passive-cross-fix";
+        const uncertainty = Number.isFinite(sigma) ? `±${Number(sigma.toPrecision(3))} km` : "uncertainty unknown";
+        const epoch = Number(contact.epoch ?? contact.time ?? frame.time).toFixed(1);
+        evidence(contact, p, `${contact.id || "Return"}${crossFix ? " · Cross-fix" : ""} · ${uncertainty} · ${contact.stale ? "stale · " : ""}${epoch} s`, Math.min(80, radius), crossFix);
       }
       if (layer === 0 && perspective !== "truth") {
         const relic = frame.relic || {};
@@ -785,7 +831,7 @@
           if (!Number.isFinite(fix.x) || (fix.layer ?? 0) !== layer || (fix.epoch ?? 0) > frame.time) continue;
           const p = circle(fix, Math.max(6, (fix.positionSigma || 0) * camera.scale), "#b8a9d4", true);
           if (!fix.bodyId) ui.mapGlyph(ctx, { kind: "relic-fix" }, p);
-          ctx.fillStyle = "#b8a9d4"; ui.mapText(ctx, `cargo evidence · epoch ${Number(fix.epoch ?? frame.time).toFixed(1)}`, p.x + 9, p.y + 14);
+          ctx.fillStyle = "#b8a9d4"; caption(`cargo evidence · epoch ${Number(fix.epoch ?? frame.time).toFixed(1)}`, p.x + 9, p.y + 14);
         }
       }
       if (perspective === "truth") for (const r of frame.relics || []) {
@@ -807,7 +853,30 @@
       const km = 100 / camera.scale;
       ctx.strokeStyle = "#456570"; ctx.beginPath(); ctx.moveTo(15, size.height - 175); ctx.lineTo(115, size.height - 175); ctx.stroke();
       const orientation = perspective === "truth" ? "neutral world orientation" : orientations.has(perspective) ? "own opening position ←" : "neutral · opening axis unavailable";
-      ctx.fillStyle = "#7a98a1"; ui.mapText(ctx, `${km.toPrecision(3)} local km · layer ${layer} · ${orientation}`, 15, size.height - 182, ui.canvasStyle.numberFont);
+      ctx.fillStyle = "#7a98a1"; caption(`${km.toPrecision(3)} local km · layer ${layer} · ${orientation}`, 15, size.height - 182, ui.canvasStyle.numberFont);
+      if (labels.length) {
+        for (const o of [...selectableObjects(), ...index.gateways.filter(g => g.layer === layer)]) {
+          const p = point(o), radius = o.body ? ui.mapGlyphRadius(o, o.radius * camera.scale) + 8 : 16;
+          occupied.push({ x: p.x - radius, y: p.y - radius, w: radius * 2, h: radius * 2 });
+        }
+        for (const panel of [$("status"), $("outcome"), $("selection"), $("forensicPanel"), $("transport")]) {
+          if (panel.hidden) continue;
+          const r = panel.getBoundingClientRect();
+          occupied.push({ x: r.left - 6, y: r.top - 6, w: r.width + 12, h: r.height + 12 });
+        }
+        const placed = [];
+        for (const l of labels.sort(ui.compareMapLabels)) {
+          const r = ui.placeMapLabel(l, ctx.measureText(l.text).width + 8, size, occupied, []);
+          if (!r) continue;
+          occupied.push({ x: r.x - 6, y: r.y - 2, w: r.w + 12, h: r.h + 4 });
+          ui.mapLabelLeader(ctx, { ...l, ...r, anchorX: l.x, anchorY: l.y });
+          placed.push({ ...l, ...r });
+        }
+        for (const r of placed) {
+          ctx.fillStyle = "#040b10f0"; ctx.fillRect(r.x - 2, r.y - 1, r.w + 4, r.h + 2);
+          ctx.fillStyle = r.color; ui.mapText(ctx, r.text, r.x + 4, r.y + 11);
+        }
+      }
     }
     function resize() {
       size = { width: innerWidth, height: innerHeight };
@@ -848,11 +917,19 @@
     $("unfinished").onchange = () => { $("archiveDialog").close(); history(); };
     $("help").onclick = () => $("helpDialog").showModal(); $("closeHelp").onclick = () => $("helpDialog").close();
     $("fit").onclick = fit; $("focus").onclick = focus;
-    $("outcomeToggle").onclick = () => {
-      const collapsed = !resultCollapsed();
-      terminalCollapsed = collapsed && !!frame && frame.time >= index.duration;
-      prefs.setCollapsed(collapsed); resultCard();
+    $("outcomeToggle").onclick = async () => {
+      if (!frame && returnTime !== null) return seek(returnTime);
+      if (!atEnd()) {
+        play(false); returnTime = time; terminalCollapsed = false;
+        await seek(index.duration);
+      } else {
+        terminalCollapsed = !terminalCollapsed; resultCard();
+      }
       if (!resultCollapsed()) protectMap();
+    };
+    $("backToTime").onclick = () => {
+      if (returnTime === null) return;
+      play(false); $("outcomeToggle").focus(); seek(returnTime);
     };
     $("forensic").onclick = () => {
       prefs.setForensic(!prefs.forensic); disclosure(); rawSignature = "";
@@ -908,7 +985,7 @@
           }
           $("eventLabel").textContent = `${event.time.toFixed(1)} s · ${eventDescription(event)}${prefs.forensic ? ` · ${event.type}` : ""}${actual && actual.time > event.time + 1e-8 ? ` · actual sample ${actual.time.toFixed(1)} s` : ""}`;
         } catch (error) { if (error.name !== "AbortError") status(error.message, true); }
-      } else status("No later known/public key events. Truth perspective can inspect all physical events.");
+      } else status(`${perspectiveLabel()} · No later known/public key events.`);
     };
     $("perspective").onchange = async () => {
       perspective = $("perspective").value; selected = null; followCargo = null; follow = false;

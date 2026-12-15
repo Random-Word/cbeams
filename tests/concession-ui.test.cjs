@@ -116,7 +116,14 @@ test("1920x1080 concession confirmation: pointer/cancel/Escape/keyboard, sealed 
       assert.match(await page.textContent("#status"), /YOUR FLEET WINS \/ OPPONENT CONCEDED/);
       await capture("terminal-opponent", "See the public opponent-concession win without manufactured extractions.");
       assert.equal(await page.locator("#postMatchRestartTutorial").isVisible(), false);
-      await page.locator("#postMatchReplay").click();
+      await page.evaluate(() => {
+        const { state, render } = window.__systemUI;
+        state.view = { ...state.view, outcome: null };
+        render();
+      });
+      assert.match(await page.textContent("#phaseReadout"), /Your fleet wins: outcome reason unavailable/);
+      await capture("terminal-no-reason", "Retain the winner without inventing a missing reason.");
+      await page.getByRole("link", { name: "Watch replay" }).press("Enter");
       await page.waitForFunction(() => window.replayState?.().index && window.replayState().frame);
       assert.equal(page.url(), url + "/replays.html?id=" + made.matchId);
       await capture("replay", "Review the saved chronological concession in the delivered-evidence perspective.");

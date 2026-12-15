@@ -115,7 +115,7 @@ test(`spatial deployment desktop: buy, split, transfer, refund, keyboard and exa
     await page.mouse.up();
     assert.equal(await page.locator("#deploy").isDisabled(), true);
     assert.match(await page.locator("#deploy").getAttribute("data-tip"), /Refund 2 excess points/);
-    assert.match(await page.locator("#budget").innerText(), /2 over/);
+    assert.match(await page.locator("#budgetBalance").innerText(), /2 over/);
     if (process.env.PATTERN_WORKSHOP_SCREENS) {
       await page.locator("#deploy").hover();
       await page.locator("#instrument-tip").filter({ hasText: /Refund 2 excess points/ }).waitFor();

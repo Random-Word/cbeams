@@ -132,6 +132,7 @@ test("Human plus Start game on a hosted server opens a one-time invitation", { s
   const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
   const url = host.address() + "/cbeams/system.html";
   await page.goto(url);
+  assert.equal(await page.locator("#intro a").getAttribute("href"), "/cbeams/replays.html");
   await page.locator('#intro [data-open-dialog="scenarioDialog"]').click();
   await page.waitForFunction(() => document.querySelector("#opponent").value === "ai");
   await page.selectOption("#opponent", "external");
@@ -198,6 +199,7 @@ test("1920×1080 menu, invites, recent games, audio settings, and tutorial dock"
   await a.locator("#newInviteMatch").click();
   await a.getByText("Waiting for Player B", { exact: true }).waitFor();
   await ready(a, "a");
+  assert.match(await a.innerText("#inviteExpiry"), /^Expires /);
   assert.equal(await a.locator("#adjutantPanel").isVisible(), true);
   assert.equal(await a.evaluate(() => !!window.adjutantFocused), false);
   await shot(a, "invite-dialog");
@@ -231,6 +233,8 @@ test("1920×1080 menu, invites, recent games, audio settings, and tutorial dock"
   const third = await open();
   await third.goto(link);
   await third.getByText("This invite link has already been used.", { exact: true }).waitFor();
+  assert.equal(await third.isVisible("#loadGameDialog"), true);
+  assert.equal(await third.evaluate(() => document.activeElement.id), "joinInviteInput");
   assert.equal(third.url(), url);
   assert.equal(await third.locator("#adjutantPanel").isVisible(), false);
   await third.keyboard.press("Escape");
@@ -241,6 +245,7 @@ test("1920×1080 menu, invites, recent games, audio settings, and tutorial dock"
   await menu(a);
   await a.locator("#openInviteDialog").click();
   await a.getByText("Player B joined", { exact: true }).waitFor();
+  assert.equal(await a.isVisible("#inviteExpiry"), false);
   assert.equal(await a.locator("#inviteUrlField").isVisible(), false);
   assert.equal(await a.locator("#regenerateInviteBtn").isDisabled(), true);
   await a.keyboard.press("Escape");
@@ -320,7 +325,7 @@ test("1920×1080 menu, invites, recent games, audio settings, and tutorial dock"
   await tutorial.locator('#tutorialDialog [data-preset="relic-tutorial-v1"]').click();
   await ready(tutorial, "a");
   await tutorial.locator(".tutorial-title").hover();
-  await tutorial.locator("#adjutantLog").getByText(/Click the highlighted headset or press V/).waitFor();
+  await tutorial.locator("#adjutantLog").getByText(/Drag the highlighted Capture module/).waitFor();
   const dockLayout = () => tutorial.evaluate(() => {
     const box = selector => document.querySelector(selector).getBoundingClientRect();
     return { card: box("#tutorialCard").bottom, dock: box("#adjutantDock").top, panel: box("#adjutantPanel").height };

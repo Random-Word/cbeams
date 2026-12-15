@@ -65,7 +65,8 @@ test("1920x1080 doctrines load on explicit pointer or keyboard selection and rem
         measurements.push({ name, ...geometry });
         await page.screenshot({ path: path.join(root, name + ".png") });
       };
-      assert.match(await page.textContent("#budget"), /125 \/ 125 pts.*0 left/);
+      assert.equal(await page.textContent("#budget"), "125 / 125 pts");
+      assert.equal(await page.textContent("#budgetBalance"), "Exact fit");
       await page.locator('#deploy[aria-disabled="false"]').waitFor();
       await capture("assembly-125-starter");
       const chooser = page.locator("#assemblyDoctrine-combobox");
@@ -76,7 +77,7 @@ test("1920x1080 doctrines load on explicit pointer or keyboard selection and rem
       assert.equal(await ships(), starter, "Opening and browsing never choose hardware.");
       assert.deepEqual(mutations, []);
       await page.getByRole("option", { name: new RegExp(pointerExample.name) }).click();
-      assert.match(await page.textContent("#budget"), /125 \/ 125 pts.*0 left/);
+      assert.equal(await page.textContent("#budgetBalance"), "Exact fit");
       assert.equal(JSON.parse(await ships()).length, shipCount(pointerExample));
       assert.deepEqual(mutations, [], "Loading is a local editable proposal, not deployment.");
       await page.click("#undoFleet"); assert.equal(await ships(), starter);
@@ -89,7 +90,8 @@ test("1920x1080 doctrines load on explicit pointer or keyboard selection and rem
       await capture("assembly-125-largest-reference");
       await page.locator('[data-vessel="a-1"]').click();
       await page.locator('[data-palette="warhead"]').click();
-      assert.match(await page.textContent("#budget"), /126 \/ 125 pts.*1 over/);
+      assert.equal(await page.textContent("#budget"), "126 / 125 pts");
+      assert.equal(await page.textContent("#budgetBalance"), "1 over");
       assert.equal(await page.locator("#deploy").isDisabled(), true, "Custom overspend cannot deploy.");
       await page.click("#undoFleet");
       const module = page.locator('[data-source="a-1"][data-module="drive"]').first();
@@ -97,7 +99,8 @@ test("1920x1080 doctrines load on explicit pointer or keyboard selection and rem
       await module.press("Space"); await page.keyboard.press("Escape");
       assert.equal(await ships(), beforeCancel);
       await module.press("Space"); await page.locator("[data-refund]").focus(); await page.keyboard.press("Enter");
-      assert.match(await page.textContent("#budget"), /124 \/ 125 pts.*1 left/);
+      assert.equal(await page.textContent("#budget"), "124 / 125 pts");
+      assert.equal(await page.textContent("#budgetBalance"), "1 left");
       assert.equal(await page.locator("#deploy").isDisabled(), true);
       assert.equal(await page.locator("#deploymentIssues").isVisible(), true);
       assert.match(await page.locator("#deploy").getAttribute("aria-description"), /Spend 1 remaining point/);
@@ -106,7 +109,7 @@ test("1920x1080 doctrines load on explicit pointer or keyboard selection and rem
       assert.deepEqual(mutations, []);
       await capture("assembly-125-custom-edit");
       await page.locator("#undoFleet").focus(); await page.keyboard.press("Enter");
-      assert.match(await page.textContent("#budget"), /125 \/ 125 pts.*0 left/);
+      assert.equal(await page.textContent("#budgetBalance"), "Exact fit");
       assert.equal(await page.locator("#deploymentBudgetWarning").isVisible(), false);
       await page.locator('#deploy[aria-disabled="false"]').waitFor();
       await capture("assembly-125-undo-restored");
@@ -164,7 +167,8 @@ test("1920x1080 ordinary75 assembly rejects a pointer refund and keyboard undo r
         { matchId: made.matchId, token: made.players.a.token, side: "a", url });
       await page.goto(url + "/system.html");
       await page.waitForFunction(() => window.__systemUI?.state.view?.phase === "deployment" && !window.__systemUI.state.busy);
-      assert.match(await page.textContent("#budget"), /75 \/ 75 pts.*0 left/);
+      assert.equal(await page.textContent("#budget"), "75 / 75 pts");
+      assert.equal(await page.textContent("#budgetBalance"), "Exact fit");
       await page.locator('#deploy[aria-disabled="false"]').waitFor();
       await page.locator('[data-vessel="a-1"]').click();
       const before = await page.evaluate(() => JSON.stringify(window.__systemUI.state.plan));
@@ -174,7 +178,8 @@ test("1920x1080 ordinary75 assembly rejects a pointer refund and keyboard undo r
       await page.mouse.down();
       await page.mouse.move(refund.x + refund.width / 2, refund.y + refund.height / 2, { steps: 12 });
       await page.mouse.up();
-      assert.match(await page.textContent("#budget"), /74 \/ 75 pts.*1 left/);
+      assert.equal(await page.textContent("#budget"), "74 / 75 pts");
+      assert.equal(await page.textContent("#budgetBalance"), "1 left");
       const reason = await page.locator("#deploy").getAttribute("aria-description");
       assert.match(reason, /Spend 1 remaining point/);
       assert.match(reason, /load.*doctrine/,
@@ -253,7 +258,8 @@ test("assembly-local doctrine picker filters budgets, explicitly loads by pointe
             assert.ok(!(await page.textContent("#deployment")).includes(design.purpose), "Tactical prose is help, never a subtitle.");
             assert.deepEqual(await page.evaluate(() => window.__systemUI.state.plan.ships.map(s => s.modules)),
               design.ships.flatMap(s => Array.from({ length: s.count }, () => s.modules)));
-            assert.match(await page.textContent("#budget"), new RegExp(`${budget} / ${budget} pts.*0 left`));
+            assert.equal(await page.textContent("#budget"), `${budget} / ${budget} pts`);
+            assert.equal(await page.textContent("#budgetBalance"), "Exact fit");
             await page.mouse.move(900, 600);
             await page.screenshot({ path: path.join(root, `assembly-${budget}-loaded.png`) });
             await page.locator("#undoFleet").focus(); await page.keyboard.press("Enter");

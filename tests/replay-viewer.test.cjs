@@ -437,7 +437,7 @@ test("replay ticks exclude every future event, including after seeking backwards
 test("post-match outcome distinguishes a victory, draw and unfinished archive and accepts optional tallies", () => {
   const complete = { completed: true, winner: "a", duration: 1234, finalScore: { a: 2, b: 1 } };
   assert.equal(outcomeData(complete).result, "Side A won");
-  assert.deepEqual(outcomeData(complete).rows.map(r => r.value), ["Extraction target reached", "1234.0 s", "A 2 · B 1"]);
+  assert.deepEqual(outcomeData(complete).rows.map(r => r.value), ["Reason unavailable", "1234.0 s", "A 2 · B 1"]);
   assert.equal(outcomeData({ ...complete, winner: "draw" }).result, "Draw");
   assert.equal(outcomeData({ ...complete, completed: false }).result, "Unfinished");
   const defect = outcomeData({ ...complete, terminalReason: "defect_reported" });
@@ -455,18 +455,15 @@ test("post-match outcome distinguishes a victory, draw and unfinished archive an
   assert.equal(outcomeData({ ...complete, completed: false, outcome }).rows.length, 3);
 });
 
-test("result collapse and forensic preferences persist independently and tolerate unavailable storage", () => {
+test("only forensic preferences persist and unavailable storage is optional", () => {
   const data = new Map(), storage = { getItem: k => data.get(k), setItem: (k, v) => data.set(k, v) };
   const initial = preferences(storage);
-  assert.equal(initial.collapsed, true); assert.equal(initial.forensic, false);
-  initial.setCollapsed(true);
-  assert.equal(preferences(storage).collapsed, true); assert.equal(preferences(storage).forensic, false);
-  initial.setForensic(true); initial.setCollapsed(false);
-  assert.equal(preferences(storage).collapsed, false); assert.equal(preferences(storage).forensic, true);
+  assert.equal(initial.forensic, false);
+  initial.setForensic(true);
+  assert.equal(preferences(storage).forensic, true);
   const blocked = preferences({ getItem() { throw new Error("blocked"); }, setItem() { throw new Error("blocked"); } });
   assert.equal(blocked.forensic, false);
-  assert.equal(blocked.collapsed, true);
-  blocked.setCollapsed(true); assert.equal(blocked.collapsed, true);
+  blocked.setForensic(true); assert.equal(blocked.forensic, true);
 });
 
 test("reduced motion disables positional interpolation without changing the replay epoch or data", () => {

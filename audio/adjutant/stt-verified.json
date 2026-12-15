@@ -21,10 +21,10 @@
       "wer": 0
     },
     "tutorial-fit-deploy": {
-      "sha256": "3dbf81ee1a508cb9a7ebd13bd5c7b1d371b9f156f957eded4780ae22c4604e7e",
-      "text": "Welcome to Ember Watch, Admiral. I am Adjutant, your AI staff officer. Click the highlighted headset or press V to talk with me live anytime, type in my panel, or click the highlighted question mark top-right for controls and shortcuts. First task: Drill Wing's Extractor needs a capture rig. Drag the highlighted Capture module onto Extractor, or click Extractor and then click Capture. Check the arrival vector, then click Deploy fleet.",
-      "transcript": "Welcome to EmberWatch, Admiral. I am Adattent, your AI staff officer. Click the highlighted headset or press V to talk with me live anytime. Type in my panel or click the highlighted question mark top right for controls and shortcuts. First task, drill wings extractor and need to capture rig. Drag the highlighted capture module onto extractor or click extractor and then click capture. Check the arrival vector, then click deploy fleet.",
-      "wer": 0.08333333333333333
+      "sha256": "7ab1e63760039cb75fe363d36101ab62f5fe6b5eb3444b224c98714d91cb22e3",
+      "text": "Welcome to Ember Watch, Admiral. I am Adjutant, your AI staff officer. Drag the highlighted Capture module onto Extractor, or click Extractor and then click Capture. Check the arrival vector, then click Deploy fleet.",
+      "transcript": "Welcome to EmberWatch, Admiral. I am Adattent, your AI staff officer. Drag the highlighted capture module onto extractor or click extractor and then click capture. Check the arrival vector, then click deploy fleet.",
+      "wer": 0.08823529411764706
     },
     "tutorial-chart-transit": {
       "sha256": "ef6f46670285a98377379c77411e0e9f0f0d39156c5cc15f2611180b0ae95619",
@@ -63,10 +63,10 @@
       "wer": 0
     },
     "drill-nav-burn": {
-      "sha256": "85427b1dbcca122b713c7d56ff48e1a891fcbfb70fa8a15184c6bb451c9a528c",
-      "text": "Welcome, Admiral. I am Adjutant. Click the highlighted headset or press V anytime to talk with me live, ask questions, or have me draft orders for you. First, let's move Pathfinder without leaving Tender behind. Hold Control, or Command on a Mac, and drag from Pathfinder to plot a burn. Try ten percent thrust. That keeps speed and drive emissions low. Drag the amber end handle, or click the delta V chip, to set about twenty seconds. Keep the dashed track inside the arena so the detachment can catch up.",
-      "transcript": "Welcome, Admiral. I am Adjutant. Click the highlighted headset or press V any time to top with me live, ask questions, or have me draft orders for you. First, let's move Pathfinder without leaving Tender behind. Hold Control or Command on a Mac and drag from Pathfinder to plot a burn. Try 10% thrust. That keeps speed and drive emissions low. Send the amber end handle, or click the delta V chip to set about 20 seconds. Keep the dashed track inside the arena so the detachment can catch up.",
-      "wer": 0.07777777777777778
+      "sha256": "f0f4e379042f4f29aca2e52a0c1d42aa26b64ba2c22714cb5d643bbd36a6631d",
+      "text": "Welcome, Admiral. I am Adjutant. First, let's move Pathfinder without leaving Tender behind. Hold Control, or Command on a Mac, and drag from Pathfinder to plot a burn. Try ten percent thrust. That keeps speed and drive emissions low. Drag the amber end handle, or click the delta V chip, to set about twenty seconds. Keep the dashed track inside the arena so the detachment can catch up.",
+      "transcript": "Welcome, Admiral. I am Adjutant. First, let's move Pathfinder without leaving Tender behind. Hold Control or Command on a Mac and drag from Pathfinder to plot a burn. Try 10% thrust. That keeps speed and drive emissions low. Drag the amber end handle or click the Delta V chip to set about 20 seconds. Keep the dashed track inside the arena so the detachment can catch up.",
+      "wer": 0.04411764705882353
     },
     "drill-nav-separate": {
       "sha256": "60e67cafc72d7944143cee0347002a884784019a3e156c48b8cfa542e5a1f515",
@@ -177,10 +177,10 @@
       "wer": 0
     },
     "drill-captains-ai-draft": {
-      "sha256": "9dcce8b107a9a2517473832a907f067704f2020d56cc2b2a255d26b53ce48028",
-      "text": "Now that you have practiced plotting burns, sensors, and reflexes by hand, you do not have to configure every ship manually in a real battle. I can draft courses, sensor sweeps, weapons rules, and captain programs for your whole fleet from plain English. Here is your situation. Hostile ships are probing from the east. Your goal is to hold them off with your two-ship wing: Vanguard covering the eastern approach, Skirmisher guarding the north flank, both ranging east with weapons free, and pulling back if hull damage reaches twenty percent. Click the highlighted headset or press V to tell me your plan live, type it into my dock, or click Draft screen orders to try an example request. I will stage drafts for both ships on the map so you can inspect them. I only draft; you decide whether to adjust or seal them.",
-      "transcript": "Now that you have practiced plotting burns, sensors, and reflexes by hand, you do not have to configure every ship manually in a real battle. I can draft courses, sensors weeps, weapons rules, and captain programs for your whole fleet from plain English. Here is your situation. Hostile ships are probing from the east. Your goal is to hold them off with your two-ship wing. Vanguard covering the eastern approach, skirmish your guarding the north flank, both ranging east with weapons free, and pulling back if hull damage reaches 20%. Click the highlighted headset or press V to tell me your plan live. Type it into my dock or click draft screen orders to try an example request. I will stage drafts for both ships on the map so you can inspect them. I only draft. You decide whether to adjust or seal them.",
-      "wer": 0.041379310344827586
+      "sha256": "7090b70e59f9b260001406756d113d1391ed61a818de4177ea442b8fec06393f",
+      "text": "Now that you have practiced plotting burns, sensors, and reflexes by hand, you do not have to configure every ship manually in a real battle. I can draft courses, sensor sweeps, weapons rules, and captain programs for your whole fleet from plain English. Here is your situation. Hostile ships are probing from the east. Your goal is to hold them off with your two-ship wing: Vanguard covering the eastern approach, Skirmisher guarding the north flank, both ranging east with weapons free, and pulling back if hull damage reaches twenty percent. Type it into my dock, or click Draft screen orders to try an example request. I will stage drafts for both ships on the map so you can inspect them. I only draft; you decide whether to adjust or seal them.",
+      "transcript": "Now that you have practiced plotting burns, sensors, and reflexes by hand, you do not have to configure every ship manually in a real battle. I can draft courses, sensors weeps, weapons rules, and captain programs for your whole fleet from plain English. Here is your situation. Hostile ships are probing from the east. Your goal is to hold them off with your two-ship wing. Vanguard covering the eastern approach, skirmish your guarding the north flank, both ranging east with weapons free, and pulling back if hull damage reaches 20%. Type it into my dock, or click draft screen orders to try an example request. I will stage drafts for both ships on the map so you can inspect them. I only draft. You decide whether to adjust or seal them.",
+      "wer": 0.045454545454545456
     },
     "drill-captains-ai-brief": {
       "sha256": "e400293cd4470dd700e8202cdea1438b34189f244aadcb2027eae52999cc871e",

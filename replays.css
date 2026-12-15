@@ -52,7 +52,10 @@ body[data-perspective=truth] #transport { border-top-color:var(--violet) }
 #eventLabel { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--amber); font-size:var(--fs-meta) }
 .play-row .instrument-select { max-width:175px; flex-shrink:0 }
 #outcome { position:absolute; left:12px; top:92px; width:264px; padding:0 }
-#outcomeToggle { display:flex; justify-content:space-between; align-items:center; width:100%; border:0; background:none; padding:6px 12px; text-align:left; color:var(--accent) }
+#outcomeToggle { display:flex; justify-content:space-between; gap:12px; align-items:center; width:100%; border:0; background:none; padding:6px 12px; text-align:left; color:var(--accent) }
+#outcomeToggle:hover { background:var(--hover-bg) }
+#backToTime { margin-top:12px }
+#outcome.jump .outcome-chevron { transform:rotate(-45deg) }
 .outcome-chevron { width:6px; height:6px; border-bottom:1px solid currentColor; border-right:1px solid currentColor; transform:rotate(45deg) }
 #outcomeToggle[aria-expanded=true] .outcome-chevron { transform:rotate(225deg) }
 #outcomeDetails { padding:2px 12px 12px }
