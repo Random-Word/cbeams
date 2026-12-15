@@ -342,7 +342,7 @@
     validateConfig(c);
     return c;
   }
-  function validateConfig(c) {
+  function validateConfig(c, { systemCoordinates = false } = {}) {
     if (c.rulesVersion !== undefined && !OrdinaryRules.forVersion(c.rulesVersion))
       throw new Error(OrdinaryRules.versionError);
     if (c.signalStrategy !== undefined) {
@@ -411,7 +411,12 @@
     }
     for (const b of c.bodies) {
       if (typeof b.id !== "string" || ids.has(b.id)) throw new Error("Body IDs must be unique strings."); ids.add(b.id);
-      for (const k of ["x", "y", "vx", "vy", "radius", "hullMass", "signature"]) if (!Number.isFinite(b[k]) || Math.abs(b[k]) > 1e7) throw new Error(`Invalid body ${k}.`);
+      // SYSTEM hulls keep flying beyond extraction. Only authored starts have a position limit.
+      for (const k of ["x", "y", "vx", "vy", "radius", "hullMass", "signature"]) {
+        const position = k === "x" || k === "y";
+        if (!Number.isFinite(b[k]) || (!(position && systemCoordinates) && Math.abs(b[k]) > 1e7))
+          throw new Error(`Invalid body ${k}.`);
+      }
       const ablated = c.moduleGroups && b.alive === false && Array.isArray(b.modules) && b.modules.every(m => m.hp <= 0);
       if ((ablated ? b.radius < 0 || b.hullMass < 0 : !(b.radius > 0) || !(b.hullMass >= 0)) ||
         b.signature < 0 || Math.hypot(b.vx, b.vy) > c.maxSpeed) throw new Error("Invalid body geometry, mass, signature or speed.");

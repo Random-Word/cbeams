@@ -153,7 +153,7 @@
     // Interned receiver aperture IDs are checkpointed so resumed and continued worlds retain identical aliasing.
     let measurementApertures = [];
     const restoring = !!runtime.restoreCheckpoint;
-    let c = clone(input); validateConfig(c);
+    let c = clone(input); validateConfig(c, runtime);
     const { law } = OrdinaryRules;
     if (c.moduleGroups && !moduleHistoryStore) throw new Error("Module sensing requires ordinary-history.js before combat-model.js.");
     const ordinary = c.fairMode;

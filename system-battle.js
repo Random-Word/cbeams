@@ -291,7 +291,7 @@ async function buildRunner(w, S, runnerCheckpoint = w.engagement.runnerCheckpoin
   let reconstructing = !!runnerCheckpoint;
   const runner = Combat.createInteractiveRun(runnerCheckpoint || engagement.config.moduleHistories ? engagement.config :
     { ...engagement.config, moduleHistories: entryModuleHistories(w, S) }, {
-    startTime: engagement.startTime,
+    startTime: engagement.startTime, systemCoordinates: true,
     ...(S.timeLimitFor?.(w) == null ? {} : { terminalAt: S.timeLimitFor(w) - engagement.originTime }),
     ...(runnerCheckpoint && Number.isFinite(engagement.physicalTerminalAt) ?
       { terminalAt: engagement.physicalTerminalAt - origin } : {}),
