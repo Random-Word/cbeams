@@ -250,26 +250,33 @@ test("staged orders, validation and preview flag active capture lost to an in-sh
   assert.ok(verified, JSON.stringify(result.lastError));
   assert.equal(ship.extraction.active, true);
 });
-async function encounterController(t, { locked = false } = {}) {
+async function encounterController(t, { locked = false, opening = false } = {}) {
   const S = require("../system-model.js");
-  const w = S.create(1573, 25, { rulesVersion: 21 });
+  const w = opening ? S.create(9668, 2654428285, { deploymentBudgetPolicy: "exact-v1", decisionCadence: "fixed-planning" }) :
+    S.create(1573, 25, { rulesVersion: 21 });
   for (const side of ["a", "b"]) {
+    if (opening) {
+      S.deploy(w, side, S.observe(w, side).plan);
+      continue;
+    }
     const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
     plan.ships = plan.ships.slice(0, side === "a" ? 2 : 1);
     plan.ships[0].modules = { drive: 2, capture: 1, shield: 1 };
     if (side === "a") plan.ships[1].modules = { drive: 1 };
     S.deploy(w, side, plan);
   }
-  w.time = 1000;
   const [lead, wing] = w.ships;
-  Object.assign(lead, { layer: 2, x: 60000, y: 0, vx: 0, vy: 1 });
-  if (locked) lead.flight = { mode: "burn", heading: 0, power: .1, startedAt: w.time, duration: 60, captainFlightLock: "until-pass" };
-  require("./helpers/delivered-contact.cjs").replaceDeliveredContacts(w, "a", [
-    { id: "encounter-track", ownerId: lead.id, kind: "track", layer: 2, epoch: 999,
-      x: 60010, y: 10, vx: 0, vy: 1, positionSigma: 6, velocitySigma: .03 },
-  ]);
+  if (!opening) {
+    w.time = 1000;
+    Object.assign(lead, { layer: 2, x: 60000, y: 0, vx: 0, vy: 1 });
+    if (locked) lead.flight = { mode: "burn", heading: 0, power: .1, startedAt: w.time, duration: 60, captainFlightLock: "until-pass" };
+    require("./helpers/delivered-contact.cjs").replaceDeliveredContacts(w, "a", [
+      { id: "encounter-track", ownerId: lead.id, kind: "track", layer: 2, epoch: 999,
+        x: 60010, y: 10, vx: 0, vy: 1, positionSigma: 6, velocitySigma: .03 },
+    ]);
+  }
   const observation = S.observe(w, "a"), calls = [];
-  const f = await compactController(t, { allowSubmissions: true, settings: { experiment: false },
+  const f = await compactController(t, { opening, allowSubmissions: true, settings: { experiment: false },
     observationOverrides: { ...observation, boundaryRevision: 7 }, respond: async (url, opts) => {
     if (opts.method !== "POST") return;
     const { turn, command, horizon } = JSON.parse(opts.body);
@@ -280,10 +287,65 @@ async function encounterController(t, { locked = false } = {}) {
       return Response.json(await S.previewAsync(w, "a", command, { horizon }));
     }
   } });
+  if (opening) return { ...f, observation, calls, lead: lead.id };
   const intent = { contactId: "encounter-track", ownerId: lead.id, after: 120, minCoast: 12, timeLocked: true,
     groups: [{ shipIds: [lead.id], x: 118, y: -9, vx: 1, vy: .2, spacingKm: 0, offsetSeconds: 0 }] };
   return { ...f, intent, calls, lead: lead.id, wing: wing.id, shield: lead.inventory.find(m => m.type === "shield").id };
 }
+test("opening encounter example previews and stages a public-body arrival from layer 2 without contacts", async t => {
+  const f = await encounterController(t, { opening: true });
+  assert.deepEqual(f.observation.contacts, []);
+  const result = await f.step(async ({ tools, prompt }) => {
+    const { snapshotId, decisionBrief: { encounter } } = JSON.parse(prompt.split("\n")[0]);
+    assert.ok(Buffer.byteLength(JSON.stringify({ encounter })) <= 512);
+    assert.match(tools.preview_draft.description, /preview_encounter/);
+    assert.match(encounter.use, /Optional.*stage_encounter.*validate and seal/);
+    const { tool, arguments: args } = encounter.example;
+    assert.equal(tool, "preview_encounter");
+    assert.equal(args.snapshotId, snapshotId);
+    const wire = require("../provider-schema.cjs").providerSchema(tools[tool].inputSchema);
+    require("../closed-tool-schema.cjs").validate(args, wire, { tool });
+    const { intent } = args, [group] = intent.groups;
+    const body = f.observation.bodies.find(b => b.id === intent.bodyId);
+    assert.equal(body.id, f.observation.publicRelicSites[0].bodyId);
+    assert.ok(["planet", "moon"].includes(body.kind) && Math.hypot(group.x, group.y) > body.radius);
+    assert.deepEqual(group.shipIds, [f.lead]);
+    const preview = patch => tools[tool].call({ ...args, intent: { ...intent, ...patch } });
+    await assert.rejects(preview({ ownerId: f.lead }), { code: "INVALID_COMMAND" });
+    await assert.rejects(preview({ groups: [{ ...group, shipIds: ["b-1"] }] }), { code: "INVALID_COMMAND" });
+    await assert.rejects(tools[tool].call({ ...args, snapshotId: "old" }), e => e.issues?.[0]?.code === "ENCOUNTER_STALE");
+    for (const bodyId of ["star", "not-a-body"]) {
+      const invalid = await preview({ bodyId });
+      assert.ok(invalid.options.every(option => !option.feasible && !option.next && option.issue));
+    }
+    assert.deepEqual(f.calls, []);
+    const response = await tools[tool].call(args);
+    assert.equal(response.staged, false);
+    assert.equal(response.bodyId, body.id);
+    assert.match(response.basis, /ephemeris.*no occupancy/i);
+    assert.ok(!response.columns.includes("trackSigmaKm"));
+    assert.ok(Buffer.byteLength(JSON.stringify(response)) < tools[tool].resultBytes);
+    const option = response.options.find(option => option.feasible);
+    assert.ok(option, JSON.stringify(response.options));
+    assert.equal(option.rows[0].length, response.columns.length);
+    const staged = await tools.stage_encounter.call(option.next.arguments);
+    assert.ok(staged.validationRequired && !staged.sealed);
+    const { input } = await tools.read_draft.call({ draftId: staged.draftId, facet: "input" });
+    const { flight } = input.command.groups.find(g => g.shipIds.includes(f.lead));
+    assert.deepEqual(flight.legs.filter(leg => leg.mode === "translate").map(leg => leg.toLayer), [1, 0]);
+    assert.ok(f.calls.every(call => call.action === "preview"));
+    assert.ok(f.calls.some(call => isDeepStrictEqual(call.command, input.command)));
+    await assert.rejects(tools.stage_encounter.call(option.next.arguments), e => e.issues?.[0]?.code === "ENCOUNTER_STALE");
+    return {};
+  });
+  assert.equal(result.lastError?.code, "PLAYER_INCOMPLETE", JSON.stringify(result.lastError));
+  const later = await compactController(t, { observationOverrides: { ...f.observation, turn: 1 } });
+  const next = await later.step(async ({ prompt }) => {
+    assert.equal(JSON.parse(prompt.split("\n")[0]).decisionBrief.encounter, undefined);
+    return {};
+  });
+  assert.equal(next.lastError?.code, "PLAYER_INCOMPLETE", JSON.stringify(next.lastError));
+});
 test("encounter preview stages only an exact reviewed flight and leaves validation and seal separate", async t => {
   const f = await encounterController(t);
   const result = await f.step(async ({ tools, prompt }) => {
@@ -387,6 +449,8 @@ test("encounter rejects other sides' hulls and active or drafted captain flight 
     await assert.rejects(preview({ ...f.intent, groups: [{ ...f.intent.groups[0], shipIds: ["b-1"] }] }), { code: "INVALID_COMMAND" });
     await assert.rejects(preview({ ...f.intent, groups: [f.intent.groups[0], f.intent.groups[0]] }), /one encounter slot/);
     await assert.rejects(preview(f.intent), error => error.issues?.[0]?.code === "ENCOUNTER_CAPTAIN_LOCK");
+    await assert.rejects(preview({ bodyId: "planet-1", after: 7200, minCoast: 20, groups: f.intent.groups }),
+      error => error.issues?.[0]?.code === "ENCOUNTER_CAPTAIN_LOCK");
     const { draftId } = await tools.draft_edit.call({ snapshotId, draftId: staged.draftId, shipId: f.wing,
       patch: { flight: { mode: "burn", heading: 0, power: .1, duration: 60, captainFlightLock: "until-pass" } } });
     await assert.rejects(tools.preview_encounter.call({ snapshotId, draftId, intent: { ...f.intent,

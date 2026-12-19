@@ -34,8 +34,8 @@ const descriptions = Object.freeze({
   save_pattern: "Save a typed workshop bundle to the selected pattern. Use expectedRevision:0 to create in an unbound workshop. Non-launchable kits include why.",
   preview_pattern: "Review only. Strike: use powered warhead hulls, a delivered track and a gate window. Omit draftId only without a draft. Entry evidence cannot predict returns or fusing. sensorDueAt differs from entry and arming. Check awaitingOrders. For support, next stages both edits; stageAsIs keeps the original.",
   stage_pattern: "Stage reviewed patterns, roles, recalls, releases or aborts. Quick strikes can start a draft. Re-preview after participant edits. Validate then seal.",
-  preview_encounter: "Compare own same-layer flights around a delivered ranged track, extrapolated at constant velocity. Use map-axis relative positions (km) and velocities (km/s), and .05 s timing increments from NOW. Omit draftId only without a draft. No orders staged.",
-  stage_encounter: "Stage one exact feasible option from preview_encounter. Its snapshot and draft revision must still match. Changes flight only; validate and seal separately.",
+  preview_encounter: "Compare drive peaks and coasts for timed groups at a public planet/moon (ephemeris, auto gateways) or fresh same-layer ranged track (constant velocity). Map axes: x,y km from center, vx,vy relative km/s at NOW + after + offsetSeconds (.05 s steps). Include current draftId if any. No edits.",
+  stage_encounter: "Stage exact preview_encounter flights only. Same snapshot and draft revision. Validate then seal.",
   stage_link_order: "Stage a granted template from ship/pattern. Cue requires an own delivered ranged contact ID. Submit separately.",
   configure_squadron: "Stage an own squadron edit. Omit id to create; shipIds infers roles, members sets them. Blocks own routine reactions. The default escalation:captain sends plan exceptions to the leader for MD-1 review or Luna fault recovery. Blocks patch by ID or unique type. New custom blocks require params.source. Validate and seal normally.",
   list_squadron_playbooks: "List playbooks, blocks and triggers. Filter by one playbook or block for exact defaults or parameters.",
@@ -578,10 +578,15 @@ function planningEncounters() {
   const num = { type: "number" };
   const group = record({ shipIds: ids(1, maxShips), x: num, y: num, vx: num, vy: num,
     offsetSeconds: { ...num, minimum: -maxTime, maximum: maxTime }, spacingKm: { ...num, minimum: 0 } });
-  const intent = record({ contactId: id, ownerId: id, after: { ...num, minimum: .05, maximum: maxTime },
-    groups: list(group, 1, maxShips), minCoast: { ...num, minimum: 0, maximum: maxTime },
-    maxPeak: { ...num, minimum: 0, description: "Maximum per-hull drive brightness above idle." }, timeLocked: flag },
-  ["contactId", "after", "groups", "minCoast"]);
+  const intent = {
+    ...record({ bodyId: id, contactId: id, ownerId: id, after: { ...num, minimum: .05, maximum: maxTime },
+      groups: list(group, 1, maxShips), minCoast: { ...num, minimum: 0, maximum: maxTime },
+      maxPeak: { ...num, minimum: 0, description: "Maximum per-hull drive brightness above idle." }, timeLocked: flag },
+    ["after", "groups", "minCoast"]),
+    ...choice([{ required: ["bodyId"] }, { required: ["contactId"] }]),
+    not: choice([{ required: ["bodyId", "contactId"] }, { required: ["bodyId", "ownerId"] }]),
+    description: "Use bodyId OR contactId (+ optional ownerId).",
+  };
   return {
     preview_encounter: tool("preview_encounter", record({ snapshotId: id, draftId: id, intent }, ["snapshotId", "intent"]),
       (args, scope) => {

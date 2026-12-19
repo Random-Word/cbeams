@@ -147,8 +147,9 @@ const encounterLocked = (ship, time, draft) => Commands.captainFlightLocked(ship
 const encounterConflict = (id, draft) => draft?.input.command?.reconfigure?.some(op =>
   [op.shipId, op.targetId, op.childId].includes(id)) || patternActors(draft)?.includes(id) || draft?.strikeSupportShipId === id;
 
-function encounterCue(tools, observation, snapshotId, pendingDraft) {
-  if (!tools.preview_encounter || !tools.preview_draft || !tools.stage_encounter || !observation.contacts?.length) return;
+function encounterCue(tools, observation, snapshotId, pendingDraft, initialDecision) {
+  if (!tools.preview_encounter || !tools.preview_draft || !tools.stage_encounter ||
+      !initialDecision && !observation.contacts?.length) return;
   const draft = pendingDraft?.snapshotId === snapshotId ? pendingDraft : null;
   const fits = id => typeof id === "string" && id.length > 0 && id.length <= 256;
   const owners = new Set(observation.own.map(ship => ship.contactPictureOwnerId ?? ship.id));
@@ -156,7 +157,7 @@ function encounterCue(tools, observation, snapshotId, pendingDraft) {
     !encounterLocked(ship, observation.time, draft) && !encounterConflict(ship.id, draft));
   if (!hulls.length) return;
   // Give one address in observation order, not a ranked target or a proposed flight.
-  for (const track of observation.contacts) {
+  for (const track of observation.contacts || []) {
     const ownerId = track.ownerId ?? track.receiverId;
     if (!fits(track.id) || !fits(ownerId) || !owners.has(ownerId) || !Encounter.freshTrack(track, observation.time)) continue;
     const ship = hulls.find(s => (s.layer ?? 0) === (track.layer ?? 0));
@@ -164,6 +165,27 @@ function encounterCue(tools, observation, snapshotId, pendingDraft) {
     const encounter = { exampleIds: { contactId: track.id, ownerId, shipIds: [ship.id] }, ...(draft && { draftId: draft.id }),
       use: "Optional: preview_encounter compares timed group arrivals, drive peaks and final coasts relative to a constant-velocity track. " +
         "preview_draft forecasts your draft. Neither stages orders. stage_encounter stages flights only; validate and seal separately." };
+    if (utf8({ encounter }) <= 512) return encounter;
+  }
+  if (!initialDecision) return;
+  const ship = hulls.find(s => s.inventory.some(m => m.type === "drive" && m.hp > 0) &&
+    (!s.layer || observation.gateways?.length && !s.cargoCount));
+  const after = Math.floor(Math.min(7200, observation.rules?.maxFlightHorizon ?? 7200,
+    observation.commandLimits?.maxPreviewHorizon ?? 7200));
+  if (!ship || !(after > 20)) return;
+  const examples = observation.publicRelicSites?.length ? observation.publicRelicSites.map(site => site.bodyId) :
+    (observation.bodies || []).map(body => body.id);
+  for (const id of examples) {
+    if (!fits(id)) continue;
+    const reference = Encounter.bodyReference(observation, id);
+    if (!reference) continue;
+    const intent = { bodyId: id, after, minCoast: 20, groups: [{
+      shipIds: [ship.id], x: Math.ceil(reference.body.radius) + 4000, y: 5000, vx: 0, vy: 0, offsetSeconds: 0, spacingKm: 0,
+    }] };
+    const encounter = {
+      example: checkedCall(tools, "preview_encounter", { snapshotId, ...(draft && { draftId: draft.id }), intent }),
+      use: "Optional example: time arrivals at a public body before contact, gateways included. preview_draft checks routes. stage_encounter edits flight only; validate and seal separately.",
+    };
     if (utf8({ encounter }) <= 512) return encounter;
   }
 }
@@ -2557,7 +2579,7 @@ function playerRuntime(dir, { provider, maxToolCalls = COMMANDER_TOOL_CALLS, req
                 warnings: Play.reflexWarnings(Play.commander(current)).map(({ code, shipIds }) => ({ code, shipIds })) } } : {}),
               ...(checked.warnings?.length ? { advisoryWarnings: checked.warnings.slice(0, 3).map(w => ({ code: w.code, shipIds: w.shipIds, message: w.message })) } : {}) } };
           } },
-        preview_draft: { mutating: false, description: "Forecast the draft or 1–4 named branches for the requested horizon. captureClockComparison compares live and draft pickup estimates when editing an active capture. routeReview separates forecast blockers from warnings; this does not validate sealing. Uses delivered references; forecasts do not prove survival or impossibility. propulsionLoss assumes zero thrust from the chosen epoch, not predicted damage. inspect_preview expands paths.",
+        preview_draft: { mutating: false, description: "Forecast draft or 1–4 branches. preview_encounter solves timed groups at public bodies or tracks. captureClockComparison: live vs draft pickup ETA. routeReview: blockers vs warnings, not seal validation. No proof of survival or impossibility. propulsionLoss assumes zero thrust, not damage. inspect_preview expands paths.",
           resultBytes: 16384,
           summary: Play.previewSummary,
           get inputSchema() { return Typed.wire(schema({ draftId: { type: "string" }, snapshotId: { type: "string" },
@@ -3344,9 +3366,10 @@ function playerRuntime(dir, { provider, maxToolCalls = COMMANDER_TOOL_CALLS, req
             await api("", undefined, true, signal);
             if (!samePlanningRevision(origin)) throw staleEncounter();
             const choices = new Map();
+            const body = intent.bodyId !== undefined;
             const comparison = options.map(option => {
               const rows = option.rows.map(row => [row.shipId, row.at, row.x, row.y, row.vx, row.vy,
-                row.positionError, row.velocityError, row.peak, row.coast, row.powered, row.deltaV, row.trackSigma,
+                row.positionError, row.velocityError, row.peak, row.coast, row.powered, row.deltaV, ...(body ? [] : [row.trackSigma]),
                 row.segments.filter(s => s.brightness > 0).map(s => [s.from, s.through, s.brightness]), note(row.issue)]);
               const optionId = option.ok ? crypto.randomUUID() : null;
               if (optionId) choices.set(optionId, encounterSteps(option.flights));
@@ -3356,9 +3379,12 @@ function playerRuntime(dir, { provider, maxToolCalls = COMMANDER_TOOL_CALLS, req
             });
             encounterReview = { origin, draftId: draft?.id, choices };
             return { snapshotId: args.snapshotId, draftId: draft?.id ?? null, revision: draft?.revision ?? null,
-              staged: false, basis: "Own-flight forecast against a constant-velocity delivered track, not a prediction of the contact or its detection. at is absolute match time; positions and velocities are relative.",
+              staged: false, ...(body && { bodyId: intent.bodyId }),
+              basis: (body ? "Public planet/moon ephemeris only; no occupancy or capture prediction." :
+                "Own-flight forecast against a constant-velocity delivered track, not a prediction of the contact or its detection.") +
+                " at is absolute match time; map-axis positions (km from center) and velocities (km/s) are relative at that time.",
               columns: ["shipId", "at", "x", "y", "vx", "vy", "positionError", "velocityError",
-                "peakAboveIdle", "finalCoastSeconds", "poweredSeconds", "deltaV", "trackSigmaKm",
+                "peakAboveIdle", "finalCoastSeconds", "poweredSeconds", "deltaV", ...(body ? [] : ["trackSigmaKm"]),
                 "driveBurns[from,through,brightnessAboveIdle]", "issue"],
               options: comparison, recovery: choices.size ?
                 "Choose one option's next to stage its exact flights. Any draft edit requires a new preview; validate and seal separately." :
@@ -3809,7 +3835,7 @@ function playerRuntime(dir, { provider, maxToolCalls = COMMANDER_TOOL_CALLS, req
             { ...context, initialDecision: firstOrdersDecision() })));
       if (briefing?.decisionBrief) {
         const { mustSee, exceptions } = briefing.decisionBrief;
-        const encounter = encounterCue(publishedTools, promptView.source, briefing.snapshotId, state.draft);
+        const encounter = encounterCue(publishedTools, promptView.source, briefing.snapshotId, state.draft, firstOrdersDecision());
         if (encounter) briefing.decisionBrief.encounter = encounter;
         if (strikePlanning) {
           const cue = missileStrikeCue(publishedTools, promptView, briefing.snapshotId, state.draft);
