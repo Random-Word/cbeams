@@ -500,7 +500,7 @@
       const status = $("Status");
       const live = liveLink?.state === "live";
       status.textContent = live ? "LIVE" : candidate?.available ? "" : "VOICE ONLY";
-      const label = live ? `Adjutant Live voice connected (${liveModel || "gpt-live-1.1"})` :
+      const label = live ? `Adjutant Live voice connected (${liveModel || "gpt-live-1.2"})` :
         candidate?.available ? "Adjutant AI online" : "Voice only — AI offline";
       status.setAttribute("aria-label", label);
       status.title = status.dataset.tip = [label, !live && (reason || candidate?.reason)].filter(Boolean).join(" · ");
