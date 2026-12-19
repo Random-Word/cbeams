@@ -3,10 +3,11 @@
   const api = factory(node ? require("./module-physics.js") : root.ModulePhysics,
     node ? require("./spectral-law.js") : root.SpectralLaw,
     node ? require("./contact-targeting.js") : root.ContactTargeting,
-    node ? require("./play-commands-core.js") : root.CbeamsPlayCommandsCore);
+    node ? require("./play-commands-core.js") : root.CbeamsPlayCommandsCore,
+    node ? require("./celestial-ephemeris.js") : root.CelestialEphemeris);
   if (node) module.exports = api;
   else root.CbeamsEncounter = api;
-})(typeof globalThis === "object" ? globalThis : this, function (Physics, Spectral, Targeting, Commands) {
+})(typeof globalThis === "object" ? globalThis : this, function (Physics, Spectral, Targeting, Commands, Celestial) {
   "use strict";
   const HZ = 20, CLOCK_EPS = 1e-8, LEDGER_EPS = .00050001;
   const MAX_HORIZON = 86400, MIN_LEG = 1, PASSES = 4;
@@ -28,6 +29,20 @@
     const x = contact.x + contact.vx * dt, y = contact.y + contact.vy * dt;
     const sigma = Commands.strikePositionSigma(contact, absoluteTime);
     return finite(x) && finite(y) ? { x, y, vx: contact.vx, vy: contact.vy, sigma: finite(sigma) ? sigma : null } : null;
+  }
+
+  function bodyReference(observation, bodyId) {
+    const bodies = observation?.bodies;
+    if (!id(bodyId) || !Array.isArray(bodies)) return null;
+    const body = bodies.find(b => b?.id === bodyId);
+    if (!body?.parentId || !["planet", "moon"].includes(body.kind)) return null;
+    let ephemeris;
+    try { ephemeris = Celestial.createEphemeris(bodies); }
+    catch { return null; }
+    return { body, at(absoluteTime) {
+      try { return { ...ephemeris.pose(bodyId, absoluteTime), sigma: null }; }
+      catch { return null; }
+    } };
   }
 
   function freshTrack(contact, now) {
@@ -56,9 +71,27 @@
   const failed = (name, after, issue, rows = []) => ({ name, after, ok: false, flights: new Map(),
     rows, peak: null, coast: null, issue });
 
+  function encounterReference(observation, intent, own) {
+    if (intent.bodyId !== undefined) {
+      if (intent.contactId !== undefined || intent.ownerId !== undefined)
+        return "Choose either a public bodyId or a delivered contactId with optional ownerId, not both.";
+      return bodyReference(observation, intent.bodyId) ?? "Select a public planet or moon with a valid orbital ephemeris.";
+    }
+    if (!Array.isArray(observation.contacts) || !id(intent.contactId) || intent.ownerId !== undefined && !id(intent.ownerId))
+      return "Select a delivered contact and, if needed, its picture owner.";
+    const owners = new Set([...own.values()].map(ship => ship.contactPictureOwnerId ?? ship.id));
+    const contacts = observation.contacts.filter(c => c?.id === intent.contactId &&
+      (intent.ownerId === undefined || (c.ownerId ?? c.receiverId) === intent.ownerId));
+    const contact = contacts[0], owner = contact?.ownerId ?? contact?.receiverId;
+    if (contacts.length !== 1 || !owners.has(owner))
+      return contacts.length > 1 ? "This contact ID is ambiguous; select its picture owner." :
+        "The contact is not in the selected own contact picture.";
+    if (!freshTrack(contact, observation.time)) return "Select a fresh, non-suspect delivered ranged track.";
+    return { contact, at: time => project(contact, time) };
+  }
+
   function prepare(observation, intent, forecast) {
-    if (!finite(observation?.time) || observation.time < 0 || !Array.isArray(observation.own) ||
-      !Array.isArray(observation.contacts) || typeof forecast !== "function")
+    if (!finite(observation?.time) || observation.time < 0 || !Array.isArray(observation.own) || typeof forecast !== "function")
       return "Encounter planning needs a private SYSTEM observation and a flight preview.";
     const limit = Math.min(observation.rules?.maxFlightHorizon ?? MAX_HORIZON, MAX_HORIZON);
     const cap = Math.floor(limit * HZ);
@@ -68,18 +101,9 @@
       intent.maxPeak !== undefined && (!finite(intent.maxPeak) || intent.maxPeak < 0) ||
       intent.timeLocked !== undefined && typeof intent.timeLocked !== "boolean")
       return "Minimum coast and optional peak cap must be nonnegative finite numbers; timeLocked must be a boolean.";
-    if (!id(intent.contactId) || intent.ownerId !== undefined && !id(intent.ownerId))
-      return "Select a delivered contact and, if needed, its picture owner.";
     const own = new Map(observation.own.filter(ship => id(ship?.id)).map(ship => [ship.id, ship]));
-    const owners = new Set([...own.values()].map(ship => ship.contactPictureOwnerId ?? ship.id));
-    const contacts = observation.contacts.filter(c => c?.id === intent.contactId &&
-      (intent.ownerId === undefined || (c.ownerId ?? c.receiverId) === intent.ownerId));
-    const contact = contacts[0], owner = contact?.ownerId ?? contact?.receiverId;
-    if (contacts.length !== 1 || !owners.has(owner))
-      return contacts.length > 1 ? "This contact ID is ambiguous; select its picture owner." :
-        "The contact is not in the selected own contact picture.";
-    const now = observation.time;
-    if (!freshTrack(contact, now)) return "Select a fresh, non-suspect delivered ranged track.";
+    const reference = encounterReference(observation, intent, own);
+    if (typeof reference === "string") return reference;
     if (!Array.isArray(intent.groups) || !intent.groups.length || intent.groups.length > own.size)
       return "Select at least one own flight group.";
     const after = ticks(intent.after), hulls = [], used = new Set();
@@ -94,9 +118,11 @@
         const ship = own.get(shipId);
         if (!id(shipId) || used.has(shipId) || !editableHull(ship))
           return "Every hull must be a distinct editable own hull with live hardware and a known pose.";
-        if (layer(ship) !== layer(contact)) return "Every selected hull must be in the contact's layer.";
+        if (reference.contact && layer(ship) !== layer(reference.contact)) return "Every selected hull must be in the contact's layer.";
         const relative = slot(group, index);
         if (!pose(relative)) return "A spaced slot is outside the numeric range.";
+        if (reference.body && Math.hypot(relative.x, relative.y) <= reference.body.radius + (ship.radius ?? 0))
+          return `${shipId}'s slot intersects the public body's surface. Increase its offset or adjust spacing.`;
         const drives = ship.inventory.filter(m => m?.hp > 0 && m.type === "drive").length;
         const thrust = Physics.driveRatedForce(drives);
         const acceleration = thrust / ship.mass;
@@ -108,7 +134,7 @@
     }
     const floorCoast = Math.floor(intent.minCoast * HZ);
     const finalCoast = floorCoast + Number(floorCoast / HZ < intent.minCoast);
-    return { now, contact, hulls, after, cap, finalCoast, minCoast: intent.minCoast, maxPeak: intent.maxPeak,
+    return { now: observation.time, reference, hulls, after, cap, finalCoast, minCoast: intent.minCoast, maxPeak: intent.maxPeak,
       timeLocked: intent.timeLocked === true };
   }
 
@@ -119,7 +145,7 @@
     if (active < MIN_LEG || !limit) return { mode: "sequence", legs: [
       { mode: "coast", duration: final }, { mode: "coast" },
     ] };
-    const { ship } = hull;
+    const ship = hull.exit ?? hull.ship;
     const dx = target.x - ship.x - ship.vx * final, dy = target.y - ship.y - ship.vy * final;
     const dvx = target.vx - ship.vx, dvy = target.vy - ship.vy;
     const legs = [];
@@ -204,6 +230,26 @@
       peakUpper: exactPeak ?? (lastBurn === null ? 0 : peak + brightness(LEDGER_EPS, hull.drives)) };
   }
 
+  function gatewayExit(path, ship, legs) {
+    const points = path?.points, first = points?.[0];
+    if (!Array.isArray(points) || !first || layer(first) !== layer(ship) || !Array.isArray(path.transitions) ||
+      !Array.isArray(path.fallbacks) || path.fallbacks.length) return null;
+    let previous = first, exit, index = 0;
+    for (const point of points) {
+      if (!point) return null;
+      if (layer(point) !== layer(previous) || point.segment !== previous.segment) {
+        const step = path.transitions[index];
+        if (step?.index !== index || step.mode !== "translate" || legs[index]?.toLayer !== point.layer ||
+          point.segment !== previous.segment + 1 || !atClock(step.time, point.time) ||
+          !atClock(previous.time, point.time) || !pose(point)) return null;
+        exit = point;
+        index++;
+      }
+      previous = point;
+    }
+    return index === legs.length && exit?.layer === 0 ? exit : null;
+  }
+
   function review(path, hull, target, now, previewEnd, minCoast, maxPeak) {
     const row = rowFor(hull.ship.id, target.at);
     if (!path) return { ...row, issue: "This hull has no preview path." };
@@ -217,8 +263,21 @@
     if (!atClock(first?.time, now) || !finite(previewEnd) || previewEnd < target.at - CLOCK_EPS ||
       !finite(last?.time) || last.time < target.at - CLOCK_EPS)
       return { ...row, issue: "The flight preview ended before the scheduled encounter or used a different start." };
+    if (target.body) {
+      const surface = path.surfaceAssessment;
+      if (surface?.status !== "clear-through-preview" || !atClock(surface.from, now) ||
+        !finite(surface.through) || surface.through < target.at - CLOCK_EPS ||
+        surface.hazard || path.surfaceClearance?.km <= 0 || !Array.isArray(path.fallbacks))
+        return { ...row, issue: "The preview does not verify surface clearance without fallbacks through arrival." };
+    }
+    if (hull.prefix) {
+      const exit = gatewayExit(path, hull.ship, hull.prefix);
+      if (!exit || !atClock(exit.time, hull.exit.time))
+        return { ...row, issue: "The integrated preview does not verify the scheduled gateway exit." };
+    }
     const point = points.find(p => atClock(p?.time, target.at));
-    if (!pose(point) || points.some(p => !p || layer(p) !== layer(hull.ship) || (p.segment ?? 0) !== (first.segment ?? 0)))
+    if (!pose(point) || (hull.prefix ? point.layer !== 0 :
+      points.some(p => !p || layer(p) !== layer(hull.ship) || (p.segment ?? 0) !== (first.segment ?? 0))))
       return { ...row, issue: "No exact same-layer position and velocity at the scheduled encounter." };
     const x = point.x - target.reference.x, y = point.y - target.reference.y;
     const vx = point.vx - target.reference.vx, vy = point.vy - target.reference.vy;
@@ -251,47 +310,100 @@
     });
   }
 
+  async function previewPaths(forecast, flights, horizon, signal) {
+    try {
+      const preview = await requestPreview(forecast, flights, horizon, signal);
+      signal?.throwIfAborted();
+      const paths = new Map();
+      if (Array.isArray(preview?.paths)) for (const path of preview.paths)
+        if (path) paths.set(path.id, paths.has(path.id) ? null : path);
+      return { paths, end: preview?.end };
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error?.name === "AbortError") throw error;
+      const detail = error?.issues?.[0]?.message ?? error?.message;
+      return { issue: typeof detail === "string" ?
+        `Flight preview rejected: ${detail.slice(0, 180)}` : "Flight preview rejected the proposed orders." };
+    }
+  }
+
+  async function departures(context, observation, base, forecast, signal) {
+    const { reference, now, cap } = context;
+    const hulls = context.hulls.map(hull => ({ ...hull }));
+    const targets = hulls.map(({ offset, relative }) => {
+      const duration = base + offset, at = now + duration / HZ, p = reference.at(at);
+      return { duration, at, reference: p, body: reference.body, x: p?.x + relative.x, y: p?.y + relative.y,
+        vx: p?.vx + relative.vx, vy: p?.vy + relative.vy };
+    });
+    if (targets.some(target => !pose(target))) return { issue: "The projected encounter coordinates are outside the numeric range." };
+    const horizon = Math.max(...targets.map(target => target.duration)) / HZ;
+    const flights = new Map();
+    for (const [i, { ship }] of hulls.entries()) {
+      if (!reference.body || !layer(ship)) continue;
+      const { x, y } = targets[i];
+      try {
+        const transitTimeout = Math.min(horizon, Math.floor(cap / layer(ship)) / HZ);
+        const flight = Commands.ftlTransit({ point: { x, y }, toLayer: 0, finalLeg: "coast", transitTimeout },
+          { shipId: ship.id, own: [ship], rules: observation.rules, gateways: observation.gateways });
+        flights.set(ship.id, flight);
+      } catch (error) {
+        return { issue: `${ship.id}: ${error.issues?.[0]?.message ?? "No public gateway route to layer 0."}` };
+      }
+    }
+    if (flights.size) {
+      const preview = await previewPaths(forecast, flights, horizon, signal);
+      if (preview.issue) return preview;
+      for (const [i, hull] of hulls.entries()) {
+        const { ship } = hull, flight = flights.get(ship.id);
+        if (!flight) continue;
+        const path = preview.paths.get(ship.id), legs = flight.legs.slice(0, -1);
+        // The coast after the last translation is only a probe. Verify the entire
+        // replacement sequence, including any later surface crossings, in review.
+        const exit = gatewayExit(path, ship, legs);
+        if (!exit || !atClock(path.points[0].time, now) || !finite(preview.end) || exit.time > preview.end + CLOCK_EPS)
+          return { issue: `${ship.id}: no verified gateway exit to layer 0. Try a later encounter.` };
+        const remaining = Math.floor((targets[i].at - exit.time + CLOCK_EPS) * HZ);
+        if (remaining < MIN_LEG) return { issue: `${ship.id}: allow more time after gateway transit.` };
+        targets[i].duration = remaining;
+        hull.exit = exit;
+        // A timeout at the crossing itself expires before translation. Keep
+        // headroom without reserving the entire probe timeout per leg.
+        hull.prefix = legs.map((leg, index) => {
+          const start = index ? path.transitions[index - 1].time : now;
+          const elapsed = path.transitions[index].time - start;
+          return { ...leg, timeout: Math.ceil((elapsed + 1) * HZ) / HZ };
+        });
+      }
+    }
+    return { ...context, hulls, targets, horizon, after: base };
+  }
+
   const sameFlight = (a, b) => a.legs.length === b.legs.length && a.legs.every((leg, i) => {
     const other = b.legs[i];
     return leg.mode === other.mode && leg.duration === other.duration && leg.heading === other.heading && leg.power === other.power;
   });
 
-  async function attempt(context, name, base, coast, profile, forecast, signal) {
-    const { hulls, contact, now, maxPeak } = context;
-    const after = base / HZ;
-    const targets = hulls.map(({ offset, relative }) => {
-      const duration = base + offset, at = now + duration / HZ, reference = project(contact, at);
-      return { duration, at, reference, x: reference?.x + relative.x, y: reference?.y + relative.y,
-        vx: reference?.vx + relative.vx, vy: reference?.vy + relative.vy };
-    });
-    if (targets.some(target => !pose(target))) return failed(name, after, "The projected encounter coordinates are outside the numeric range.");
-    const horizon = Math.max(...targets.map(target => target.duration)) / HZ;
+  async function attempt(context, name, coast, profile, forecast, signal) {
+    const { hulls, targets, now, maxPeak, horizon } = context;
+    const after = context.after / HZ;
     const aim = targets.map(target => ({ ...target }));
     const notVerified = issue => failed(name, after, issue,
       hulls.map((hull, i) => ({ ...rowFor(hull.ship.id, targets[i].at), issue })));
     let best, bestCount = -1, bestMiss = Infinity, prior;
     for (let pass = 0; pass < PASSES; pass++) {
       signal?.throwIfAborted();
-      const flights = new Map(hulls.map((hull, i) =>
-        [hull.ship.id, schedule(hull, aim[i], targets[i].duration, coast, profile, maxPeak)]));
+      const flights = new Map(hulls.map((hull, i) => {
+        const flight = schedule(hull, aim[i], targets[i].duration, coast, profile, maxPeak);
+        if (flight && hull.prefix) flight.legs.unshift(...hull.prefix);
+        return [hull.ship.id, flight];
+      }));
       if ([...flights.values()].includes(null))
         return best ?? notVerified("The proposed flight is outside the numeric range.");
       if (prior && hulls.every(({ ship }) => sameFlight(flights.get(ship.id), prior.get(ship.id)))) break;
       prior = flights;
-      let preview;
-      try { preview = await requestPreview(forecast, flights, horizon, signal); }
-      catch (error) {
-        signal?.throwIfAborted();
-        if (error?.name === "AbortError") throw error;
-        const detail = error?.issues?.[0]?.message ?? error?.message;
-        return best ?? notVerified(typeof detail === "string" ?
-          `Flight preview rejected: ${detail.slice(0, 180)}` : "Flight preview rejected the proposed orders.");
-      }
-      signal?.throwIfAborted();
-      const paths = new Map();
-      if (Array.isArray(preview?.paths)) for (const path of preview.paths)
-        if (path) paths.set(path.id, paths.has(path.id) ? null : path);
-      const rows = hulls.map((hull, i) => review(paths.get(hull.ship.id), hull, targets[i], now, preview?.end,
+      const preview = await previewPaths(forecast, flights, horizon, signal);
+      if (preview.issue) return best ?? notVerified(preview.issue);
+      const rows = hulls.map((hull, i) => review(preview.paths.get(hull.ship.id), hull, targets[i], now, preview.end,
         Math.max(coast / HZ, context.minCoast), maxPeak));
       const verified = rows.filter(row => !row.issue).length, ok = verified === rows.length;
       const result = { name, after, ok, flights: ok ? flights : new Map(), rows,
@@ -329,24 +441,31 @@
     const { after, finalCoast, hulls, cap, maxPeak } = context;
     const shortest = Math.min(...hulls.map(hull => after + hull.offset));
     const longest = Math.max(...hulls.map(hull => after + hull.offset));
-    const run = (name, base, coast, profile) => attempt(context, name, base, coast, profile, forecast, signal);
-    const requested = await run("Requested", after, finalCoast, maxPeak === undefined ? .65 : 1);
+    const plan = await departures(context, observation, after, forecast, signal);
+    const run = (name, plan, coast, profile) => attempt(plan, name, coast, profile, forecast, signal);
+    const requested = plan.issue ? failed("Requested", after / HZ, plan.issue) :
+      await run("Requested", plan, finalCoast, maxPeak === undefined ? .65 : 1);
     const options = [requested];
-    if (maxPeak === undefined && shortest - finalCoast >= 4) {
-      const lower = await run("Lower peak", after, finalCoast, 1);
+    const available = plan.issue ? 0 : Math.min(...plan.targets.map(target => target.duration));
+    if (maxPeak === undefined && available - finalCoast >= 4) {
+      const lower = await run("Lower peak", plan, finalCoast, 1);
       if (!requested.ok || lower.ok && lower.peak < requested.peak - 1e-8) options.push(lower);
     }
-    const extra = Math.max(1, Math.round((shortest - finalCoast) / 4));
-    if (finalCoast + extra < shortest) {
-      const longer = await run("Longer coast", after, finalCoast + extra, 1);
+    const extra = Math.max(1, Math.round((available - finalCoast) / 4));
+    if (finalCoast + extra < available) {
+      const longer = await run("Longer coast", plan, finalCoast + extra, 1);
       if (!requested.ok || longer.ok && longer.coast > requested.coast + CLOCK_EPS) options.push(longer);
     }
     if (!context.timeLocked) {
       const delay = Math.min(cap - Math.max(after, longest), Math.max(Math.ceil(shortest / 2), finalCoast - shortest + 2, HZ));
-      if (delay > 0) options.push(await run("Later", after + delay, finalCoast, 1));
+      if (delay > 0) {
+        const later = await departures(context, observation, after + delay, forecast, signal);
+        options.push(later.issue ? failed("Later", (after + delay) / HZ, later.issue) :
+          await run("Later", later, finalCoast, 1));
+      }
     }
     return { options };
   }
 
-  return { solve, project, slot, freshTrack, editableHull };
+  return { solve, project, slot, freshTrack, editableHull, bodyReference };
 });
