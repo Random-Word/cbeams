@@ -7,7 +7,7 @@ const { fail } = require("./adjutant-http.cjs");
 
 const LIVE_VOICES = Object.freeze(["marin", "cedar", "sage", "coral", "alloy", "shimmer", "verse", "ash", "ballad", "echo",
   "halo", "vesper", "gleam", "meridian", "pearl", "willow", "stone"]);
-const LIVE_MODEL = "gpt-live-1.1";
+const LIVE_MODEL = "gpt-live-1.2";
 const LIVE_URL = "https://api.openai.com/v1/live/sessions";
 const SDP_LIMIT = 64 * 1024;
 const clean = value => typeof value === "string" ? value.replace(/[\x00-\x1f\x7f]+/g, " ").trim() : "";

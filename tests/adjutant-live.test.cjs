@@ -73,13 +73,13 @@ test("session creation forwards the WebRTC client-delegation contract and redact
   } } };
   const signal = new AbortController().signal;
   assert.deepEqual(await Live.createLiveSession({ sdp: offer, voice: "pearl", contextSummary: "Planning", options, signal }),
-    { ...answer, model: "gpt-live-1.1", voice: "pearl" });
+    { ...answer, model: "gpt-live-1.2", voice: "pearl" });
   assert.equal(upstream.url, "https://api.openai.com/v1/live/sessions");
   assert.equal(upstream.method, "POST");
   assert.deepEqual(upstream.headers, { Authorization: "Bearer private-key", "Content-Type": "application/json" });
   assert.deepEqual(upstream.body.transport, { type: "webrtc", sdp: offer });
   const { session } = upstream.body;
-  assert.equal(session.model, "gpt-live-1.1");
+  assert.equal(session.model, "gpt-live-1.2");
   assert.deepEqual(session.audio, { output: { voice: "pearl" } });
   assert.deepEqual(session.delegation, { type: "client" });
   assert.ok(session.instructions.includes("Delegation policy:"));
@@ -120,7 +120,7 @@ test("the game server issues Live sessions only for an authorized human match pe
   const status = async () => (await fetch(`${base}/api/adjutant/status`)).json();
   const capability = await status();
   assert.equal(capability.liveAvailable, true);
-  assert.equal(capability.liveModel, "gpt-live-1.1");
+  assert.equal(capability.liveModel, "gpt-live-1.2");
   assert.equal(capability.liveVoice, "marin");
   assert.deepEqual(capability.liveVoices, Live.LIVE_VOICES);
   assert.ok(!JSON.stringify(capability).includes("private-key"));
@@ -144,7 +144,7 @@ test("the game server issues Live sessions only for an authorized human match pe
   assert.equal(posted, 0);
   const started = await post(route, { sdp: offer }, player);
   assert.equal(started.status, 201);
-  assert.deepEqual(await started.json(), { ...answer, model: "gpt-live-1.1", voice: "marin" });
+  assert.deepEqual(await started.json(), { ...answer, model: "gpt-live-1.2", voice: "marin" });
   assert.equal(posted, 1);
   process.env.CBEAMS_ADJUTANT = "0";
   assert.equal((await status()).liveAvailable, false);
@@ -194,7 +194,7 @@ test("the browser delegates buffered voice and supersedes pending work without s
     fetchSession: async (body, { signal }) => {
       assert.equal(signal.aborted, false);
       assert.deepEqual(body, { sdp: offer, voice: "vesper", contextSummary: "Planning", history: [] });
-      return { ...answer, model: "gpt-live-1.1" };
+      return { ...answer, model: "gpt-live-1.2" };
     },
     onState: (state, detail) => states.push({ state, detail }),
     onTranscript: event => transcripts.push(event),
