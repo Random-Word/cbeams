@@ -92,7 +92,7 @@ test("memoized receiver joins never freshen evidence or cross receiver scopes", 
 test("contact-independent navigation keeps identical forces while pursuit and mobile cargo retain delivered targets", () => {
   const w = world(), ship = w.ships[0]; ship.layer = 0;
   const contact = { id: "target", kind: "track", ownerId: ship.id, layer: 0,
-    epoch: 0, x: ship.x + 100000, y: ship.y + 40000, vx: 0, vy: 0 };
+    epoch: 0, deliveredAt: 1, x: ship.x + 100000, y: ship.y + 40000, vx: 0, vy: 0 };
   const bodyId = w.bodies.find(body => body.kind === "planet").id;
   const fix = { ...contact, kind: "mobile" };
   for (const flight of [
@@ -107,8 +107,10 @@ test("contact-independent navigation keeps identical forces while pursuit and mo
   for (const flight of [{ mode: "intercept", contactId: contact.id }, { mode: "capture", cargoId: contact.id }]) {
     const target = { ...contact, kind: flight.mode === "capture" ? "cargo" : "track" };
     assert.equal(S.navigationUsesContacts(flight), true);
-    const receiver = S.clone(ship);
-    if (flight.mode === "capture") require("../fleet-intelligence.js").ensure(receiver).contacts[target.id] = target;
+    const receiver = S.clone(ship), Fleet = require("../fleet-intelligence.js");
+    if (flight.mode === "capture") Fleet.setContact(Fleet.ensure(receiver), target.id, target);
+    assert.deepEqual(S.navigation(receiver, flight, w.bodies, .5, [target]),
+      S.navigation(S.clone(ship), flight, w.bodies, .5, []));
     assert.notDeepEqual(S.navigation(receiver, flight, w.bodies, 1, [target]),
       S.navigation(S.clone(ship), flight, w.bodies, 1, []));
   }
