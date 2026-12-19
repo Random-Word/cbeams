@@ -1487,10 +1487,14 @@ function previewSummary(value, budget = 4096) {
         objectiveSlackSeconds: row.chain.objective?.slackSeconds ?? null,
         inspect: row.chain.inspect })),
       omitted: Math.max(0, rescueRisks.length - 2), meaning: "Rescue readiness is not safe departure or survival." };
-    const warnings = [...(value.defence?.warnings || []), ...(value.forecast?.jammingWarnings || []),
+    const warnings = [...(value.forecast?.warnings || []).filter(w => w.dropsCaptureEligibility),
+      ...(value.alternatives || []).flatMap(a => (a.forecast?.warnings || []).filter(w => w.dropsCaptureEligibility)
+        .map(w => ({ ...w, alternative: a.name }))),
+      ...(value.defence?.warnings || []), ...(value.forecast?.jammingWarnings || []),
       ...(value.forecast?.warnings || []).filter(w => w.code === "POWERED_PAYLOAD_APPROACH")];
     if (warnings.length) result.warnings = { count: warnings.length, omitted: Math.max(0, warnings.length - 4),
-      rows: warnings.slice(0, 4).map(w => ctx.pick(w, ["code", "shipId", "legIndex", "thrustOnSeconds", "message"])) };
+      rows: warnings.slice(0, 4).map(w => ctx.pick(w, ["code", "shipId", "legIndex", "thrustOnSeconds", "message",
+        "alternative", "dropsCaptureEligibility"])) };
     result.coordination = summaries;
     const readiness = summaries.flatMap(s => (s.coordination?.rows || []).filter(r => r.capability?.captureReadiness)
       .map(r => ({ ...(s.name ? { name: s.name } : {}), shipId: r.shipId,

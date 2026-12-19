@@ -3251,7 +3251,7 @@
     const escapeOrdered = legs.some(f => f?.mode === "escape");
     const status = flightStatus(ship, view.time);
     const remaining = Commands.remainingExecutableLegs(ship, view.time);
-    const escapeStatus = ctx.plannedDeparture(ship, remaining) ??
+    const escapeStatus = ctx.plannedDeparture(view, ship, remaining) ??
       (["failed", "stale", "invalid", "stalled"].includes(status) && escapeOrdered ? status :
         loaded && Commands.outboundCoastOrders(ship, view.time) ? "outward-coast" : "no-escape-order");
     return { departureWatch, ...(loaded || escapeOrdered || forecast ? { escapeStatus,

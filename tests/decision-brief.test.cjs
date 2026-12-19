@@ -294,6 +294,47 @@ test("outbound unverified and missing departure remain distinct despite conditio
   assert.ok(race.every(r => r.conditionalCrossingSeconds > 0));
   assert.deepEqual(race.map(r => r.departureStatus), ["outbound-crossing-unverified", "no-qualifying-departure"]);
 });
+test("loaded waypoint departure is a conditional order, not a crossing, on both the brief and site board", () => {
+  const o = observation(), ship = o.own[0];
+  o.layers = [{ layer: 0, outerRadius: 50000 }];
+  o.relic.ownCargo.push({ moduleId: "capture", bodyId: "site" });
+  const point = { x: 51000, y: 0, vx: 0, vy: 0 };
+  const waypoint = { mode: "waypoint", point }, prefix = { mode: "coast", duration: 300 };
+  const sequence = (...legs) => ({ mode: "sequence", legs });
+  const progress = { index: 0, status: "running", startedAt: 500 };
+  const check = (flight, flightProgress, expected) => {
+    Object.assign(ship, { x: 20000, vx: 50, flight, flightProgress });
+    const b = brief(o), [race] = b.decisionBrief.objective.carrierRace;
+    assert.equal(race.departureStatus, expected);
+    assert.equal(race.escapeLegActive, false);
+    assert.equal(race.conditionalCrossingSeconds, 600);
+    assert.ok(!allWarnings(b).some(w => w.code === "CARGO_DEPARTURE_REVIEW"));
+    const [cargo] = P.inspect(P.commander(o), { kind: "board", id: "site", facet: "full" }).data.ownCargo;
+    assert.equal(cargo.escapeStatus, expected);
+    assert.equal(cargo.escapeCrossingAt, null);
+  };
+  check(waypoint, undefined, "outward-waypoint");
+  check(sequence(prefix, { ...waypoint, timeout: 1000 }), progress, "queued-outward-waypoint");
+  check(sequence(prefix, { ...waypoint, point: { ...point, x: 49000, vx: 20 }, timeout: 1000 }),
+    { ...progress, index: 1 }, "outward-waypoint");
+  for (const patch of [
+    { flight: { ...waypoint, point: { ...point, x: 50000 } } },
+    { flight: { ...waypoint, point: { ...point, x: -51000 } } },
+    { flight: { ...waypoint, point: { ...point, vx: -50 } } },
+    { flight: sequence({ mode: "coast" }, waypoint), vx: 0 },
+    { flight: sequence({ ...waypoint, timeout: 1000 }, { mode: "orbit", bodyId: "site" }) },
+    { flight: sequence({ ...waypoint, timeout: 120 }) },
+    { flightProgress: { ...progress, status: "stalled" } },
+    { flightProgress: { ...progress, status: "failed" }, vx: 0 },
+    { vx: -10 }, { layer: 1 },
+  ]) {
+    Object.assign(ship, { flight: sequence({ ...waypoint, timeout: 1000 }), flightProgress: progress, layer: 0, vx: 50 }, patch);
+    assert.ok(allWarnings(brief(o)).some(w => w.code === "CARGO_DEPARTURE_REVIEW"), JSON.stringify(patch));
+  }
+  ship.inventory[0].hp = 0;
+  Object.assign(ship, { layer: 0, flight: waypoint, flightProgress: undefined });
+  assert.ok(allWarnings(brief(o)).some(w => w.code === "CARGO_DEPARTURE_REVIEW"));
+});
 test("loaded outbound burns suppress departure review only while executing a departure route", () => {
   const o = observation(), s = o.own[0];
   s.inventory[1].cargo = true;

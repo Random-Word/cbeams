@@ -2159,9 +2159,11 @@ function captureResetWarnings(w, side, command, flightEdits) {
       const ship = w.ships.find(s => s.id === id && s.side === side);
       if (!ship) continue;
       if (group.flight && !flightEdits.get(group)?.continues && !captureSequenceProgress(ship, group.flight)) {
+        const loss = Commands.captureFlightWarning(ship, group, groupIndex);
         for (const m of ship.inventory.filter(m => m.type === "capture" && m.captureState?.originId === ship.id &&
           (m.captureState.flight || m.captureState.flightRevision === ship.flightRevision) &&
           !explicitCaptureState(m.captureState) && progressed(m.captureState))) {
+          if (loss?.moduleId === m.id && !moduleCarries(w, m.id)) { warnings.push(loss); continue; }
           const warning = effect(ship, group, m, m.captureState, "cancelled", `groups[${groupIndex}].flight`);
           warnings.push({ ...warning, recovery: warning.work === "ended" ?
             "Continue the departure if intended; any authenticated cargo remains bound to its capture module." :

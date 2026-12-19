@@ -202,6 +202,7 @@ function draftSummary(result, budget = 2800) {
       group.count += row.count && !row.shipId && !row.shipIds ? row.count : 1;
       group.ships.push(...[row.shipId, ...(row.shipIds || [])].filter(Boolean));
       group.path ??= row.path; group.recovery ??= row.recovery; group.correctiveCall ??= row.correctiveCall;
+      if (row.dropsCaptureEligibility) group.message = row.message;
       if (["BODY_LAYER", "PREDICTED_GOAL_TIMEOUT"].includes(code))
         for (const field of ["shipId", "legIndex", "condition", "gap"]) group[field] ??= row[field];
       groups.set(code, group);
@@ -212,7 +213,8 @@ function draftSummary(result, budget = 2800) {
   const byCode = severity => (result.byCode || []).filter(r => r.severity === severity);
   const blockers = result.byCode ? grouped(byCode("blocker")) : grouped(result.issues);
   const warnings = (result.byCode ? grouped(byCode("warning")) : grouped(result.warnings))
-    .map(({ code, count, shipIds, shipCount }) => ({ code, count, shipIds: shipIds.slice(0, 6), ...(shipCount ? { shipCount } : {}) }));
+    .map(({ code, count, shipIds, shipCount, message }) => ({ code, count, shipIds: shipIds.slice(0, 6),
+      ...(message ? { message } : {}), ...(shipCount ? { shipCount } : {}) }));
   const information = (result.byCode ? grouped(byCode("information")) : grouped(result.information))
     .map(({ code, count }) => ({ code, count }));
   const unaddressed = (result.coverage?.unaddressed || []).map(row => row.shipId);
@@ -1655,7 +1657,8 @@ function playerRuntime(dir, { provider, maxToolCalls = COMMANDER_TOOL_CALLS, req
           ...(draft.input.command.squadrons?.length ? { squadrons: draft.input.command.squadrons.map(row =>
             ({ id: row.createId ?? row.id, op: row.op, ...(row.name ? { name: row.name } : {}),
               ...(row.phase || row.activePhase ? { phase: row.phase ?? row.activePhase } : {}) })) } : {}),
-          warnings: Play.shieldFireWarnings(Play.commander(current), draft.input.command),
+          warnings: [...Commands.captureFlightWarnings(current.own, draft.input.command),
+            ...Play.shieldFireWarnings(Play.commander(current), draft.input.command)],
           continue: coverageCommand.continue || [], hold: draft.input.command.hold || [],
           coverage: Commands.orderCoverage(current.own, coverageCommand, current.time,
             patternActors(draft), current),

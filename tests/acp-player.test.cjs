@@ -201,6 +201,55 @@ async function compactController(t, { side = "a", matchId = require("node:crypto
       try { return await runtime.step(); } finally { await runtime.close(); }
     } };
 }
+test("staged orders, validation and preview flag active capture lost to an in-shell orbit", async t => {
+  const S = require("../system-model.js"), Fleet = require("../fleet-intelligence.js");
+  const w = S.create(1573, 25, { rulesVersion: 21 });
+  for (const side of ["a", "b"]) {
+    const plan = S.initialPlan(side, w.entryBearings[side], w.arrival);
+    plan.ships = [plan.ships[0]];
+    plan.ships[0].modules = { drive: 2, capture: 1 };
+    S.deploy(w, side, plan);
+  }
+  const ship = w.ships[0], bodyId = w.relics[0].bodyId;
+  const body = w.bodies.find(b => b.id === bodyId), pose = S.bodyPose(w.bodies, bodyId, w.time);
+  Object.assign(ship, { layer: 0, x: pose.x + body.radius + 80, y: pose.y, vx: pose.vx, vy: pose.vy });
+  Fleet.ensureSurvey(ship).bodyEvidence = w.intel.a.bodyEvidence = { [bodyId]: { bodyId, status: "surveyed", epoch: w.time } };
+  S.applyCommands(w, "a", { groups: [{ shipIds: [ship.id], flight: { mode: "capture", bodyId } }] }, { assess: false });
+  S.capture(w, 0);
+  assert.equal(ship.extraction.active, true);
+  const f = await compactController(t, { observationOverrides: S.observe(w, "a"), respond(url, opts) {
+    if (opts.method !== "POST") return;
+    const { command, horizon } = JSON.parse(opts.body);
+    if (url.endsWith("/validate")) return Response.json(S.validateSubmission(w, "a", command));
+    assert.ok(url.endsWith("/preview"));
+    return Response.json(S.preview(w, "a", command, { horizon }));
+  } });
+  let verified = false;
+  const result = await f.step(async ({ tools, prompt }) => {
+    const { snapshotId } = JSON.parse(prompt.split("\n")[0]);
+    const staged = await tools.orders.call({ snapshotId, stage: true, changes: [
+      { hulls: [ship.id], actions: [{ action: "orbit", bodyId, altitude: 80 }] }] });
+    const warning = staged.warnings.find(w => w.dropsCaptureEligibility);
+    assert.equal(warning.code, "CAPTURE_TASK_PAUSED");
+    assert.equal(warning.blocking, false);
+    assert.match(warning.message, /contest unfinished excavation/);
+    assert.doesNotMatch(warning.message, /opposing|enemy|occupied|contested/);
+    assert.match(tools.orders.summary(staged).warnings.find(w => w.code === warning.code).message, /contest/);
+    const ids = { snapshotId, draftId: staged.draftId };
+    const checked = await tools.validate_draft.call(ids);
+    assert.equal(checked.valid, true);
+    assert.match(checked.byCode.find(w => w.dropsCaptureEligibility).message, /contest eligibility/);
+    assert.match(tools.validate_draft.summary(checked).warnings.find(w => w.code === warning.code).message, /contest/);
+    const preview = await tools.preview_draft.call({ ...ids, horizon: 60 });
+    assert.equal(preview.warnings.rows.find(w => w.dropsCaptureEligibility).shipId, ship.id);
+    const restored = await tools.orders.call({ ...ids, stage: true, changes: [
+      { hulls: [ship.id], actions: [{ action: "capture", bodyId }] }] });
+    assert.ok(!restored.warnings.some(w => w.dropsCaptureEligibility));
+    verified = true;
+  });
+  assert.ok(verified, JSON.stringify(result.lastError));
+  assert.equal(ship.extraction.active, true);
+});
 async function encounterController(t, { locked = false } = {}) {
   const S = require("../system-model.js");
   const w = S.create(1573, 25, { rulesVersion: 21 });
