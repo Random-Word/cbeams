@@ -2120,12 +2120,6 @@ function captureResetWarnings(w, side, command, flightEdits) {
   const RULES = rulesFor(w), warnings = [];
   const progressed = state => state && (state.extraction?.active || state.extraction?.excavation > 0 ||
     state.extraction?.coupling > 0 || state.captureProgress > 0);
-  const capturesAt = (group, ship, bodyId) => {
-    const legs = group.flight?.mode === "sequence" ? group.flight.legs : group.flight ? [group.flight] : [];
-    return legs.some(leg => leg?.mode === "capture" && leg.bodyId === bodyId) ||
-      Object.entries(group.moduleMissions || {}).some(([id, mission]) => mission?.mode === "capture" && mission.bodyId === bodyId &&
-        ship.inventory.some(m => m.id === id && m.type === "capture"));
-  };
   const effect = (ship, group, m, state, task, path) => {
     const bodyId = state.extraction?.bodyId ?? state.flight?.bodyId ?? null;
     const excavation = state.extraction?.excavation ?? 0, coupling = state.extraction?.coupling ?? 0;
@@ -2138,7 +2132,7 @@ function captureResetWarnings(w, side, command, flightEdits) {
       message: `${ship.id}: ${loaded ? "authenticated cargo stays aboard; only the site task ends" :
         "the completed site task ends; completed coupling is not reset (a completed cycle alone is not proof of cargo)"}. Site excavation is retained.`,
     };
-    const resumes = task !== "restarted" && bodyId !== null && capturesAt(group, ship, bodyId);
+    const resumes = task !== "restarted" && bodyId !== null && Commands.capturesAt(group, ship, bodyId);
     const work = task === "restarted" ? "continues" : resumes ? "paused-until-new-task-active" : "paused-until-retasked";
     const site = bodyId ?? "its site";
     const consequence = [

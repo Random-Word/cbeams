@@ -1727,6 +1727,12 @@ Examples:
   }
   // Only the flight-bound extractor is retired by a flight edit. An explicit
   // module mission survives even if its hull is no longer steering for the site.
+  function capturesAt(group, ship, bodyId) {
+    const sameSite = leg => leg?.mode === "capture" && leg.bodyId === bodyId;
+    const legs = group.flight?.mode === "sequence" ? group.flight.legs : [group.flight];
+    return legs.some(sameSite) || Object.entries(group.moduleMissions || {}).some(([id, mission]) =>
+      sameSite(mission) && ship.inventory.some(m => m.id === id && m.type === "capture"));
+  }
   function captureFlightWarning(ship, group, groupIndex) {
     const index = ship.flightProgress?.index ?? 0;
     const current = ship.flight?.mode === "sequence" ? ship.flight.legs[index] : ship.flight;
@@ -1742,7 +1748,7 @@ Examples:
     });
     if (!slot || sameSite(group.moduleMissions?.[slot.id])) return;
     const { bodyId, excavation, coupling = 0 } = slot.captureState.extraction;
-    const resumes = legs.some(sameSite) || Object.values(group.moduleMissions || {}).some(sameSite);
+    const resumes = capturesAt(group, ship, bodyId);
     return { code: coupling > 0 ? "CAPTURE_PROGRESS_RESET" : "CAPTURE_TASK_PAUSED", blocking: false,
       mustSee: true, dropsCaptureEligibility: true, shipId: ship.id, moduleId: slot.id, bodyId,
       path: `groups[${groupIndex}].flight`, task: "cancelled", work: resumes ? "paused-until-new-task-active" : "paused-until-retasked",
@@ -2915,7 +2921,7 @@ Examples:
     childOrders, separation, scopedOrders, patch, editPatch, preset, presets, reconfigure, reconfigureChildId, validSeparationChildId, hypotheses, command, patternPreview, strikeEnvelope,
     missileStrikeRequest, quickFallbackMaxSeconds, strikeSupport, strikeRequest, strikeSolve, strikeStage, strikeAbort, stageFormationRole, strikePresets,
     arrivalGroup, deployFormed, deployment, deploymentFor, validation, edit, forObservation, validate, compose, wireSchema, rangeGate, ballisticAim, coordinateSalvo, projectTopology, resolveOwnHull, resolveOwnModule, canHoldWithGroup,
-    ownerLabel, overrideModule, moduleOrderPreview, moduleOrderLine, orderOwnership, ownerView, responseScope, shieldScheduleDiagnostics, normalizeDeployment, deploymentDefaults, defaultInactiveSystems, captureApproach, captureConditions, brakingEstimate, gatewayRoutes, ftlTransit, bodyClearEscapeHeading, standaloneStrikeTerrain, standaloneStrikeImpactDiagnostics, forecastDiagnostics, forecastResult, captureFlightWarning, captureFlightWarnings, standingOrderSummary, timedFlight, remainingExecutableLegs, sequenceInProgress, outboundCoastOrders, ballisticDeparture, taskSummary, deploymentPosition, deploymentPositions, deploymentSlots, defenderPlacement, defenderPlacementIssue, formedRadialIssue, friendlySectorWarnings, orderCoverage, holdIds, normalizeHold, withoutHeld, idleWarnings, hasOrder,
+    ownerLabel, overrideModule, moduleOrderPreview, moduleOrderLine, orderOwnership, ownerView, responseScope, shieldScheduleDiagnostics, normalizeDeployment, deploymentDefaults, defaultInactiveSystems, captureApproach, captureConditions, brakingEstimate, gatewayRoutes, ftlTransit, bodyClearEscapeHeading, standaloneStrikeTerrain, standaloneStrikeImpactDiagnostics, forecastDiagnostics, forecastResult, capturesAt, captureFlightWarning, captureFlightWarnings, standingOrderSummary, timedFlight, remainingExecutableLegs, sequenceInProgress, outboundCoastOrders, ballisticDeparture, taskSummary, deploymentPosition, deploymentPositions, deploymentSlots, defenderPlacement, defenderPlacementIssue, formedRadialIssue, friendlySectorWarnings, orderCoverage, holdIds, normalizeHold, withoutHeld, idleWarnings, hasOrder,
     strikeGuidanceCapSeconds, captainFlightLocked, strikePositionSigma, fuseQuality, fusePassReport, rendezvousForecast, circularHitProbability, editForPhase, validateEditPhase, expandShieldStagger, responseWrites, responseAudit, responseWriteRoutes, moduleSettings, moduleOwner, mergeMission, settingEffects, shadowCorrection,
     effectiveCaptainDirective, withCaptainBriefing, executableCaptainProgram, patchModuleMission, resetsModule, samePolicyFields,
     normalizeCaptainBriefings, patternParticipantConflict };

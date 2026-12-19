@@ -886,6 +886,16 @@
     return `${contactFixLabel(c)} · ${Number.isFinite(c.positionSigma) ? `±${number(c.positionSigma)} km` : "uncertainty unknown"} · age ${age}`;
   }
   function contactInspection(c, view = state.view) {
+    if (c.kind === "cargo") {
+      const channel = Play.cargoIntelligence(view, { id: c.id }), row = channel?.tracks[0];
+      if (row) return [
+        `${row.id} · ${row.stale ? "Historical fit" : "Motion fit"} · ${row.fitAgeSeconds == null ? "age unknown" : `${number(row.fitAgeSeconds)} s old`}`,
+        row.cv && `Constant velocity · ${number(row.cv.speedKmS)} km/s · ${row.cv.trend}`,
+        row.projectedSigmaKm != null && `Projected uncertainty ±${number(row.projectedSigmaKm)} km`,
+        channel.rawAgeSeconds != null && `Mobile channel · last bearing ${number(channel.rawAgeSeconds)} s old`,
+        row.reason,
+      ].filter(Boolean);
+    }
     const fix = c.crossFix, pins = contactMark(c) ? Play.contactPins(view, c, view === state.view ? state.groups : []) : [];
     const aligned = Play.bearingSiteCue(view, c, Time.bodyPose)?.siteRay.sites;
     const marked = c.sweptClear, observedBy = view.own.find(ship => ship.id === marked?.observerId)?.name;
@@ -2761,8 +2771,16 @@
     const warnings = tasks.filter(r => r.attention || riskNames[r.timeline.risk])
       .sort((a, b) => Number(b.attention?.reason === "contested") - Number(a.attention?.reason === "contested"));
     const alert = $("extractionAlert");
-    alert.hidden = o.phase !== "planning" || !warnings.length;
-    const html = warnings.map(row => {
+    const losses = o.phase === "planning" && !o.submitted ?
+      currentDraftWarnings().filter(w => w.dropsCaptureEligibility) : [];
+    alert.hidden = o.phase !== "planning" || !(warnings.length || losses.length);
+    const html = losses.map(w => {
+      const site = o.bodies.find(b => b.id === w.bodyId)?.name || w.bodyId;
+      const reset = w.coupling > 0 ? ` · ${number(w.coupling)} s coupling lost` : "";
+      const tip = "Excavation stays at the site. Undo the flight edit to keep the current capture task.";
+      return `<button type="button" data-capture-ship="${esc(w.shipId)}" data-tip="${tip}">` +
+        `${esc(ownShipName(w.shipId))} · ${esc(site)} · Draft stops capture and contest${reset}</button>`;
+    }).join("") + warnings.map(row => {
       const { ship, timeline: t, attention: a } = row;
       const problem = a ? captureLabel(o, row) : `${ship.name} · ${captureTargetName(o, t)} · ${riskNames[t.risk]}`;
       const estimate = !state.selected.has(ship.id) && riskNames[t.risk] ? ` · ${timelineText(t).split(" · ")[0]}` : "";
@@ -3736,11 +3754,12 @@
     const selectedGhost = !past && o?.contacts.find(c => c.id === state.picked && local(c) && contactMark(c));
     const id = past || selectedGhost ? state.picked : state.hoverContact || state.picked;
     const c = id && o?.phase !== "deployment" ? o?.contacts.find(c => c.id === id && local(c)) : null;
-    const marker = c && state.markers.find(m => m.kind === "contact" && m.id === c.id);
-    const badges = marker && display.overlays.spectra ? UI.bandStripHTML(UI.bandStrip(c.bands, o.time)) : "";
+    const marker = c && state.markers.find(m => m.kind === (c.kind === "cargo" ? "cargo" : "contact") && m.id === c.id);
+    const badges = marker && c.kind !== "cargo" && display.overlays.spectra ? UI.bandStripHTML(UI.bandStrip(c.bands, o.time)) : "";
     if (!marker) { el.hidden = true; el.dataset.key = ""; return; }
     const observer = o.own.find(s => s.id === (c.provenance?.originId ?? c.origin?.observerId ?? c.ownerId));
-    const heading = contactMark(c) || (c.kind === "bearing" ? `Bearing · ${observer?.name ?? "own receiver"}` : contactFixLabel(c));
+    const heading = c.kind === "cargo" ? "Mobile cargo estimate" :
+      contactMark(c) || (c.kind === "bearing" ? `Bearing · ${observer?.name ?? "own receiver"}` : contactFixLabel(c));
     const details = contactInspection(c, o);
     const drop = selectedGhost && Play.contactPins(o, c, state.groups).some(pin =>
       o.own.some(ship => ship.id === pin.shipId && ship.editable));
@@ -13007,7 +13026,7 @@
       if (cargo.id) {
         if (display.overlays.evidence) circle(p, cargo.projectedPositionSigma, "#a88fff66", [3, 6]);
         state.markers.push({ id: cargo.id, kind: "cargo", contact: { ...p, kind: "cargo" }, ...q, radius: 12 });
-        label({ ...q, labelKey: `cargo:${cargo.id}` }, `${cargo.id}${cargo.stale ? " / HISTORICAL" : ""} · ±${number(cargo.projectedPositionSigma)} km · ${number(age)} s`, "#baabed", 8);
+        label({ ...q, labelKey: `cargo:${cargo.id}`, contactId: cargo.id }, `${cargo.id}${cargo.stale ? " / HISTORICAL" : ""} · ±${number(cargo.projectedPositionSigma)} km · fit ${number(age)} s`, "#baabed", 8);
       } else label({ ...q, labelKey: `cargo:${cargo.shipId}` }, `◇ ${cargo.count} CARGO ABOARD`, "#baabed", 8);
     }
     if (fix && local(fix)) {
@@ -15561,7 +15580,7 @@
       state.hoverBodyTick = bodyMarker?.kind === "body-turn" ? bodyMarker.id : null;
       state.hoverGateway = marker?.kind === "gateway" ? marker.id : null;
       const previousContact = state.hoverContact;
-      state.hoverContact = contactHit(e)?.id ?? null;
+      state.hoverContact = marker?.kind === "cargo" ? marker.id : contactHit(e)?.id ?? null;
       const r = canvas.getBoundingClientRect(), near = state.selected.size ? pathTime(e.clientX - r.left, e.clientY - r.top) : null;
       const routeBurn = !marker && !state.boxMode && burnPathHit(e.clientX - r.left, e.clientY - r.top, true);
       state.hoverTime = near?.distance <= 16 ? near.time : null;

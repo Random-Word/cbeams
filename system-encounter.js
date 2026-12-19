@@ -110,7 +110,8 @@ window.CbeamsEncounterEditor = function ({ subjects, currentKey, forecast, stage
     review.hull = id;
     const group = active();
     $("encGroupTitle").textContent = `Group ${review.groups.indexOf(group) + 1} · ${review.ships.find(s => s.id === id).name}`;
-    $("encGroupCount").textContent = `${group.shipIds.length} of ${review.ships.length} hulls · ${groups().length} groups`;
+    const hulls = review.ships.length, count = groups().length;
+    $("encGroupCount").textContent = `${group.shipIds.length} of ${hulls} hull${hulls === 1 ? "" : "s"} · ${count} group${count === 1 ? "" : "s"}`;
     for (const field of fields) field.value = group[field.dataset.slot] ?? "";
     for (const b of panel.querySelectorAll("[data-hull]"))
       b.setAttribute("aria-pressed", String(review.ships[b.dataset.hull].id === id));
@@ -271,7 +272,7 @@ window.CbeamsEncounterEditor = function ({ subjects, currentKey, forecast, stage
       line({ x: center.x - 5, y: center.y }, { x: center.x + 5, y: center.y }, "#9dc7eb");
       line({ x: center.x, y: center.y - 5 }, { x: center.x, y: center.y + 5 }, "#9dc7eb");
       ctx.fillStyle = "#b6daf9";
-      ctx.fillText(body.name, center.x, center.y + (radius > 48 ? 24 : radius + 20));
+      if (radius >= 6) ctx.fillText(body.name, center.x, center.y + (radius > 48 ? 24 : radius + 20));
     } else {
       ring(center, 7, "#ff639b", "#661837");
       ctx.fillStyle = "#ff95bc"; ctx.fillText("TRACK", center.x, center.y + 26);
@@ -281,8 +282,8 @@ window.CbeamsEncounterEditor = function ({ subjects, currentKey, forecast, stage
       let previous;
       for (const p of row.path?.points || []) {
         if (p.time > row.at) break;
-        const q = screen(relative(p));
         if (body && p.layer) { previous = null; continue; }
+        const q = screen(relative(p));
         if (previous && previous.segment === p.segment) line(previous, q, selected ? "#48acff" : "#3565ae");
         q.segment = p.segment;
         previous = q;
@@ -333,7 +334,9 @@ window.CbeamsEncounterEditor = function ({ subjects, currentKey, forecast, stage
     if (body) {
       const slot = E.slot(selectedGroup, selectedGroup.shipIds.indexOf(review.hull));
       const altitude = Math.hypot(slot.x, slot.y) - body.radius;
-      $("encSigma").textContent = `Slot altitude ${fmt(altitude)} km · ${altitude <= 0 ? "inside surface" : `radius ${fmt(body.radius)} km`}`;
+      const layer = UI.timeProjection.pointAt(selectedRow?.path, at)?.layer;
+      $("encSigma").textContent = (layer ? `In transit · L${layer} · ` : "") +
+        `Slot altitude ${fmt(altitude)} km · ${altitude <= 0 ? "inside surface" : `radius ${fmt(body.radius)} km`}`;
     } else $("encSigma").textContent = `Track σ ${fmt(ref?.sigma)} km${ref?.sigma * scale > center.y ? " · off scale" : ""}`;
     $("encScale").textContent = `${fmt(unit)} km / grid · vectors ${fmt(review.vector / scale)}s`;
     for (const marker of $("encLanes").querySelectorAll("em")) marker.style.left = `${100 * dt / +scrub.max}%`;
