@@ -68,6 +68,62 @@ test("bearing inspection shows a public site crossing without claiming range or 
   assert.deepEqual(errors, []);
 });
 
+test("Coordinate a public moon before first contact, transit from L2 and undo without ordering capture", { skip: !chromium }, async t => {
+  const w = S.create(9636, 2654428189, { deploymentBudgetPolicy: "exact-v1" });
+  for (const side of ["a", "b"]) S.deploy(w, side, S.observe(w, side).plan);
+  const { page, ready, drafts, observation, errors } = await planningPage(t, w);
+  const bodyId = observation.publicRelicSites.find(site => site.bodyId.includes("moon")).bodyId;
+  const moon = observation.bodies.find(b => b.id === bodyId);
+  assert.equal(observation.contacts.length, 0);
+  await findMapObject(page, "a-1");
+  await page.click("#continueRemaining");
+  await ready();
+  await page.click('[data-layer="0"]');
+  await findMapObject(page, bodyId);
+  const before = await drafts();
+  const open = async () => {
+    await openMapContext(page, bodyId, "body");
+    await page.locator('[data-context-action="coordinate-encounter"]').click();
+    await page.waitForSelector("#encounter[open]");
+  };
+  await open();
+  assert.ok((await page.textContent("#encSource")).includes(moon.name));
+  await page.keyboard.press("Escape");
+  assert.deepEqual(await drafts(), before);
+  await open();
+  await page.fill('[data-slot="x"]', "0");
+  await page.fill('[data-slot="y"]', "0");
+  await page.click("#encSolve");
+  await page.waitForSelector("#encOptions button");
+  assert.equal(await page.getAttribute("#encStage", "aria-disabled"), "true");
+  await page.fill('[data-slot="x"]', String(Math.ceil(moon.radius) + 2000));
+  await page.fill("#encAfter", "10800");
+  await page.fill("#encCoast", "20");
+  await page.click("#encFit");
+  await page.click("#encSolve");
+  await page.waitForSelector("#encOptions button", { timeout: 60000 });
+  await page.mouse.move(15, 15);
+  await page.screenshot({ path: ".test-work/encounter-moon.png" });
+  assert.equal(await page.getAttribute("#encStage", "aria-disabled"), "false", await page.textContent("#encStatus"));
+  assert.deepEqual(await drafts(), before);
+  await page.click("#encOverview");
+  await page.click("#encNow");
+  await page.screenshot({ path: ".test-work/encounter-transit.png" });
+  await page.click("#encStage");
+  await ready();
+  const staged = await drafts();
+  assert.equal(staged.length, 1);
+  assert.deepEqual(staged[0].shipIds, ["a-1"]);
+  const legs = staged[0].flight.legs;
+  assert.deepEqual(legs.filter(l => l.mode === "translate").map(l => l.toLayer), [1, 0]);
+  assert.ok(legs.slice(2).every(l => ["burn", "coast"].includes(l.mode)));
+  S.validateCommands(w, "a", { groups: staged, duration: 600, continue: observation.own.slice(1).map(s => s.id) });
+  await page.click("#undoTarget");
+  await ready();
+  assert.deepEqual(await drafts(), before);
+  assert.deepEqual(errors, []);
+});
+
 test("Coordinate previews a moving track, compares mixed hulls and stages one reversible flight edit", { skip: !chromium }, async t => {
   const w = S.create(1573, 125);
   for (const side of ["a", "b"]) S.deploy(w, side, S.initialPlan(side, w.entryBearings[side], w.arrival));

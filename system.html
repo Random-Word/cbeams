@@ -355,7 +355,7 @@
       <label>Vx (km/s)<input data-slot="vx" type="number" step="any" required></label>
       <label>Vy (km/s)<input data-slot="vy" type="number" step="any" required></label>
       <button id="encMatch" data-tip="Set the group’s relative arrival velocity to zero.">Match velocity</button>
-      <button id="encFit" data-tip="Fit requested positions and velocities around the contact.">Fit slots</button>
+      <button id="encFit" data-tip="Fit the requested positions and velocity handles.">Fit slots</button>
     </div>
     <div class="enc-hull"><span>Hull</span><span>Group</span><span>km/s²</span><span>Rated peak</span></div>
     <div id="encShips" aria-label="Assign hulls to groups"></div>
@@ -367,9 +367,9 @@
     <div id="encOptions" role="group" aria-label="Forecast alternatives"></div>
     <output id="encStatus" role="status"></output>
   </section>
-  <section id="encPlot" aria-label="Contact-relative map and emission history">
+  <section id="encPlot" aria-label="Relative arrival map and emission history">
     <div class="enc-readout"><strong id="encClock"></strong><span id="encSigma"></span><span id="encScale"></span>
-      <button id="encOverview" data-tip="Fit all forecast flight paths in the contact frame.">Full paths</button>
+      <button id="encOverview" data-tip="Fit forecast flight paths in the reference layer.">Full paths</button>
     </div>
     <canvas id="encMap" width="1160" height="548" tabindex="0" aria-label="Relative encounter map. Arrow keys move the selected group. Shift and arrows change relative velocity. Use the fields for precise values."></canvas>
     <div class="enc-readout">
@@ -630,6 +630,7 @@
             <label class="check" data-tip="Exclude this hull's passive bearings from shared fixes. Local listening and active ranging continue."><input id="sensorFusionExclusion" type="checkbox"> Exclude from fusion</label>
             <output id="sensorFusionStatus" hidden></output>
           </div>
+          <output id="sensorControl" tabindex="0" hidden></output>
         </div>
         <div class="system-pane" data-subpane="shield">
           <div class="system-aim">

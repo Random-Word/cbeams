@@ -11,15 +11,19 @@ window.CbeamsEncounterEditor = function ({ subjects, currentKey, forecast, stage
   const staleMessage = "Orders or evidence changed. Reopen Coordinate to plan from the latest picture.";
   const peak = ship => ship.modules.drive * law.ACTIVITY.driveWarm;
   const center = { x: map.width / 2, y: map.height / 2 };
+  const trackHelp = $("encHelp").dataset.tip;
   let review, lastIntent, drag, frame;
 
   function action(target) {
     const { reasons, observation } = subjects(target);
-    if (target.kind !== "track" || !owner(target) || target.stale || target.suspect || target.sweptClear ||
-      !E.project(target, observation.time) || window.ContactTargeting.expired(target, observation.time))
+    const body = target.kind === "body";
+    if (body && !E.bodyReference(observation, target.id)) reasons.push("Choose a public planet or moon.");
+    if (!body && (!owner(target) || !E.freshTrack(target, observation.time)))
       reasons.push("Choose a fresh ranged track with a velocity estimate.");
-    const hint = reasons.join(" ") || "Arrange groups around this track. Compare arrival times, drive brightness and coasting.";
-    return { id: "coordinate-encounter", label: "Coordinate encounter…", glyph: "formation", key: "C",
+    const hint = reasons.join(" ") || (body ?
+      "Arrange timed approaches around this moving body, via gateways if needed. Replaces flights only, without ordering capture." :
+      "Arrange groups around this track. Compare arrival times, drive brightness and coasting.");
+    return { id: "coordinate-encounter", label: body ? "Coordinate arrivals…" : "Coordinate encounter…", glyph: "formation", key: body ? "G" : "C",
       hint, summary: hint, disabled: !!reasons.length, run: () => open(target) };
   }
   function isCurrent() {
@@ -37,20 +41,26 @@ window.CbeamsEncounterEditor = function ({ subjects, currentKey, forecast, stage
   const after = () => chosen()?.after ?? ($("encAfter").valueAsNumber || 0);
   const arrival = () => after() + active().offsetSeconds;
   const intent = () => ({
-    contactId: review.target.id, ownerId: owner(review.target), after: $("encAfter").valueAsNumber,
+    ...(review.body ? { bodyId: review.body.id } : { contactId: review.target.id, ownerId: owner(review.target) }),
+    after: $("encAfter").valueAsNumber,
     minCoast: $("encCoast").valueAsNumber, timeLocked: $("encLock").checked,
     ...($("encPeak").value !== "" && { maxPeak: $("encPeak").valueAsNumber }), groups: groups(),
   });
   function open(target) {
     const data = subjects(target), key = currentKey();
     if (!key || data.reasons.length) return;
-    const { observation: o, ships } = data, ref = E.project(target, o.time);
-    const scope = JSON.stringify([o.matchId, o.side, owner(target), target.id, target.layer ?? 0, ships.map(s => s.id).sort()]);
+    const { observation: o, ships } = data;
+    const reference = target.kind === "body" ? E.bodyReference(o, target.id) : null;
+    const body = reference?.body, at = reference?.at ?? (time => E.project(target, time)), ref = at(o.time);
+    if (!ref) return;
+    const scope = JSON.stringify([o.matchId, o.side, target.kind, owner(target), target.id, target.layer ?? 0, ships.map(s => s.id).sort()]);
     const saved = lastIntent?.scope === scope ? lastIntent : null;
     const squads = [...squadrons().values()], ids = new Map();
+    const distance = body ? Math.ceil(body.radius + Math.max(body.radius, 1500)) : 200;
     const slots = ships.map((ship, i) => {
-      const theta = 2 * Math.PI * i / ships.length;
-      return { shipIds: [], x: Math.round(200 * Math.cos(theta)), y: Math.round(200 * Math.sin(theta)),
+      const theta = 2 * Math.PI * i / ships.length + (body && !ships[0].layer ?
+        Math.atan2(ships[0].y - ref.y, ships[0].x - ref.x) : 0);
+      return { shipIds: [], x: Math.round(distance * Math.cos(theta)), y: Math.round(distance * Math.sin(theta)),
         vx: 0, vy: 0, spacingKm: 20, offsetSeconds: 0 };
     });
     let estimate = 60;
@@ -59,25 +69,32 @@ window.CbeamsEncounterEditor = function ({ subjects, currentKey, forecast, stage
       if (!ids.has(squad)) ids.set(squad, ids.size);
       slots[ids.get(squad)].shipIds.push(ship.id);
       const a = ship.acceleration || .01, d = Math.hypot(ship.x - ref.x, ship.y - ref.y);
-      estimate = Math.max(estimate, 3 * Math.sqrt((d + 200) / a) + 3 * Math.hypot(ship.vx - ref.vx, ship.vy - ref.vy) / a);
+      estimate = Math.max(estimate, 3 * Math.sqrt((d + distance) / a) + 3 * Math.hypot(ship.vx - ref.vx, ship.vy - ref.vy) / a);
+      if (body) estimate = Math.max(estimate, ship.layer ? 10800 : d / o.rules.maxSpeed + 2 * o.rules.maxSpeed / a);
     }
     if (saved) slots.splice(0, slots.length, ...structuredClone(saved.groups));
     const now = o.time, remaining = saved ? Math.round((saved.at - now) * 20) / 20 : Math.min(86400, 10 * Math.ceil(estimate / 10));
-    review = { ...data, target, key, scope, now, groups: slots, hull: ships[0].id, options: [], index: 0 };
+    review = { ...data, target, body, at, key, scope, now, groups: slots, hull: ships[0].id, options: [], index: 0 };
     const receiver = o.own.find(s => s.id === owner(target));
-    $("encSource").textContent = `${humanContactName(target.id)} · ${receiver?.name || owner(target)} · L${target.layer ?? 0} · age ${contactAgeText(o, target)} · constant velocity`;
+    $("encSource").textContent = body ? `${body.name} · ${body.kind} · L0 · moving frame` +
+      (ships.some(s => s.layer) ? " · via gateways" : "") :
+      `${humanContactName(target.id)} · ${receiver?.name || owner(target)} · L${target.layer ?? 0} · age ${contactAgeText(o, target)} · constant velocity`;
+    $("encHelp").dataset.tip = body ?
+      "Drag a group or its velocity handle. X and Y are map-axis offsets from the moving center at each arrival. Match velocity does not establish orbit. Paths show L0 only; drive lanes include transit. Flights coast after arrival." : trackHelp;
+    $("encOverview").textContent = body ? "L0 paths" : "Full paths";
     $("encDrift").textContent = "";
     if (saved) {
-      const was = E.project(saved.target, now);
-      const shift = Math.hypot(was.x - ref.x, was.y - ref.y);
+      const was = body ? ref : E.project(saved.target, now);
       $("encDrift").textContent = remaining <= 0 ? "Previous time passed · choose a new time" :
-        `Prior design · track shift ${fmt(shift)} km · recheck flights`;
+        body ? "Prior design · recheck flights" :
+          `Prior design · track shift ${fmt(Math.hypot(was.x - ref.x, was.y - ref.y))} km · recheck flights`;
     }
     $("encAfter").value = remaining > 0 ? remaining : "";
     $("encCoast").value = saved?.minCoast ?? 0;
     $("encPeak").value = saved?.maxPeak ?? "";
     $("encLock").checked = !!saved?.timeLocked;
-    $("encScope").textContent = `${ships.length} selected · replace flights only · captain authority unchanged`;
+    $("encScope").textContent = `${ships.length} selected · replace flights only · ` +
+      (body ? "coast after arrival · no orbit or capture order" : "captain authority unchanged");
     $("encShips").innerHTML = ships.map((ship, i) =>
       `<div class="enc-hull"><button data-hull="${i}" data-tip="${esc(ship.name)} · edit group">${esc(ship.name)}</button>` +
       `<select data-native data-member="${i}" aria-label="${esc(ship.name)} encounter group">${slots.map((g, j) =>
@@ -204,14 +221,15 @@ window.CbeamsEncounterEditor = function ({ subjects, currentKey, forecast, stage
   }
 
   function relative(p) {
-    const ref = E.project(review.target, p.time);
+    const ref = review.at(p.time);
     return { x: p.x - ref.x, y: p.y - ref.y };
   }
   function fit(full) {
-    let radius = 50;
+    let radius = Math.max(50, review.body?.radius || 0);
     const include = p => { radius = Math.max(radius, Math.abs(p.x) / 2, Math.abs(p.y)); };
     for (const g of groups()) g.shipIds.forEach((_, i) => include(E.slot(g, i)));
-    if (full) for (const row of chosen()?.rows || []) for (const p of row.path?.points || []) include(relative(p));
+    if (full) for (const row of chosen()?.rows || []) for (const p of row.path?.points || [])
+      if ((!review.body || !p.layer) && p.time <= row.at) include(relative(p));
     review.scale = 192 / Math.min(radius, 1e10);
     review.vector = Math.min(8, 85 / Math.max(1, ...groups().map(g => Math.hypot(g.vx, g.vy))));
     plot();
@@ -232,7 +250,7 @@ window.CbeamsEncounterEditor = function ({ subjects, currentKey, forecast, stage
   }
   function plot() {
     if (!review || !review.scale) return;
-    const dt = +scrub.value, at = review.now + dt, ref = E.project(review.target, at);
+    const dt = +scrub.value, at = review.now + dt, ref = review.at(at), body = review.body;
     const { width, height } = map, { scale } = review;
     ctx.clearRect(0, 0, width, height);
     ctx.font = '14px "IBM Plex Mono", monospace';
@@ -247,19 +265,30 @@ window.CbeamsEncounterEditor = function ({ subjects, currentKey, forecast, stage
     ctx.setLineDash([5, 6]);
     if (ref?.sigma > 0 && ref.sigma * scale < width) ring(center, ref.sigma * scale, "#b482ff");
     ctx.setLineDash([]);
-    ring(center, 7, "#ff639b", "#661837");
-    ctx.fillStyle = "#ff95bc"; ctx.fillText("TRACK", center.x, center.y + 26);
+    if (body) {
+      const radius = body.radius * scale;
+      ring(center, radius, "#729dcc", "#132d47");
+      line({ x: center.x - 5, y: center.y }, { x: center.x + 5, y: center.y }, "#9dc7eb");
+      line({ x: center.x, y: center.y - 5 }, { x: center.x, y: center.y + 5 }, "#9dc7eb");
+      ctx.fillStyle = "#b6daf9";
+      ctx.fillText(body.name, center.x, center.y + (radius > 48 ? 24 : radius + 20));
+    } else {
+      ring(center, 7, "#ff639b", "#661837");
+      ctx.fillStyle = "#ff95bc"; ctx.fillText("TRACK", center.x, center.y + 26);
+    }
     for (const row of chosen()?.rows || []) {
       const selected = active().shipIds.includes(row.shipId);
       let previous;
       for (const p of row.path?.points || []) {
         if (p.time > row.at) break;
         const q = screen(relative(p));
-        if (previous) line(previous, q, selected ? "#48acff" : "#3565ae");
+        if (body && p.layer) { previous = null; continue; }
+        if (previous && previous.segment === p.segment) line(previous, q, selected ? "#48acff" : "#3565ae");
+        q.segment = p.segment;
         previous = q;
       }
       const point = UI.timeProjection.pointAt(row.path, at);
-      if (point && at <= row.at) ring(screen(relative(point)), 4, "#77bbff", "#348aff");
+      if (point && (!body || !point.layer) && at <= row.at) ring(screen(relative(point)), 4, "#77bbff", "#348aff");
       if (finite(row.x)) {
         const q = screen(row);
         ctx.strokeStyle = row.issue ? "#ffbd38" : "#53ffa8";
@@ -301,7 +330,11 @@ window.CbeamsEncounterEditor = function ({ subjects, currentKey, forecast, stage
       ctx.fillText(`□ Arrival error ${fmt(selectedRow.positionError, 3)} km / ${fmt(selectedRow.velocityError, 4)} km/s`, 16, 47);
     }
     $("encClock").textContent = `+${seconds(dt)} / ${seconds(+scrub.max)}`;
-    $("encSigma").textContent = `Track σ ${fmt(ref?.sigma)} km${ref?.sigma * scale > center.y ? " · off scale" : ""}`;
+    if (body) {
+      const slot = E.slot(selectedGroup, selectedGroup.shipIds.indexOf(review.hull));
+      const altitude = Math.hypot(slot.x, slot.y) - body.radius;
+      $("encSigma").textContent = `Slot altitude ${fmt(altitude)} km · ${altitude <= 0 ? "inside surface" : `radius ${fmt(body.radius)} km`}`;
+    } else $("encSigma").textContent = `Track σ ${fmt(ref?.sigma)} km${ref?.sigma * scale > center.y ? " · off scale" : ""}`;
     $("encScale").textContent = `${fmt(unit)} km / grid · vectors ${fmt(review.vector / scale)}s`;
     for (const marker of $("encLanes").querySelectorAll("em")) marker.style.left = `${100 * dt / +scrub.max}%`;
     bands(at);

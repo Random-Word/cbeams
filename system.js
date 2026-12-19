@@ -3402,6 +3402,28 @@
     }
     state.systemHardwareScope = hardwareScope;
   }
+  function showSensorControl(ship, moduleId) {
+    const el = $("sensorControl");
+    el.hidden = true;
+    if (!ship || state.view.phase !== "planning" || state.mapEpoch !== null) return;
+    const view = Play.commander(state.view), current = view.own.find(s => s.id === ship.id);
+    if (!current) return;
+    const rows = Play.sensorControls(view, current).filter(r => !moduleId || r.moduleId === moduleId);
+    if (!rows.length) return;
+    const coverage = Play.sensorCoverage(view, { shipId: ship.id }).rows[0];
+    const gap = coverage && `${coverage.hulls > 1 ? "Group" : "Hull"} gap ${Math.round(100 * coverage.uncoveredFraction)}%`;
+    const arc = rad => Number.isFinite(rad) ? `${number(degrees(rad))}°` : "—";
+    const descriptions = [...new Set(rows.map(r => {
+      const width = r.status === "off" ? "Off" : r.status === "cue-not-on-receiver" ? "Cue unavailable" :
+        r.autoFocused ? `Auto ${arc(r.configuredWidthRad)} → ${arc(r.widthRad)}` : `${r.mode} ${arc(r.widthRad)}`;
+      const writer = r.pointingWriter === r.widthWriter ? r.widthWriter : `aim ${r.pointingWriter} · width ${r.widthWriter}`;
+      const pin = r.pinExpiresAt ? ` · pin ends in ${number(r.pinExpiresAt - view.time)} s` : "";
+      return `${width} · ${writer}${pin}`;
+    }))];
+    el.textContent = ["Now", descriptions.length === 1 ? descriptions[0] : `${descriptions.length} sensor settings`, gap].filter(Boolean).join(" · ");
+    el.dataset.tip = [...descriptions, "Standing arcs before draft edits. Group gaps ignore distance, obstructions and intermittent duty. Automatic focus can change with the next measurement."].join("\n");
+    el.hidden = false;
+  }
   function loadArcPane(s, draft, type) {
     const modules = liveArcModules(s, type), moduleId = $(type + "Hardware").value, mod = modules.find(m => m.id === moduleId);
     const settings = mod ? Commands.moduleSettings(s, mod, draft) :
@@ -3412,6 +3434,7 @@
       $("sensorMode").value = settings.mode; $("sensorWidth").value = degrees(settings.width).toFixed(1);
       $("activeSensor").checked = settings.active;
       const selected = subjectShips().filter(ship => ship.modules.sensor);
+      showSensorControl(selected.length === 1 ? selected[0] : null, mod?.id);
       const flags = selected.map(ship => shipDraft(ship)?.systems?.sensor?.excludeFromFusion ??
         !!ship.systems.sensor.excludeFromFusion);
       const exclusion = $("sensorFusionExclusion");
@@ -13610,7 +13633,10 @@
       const ships = selectedOwnShips(), reasons = selectionAvailability(ships);
       const drafts = new Map(state.groups.flatMap(g => g.shipIds.map(id => [id, g])));
       for (const s of ships) {
-        if (s.layer !== (target.layer ?? 0)) reasons.push(`${s.name}: move to the contact layer first.`);
+        if (target.kind === "body") {
+          if (s.layer && !s.modules.drive) reasons.push(`${s.name}: gateway transit needs a drive.`);
+          if (s.layer && (s.carryingRelic || s.cargoCount > 0)) reasons.push(`${s.name}: cargo prevents transit.`);
+        } else if (s.layer !== (target.layer ?? 0)) reasons.push(`${s.name}: move to the contact layer first.`);
         if (s.docking || state.reconfigure.some(op => [op.shipId, op.targetId, op.childId].includes(s.id)))
           reasons.push(`${s.name}: finish regrouping first.`);
         if (Commands.captainFlightLocked(s, state.view.time) || drafts.get(s.id)?.flight?.captainFlightLock)
@@ -14843,6 +14869,13 @@
         if ($("siteCourse").open) $("siteCourse").addEventListener("close", restore, { once: true });
         else restore();
       } });
+      const coordinate = encounters.action({ ...body, kind: "body" });
+      actions.push({ ...coordinate, run: () => {
+        if (key !== selectionDrawerKey() || !publicSite(body.id)) return;
+        coordinate.run();
+        if ($("encounter").open) $("encounter").addEventListener("close", restore, { once: true });
+        else restore();
+      } });
     }
     actions.push({ id: "focus-site", label: "Keep in view", glyph: "focus", run: () => canvas.focus() },
       { id: "all-sites", label: "All public starts", glyph: "site", run: () => { restore(); openPublicSites(anchor); } });
@@ -14974,6 +15007,7 @@
     else if (target.kind === "body") actions = [
       ...(state.layer === 0 && selectedOwnShips().some(s => s.layer > 0) ?
         [siteCourses.action(target, { x: e.clientX, y: e.clientY })] : []),
+      encounters.action(target),
       action("orbit", "Orbit", "rendezvous", "O"),
       action("capture-approach", "Approach + capture", "capture", "C", "Achieve capture-band orbit, then capture. Each selected hull has its own goal clock; preview all members."),
       action("capture-ready", "Capture-ready orbits", "rendezvous", "R", "Orbit-only for the entire selection. Independent arrival clocks; task capture explicitly once ready."),

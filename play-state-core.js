@@ -2850,6 +2850,21 @@
     const delta = bearing - aperture.heading;
     return Math.abs(Math.atan2(Math.sin(delta), Math.cos(delta))) <= Math.min(.05, aperture.width / 2);
   }
+  function sensorControl(view, ship, aperture) {
+    const module = ship.inventory.find(m => m.id === aperture.moduleId);
+    const setting = ship.effectiveSensors?.find(g => g.moduleIds?.includes(module.id)) ?? Commands.moduleSettings(ship, module);
+    const active = Targeting.withPinFallback(setting, view.time, "sensor");
+    const focus = aperture.mode === "auto" && !active.targetId && !!aperture.cue && aperture.width < active.width;
+    const writer = field => Commands.ownerLabel(Commands.moduleOwner(ship, module, field, null, view.time));
+    return { shipId: ship.id, moduleId: module.id, mode: aperture.mode, status: aperture.status,
+      widthRad: aperture.width, configuredWidthRad: setting.width, autoFocused: focus,
+      widthWriter: writer(focus ? "focusWidth" : "width"), pointingWriter: writer(active.targetId ? "targetId" : "mode"),
+      ...(active.targetId && ["auto", "track"].includes(active.mode) && finite(active.pinExpiresAt) &&
+        active.pinExpiresAt > view.time && { pinExpiresAt: active.pinExpiresAt }) };
+  }
+  function sensorControls(view, ship) {
+    return sensorApertures(view, ship).map(aperture => sensorControl(view, ship, aperture));
+  }
   // Own-state only. A fleet group is same-layer live own hulls single-linked within the nominal coverage radius.
   // Significant: two or more hulls, or a lone hull carrying cargo or a live capture/laser module.
   function sensorCoverage(view, { limit = 4, shipId } = {}) {
@@ -2896,12 +2911,14 @@
     if (!open.length) return null;
     const g = open[0], who = g.hulls === 1 ? `hull ${g.shipIds[0]}` : `${g.hulls} hulls ${g.label}`;
     const sensorShip = g.sensorHulls.map(id => view.own.find(s => s.id === id)).find(Boolean);
+    const focused = sensorShip && sensorControls(view, sensorShip).find(a => a.autoFocused && a.status !== "off");
     const patch = "{systems:{sensor:{mode:'fixed',width:6.2832,active:false}}}";
     const recovery = !sensorShip ? "No live sensor in this group: join a sensor hull to it, or accept the blind bearings." :
       sensorShip.systems?.sensor?.groups?.length ? `Optional: on ${sensorShip.id} set one patch.systems.sensor.groups entry mode:'fixed',width:6.2832,active:false (passive watch); keep the others.` :
         view.scope === "commander" ? `Optional passive watch: draft_edit({snapshotId,shipId:${JSON.stringify(sensorShip.id)},patch:${patch}}); or turn another arc onto the gap.` :
           `Optional, within authority: stage_orders(${patch}).`;
     return { code: "SENSOR_COVERAGE_GAP", blocking: false, shipIds: g.shipIds,
+      ...(focused && { autoFocus: focused }),
       [reviewSubjects]: open.flatMap(group => group.shipIds.flatMap(id =>
         Array.from({ length: Math.ceil(group.uncoveredFraction * 4) }, (_, level) => `${id}:${level}`))),
       message: `coverage gap: ${who} (L${g.layer}), ${Math.round(g.uncoveredFraction * 100)}% of bearings uncovered` +
@@ -3268,7 +3285,7 @@
     objectiveClock, objectiveWarning, orderLifecycle, originalContacts, passOf, pick, planningQuestion, planningWindow,
     projectedCrossFix, publicGeometry, publicRoutes, receiverFacets, receiverKinds, receiverFormationBrief, receiverHoldsContact, rejectionFamily,
     rejectionHints, rejectionSummary, reserveReviewWarning, resolveReceiverContact, resources, rounded,
-    sectorObstruction, sectorObstructionSummary, secureSkirmish, securingProgress, semanticSnapshot, sensorCoverage,
+    sectorObstruction, sectorObstructionSummary, secureSkirmish, securingProgress, semanticSnapshot, sensorControl, sensorCoverage,
     sensorCoverageWarning, shieldCounterNote, shieldSeenDuringFire, shieldUrgency, shortRecovery, siteRow, snapshot,
     staleFireSeconds, stationCaptureStatus, surfaceOverrides, surveyRow, tacticsBrief, targetEffectMeaning,
     targetShieldSignal, topics, topologyRules, trackEvidenceReasons, trackPicture, trackPictureGroups, trackPictureRow,
@@ -3302,7 +3319,7 @@
     driftWarnings, driftingOrder, effectiveSchedules, guidanceWarnings, sectorObstruction,
     sectorObstructionSummary,
     bearingAcquisition, strikeRefreshAcquisition, strikeTerminalRefresh, patternOccupiedHulls,
-    combatEffectivenessWarnings, sensorCueDiagnostics, arcCoverage, sensorCoverage, sensorCoverageWarning,
+    combatEffectivenessWarnings, sensorCueDiagnostics, arcCoverage, sensorCoverage, sensorCoverageWarning, sensorControls,
     reserveReview, holdStatus, siteObjectiveGone, staleTasks, reserveReviewWarning,
   };
   }
