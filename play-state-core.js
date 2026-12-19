@@ -195,17 +195,12 @@
     const ops = (relic.operations || []).filter(o => finite(o.receivedAt));
     const op = ops.find(o => o.bodyId === bodyId && !o.alternativeBodyIds?.length);
     if (!op) return null;
-    const carriers = relic.ownCargo || [], mobile = relic.mobile || {};
-    const foreign = fix => fix && [fix.x, fix.y].every(finite) && carriers.every(c => ![c.x, c.y].every(finite) ||
-      Math.hypot(fix.x + (fix.vx || 0) * ((c.epoch ?? view.time) - (fix.epoch ?? view.time)) - c.x,
-        fix.y + (fix.vy || 0) * ((c.epoch ?? view.time) - (fix.epoch ?? view.time)) - c.y) > Math.max(nominalCoverage.radiusKm, 4 * (fix.positionSigma || 0)));
+    // Distance from a known carrier cannot establish ownership of a noisy mobile fix.
+    if (relic.ownCargo?.length) return null;
+    const mobile = relic.mobile || {};
     // Mobile evidence that began after the operation (complete retained history only, so older cargo cannot qualify).
-    // With own cargo aboard, only a localized fix away from every own carrier is opposing evidence.
-    const began = channel => channel?.bearings?.length && channel.bearings.length < 64 ? channel.bearings[0].receivedAt : null;
-    const times = (carriers.length ? (mobile.tracks || []).filter(t => foreign(t.fix)).map(began) : [began(mobile)])
-      .filter(t => finite(t) && t > op.receivedAt);
-    if (!times.length) return null;
-    const at = Math.min(...times);
+    const at = mobile.bearings?.length < 64 ? mobile.bearings[0]?.receivedAt : null;
+    if (!finite(at) || at <= op.receivedAt) return null;
     if (ops.some(o => o.bodyId !== bodyId && o.receivedAt > op.receivedAt && o.receivedAt <= at)) return null;
     if (relic.settlement?.bodyId === bodyId && (relic.settlement.confirmedAt ?? -Infinity) > at) return null;
     return { at, reason: "inferred: opposing extraction then mobile cargo evidence (not authenticated)", basis: "inferred" };
@@ -376,11 +371,11 @@
   const kinds = ["ship", "flight", "modules", "survey", "contact", "region", "map", "orders", "officers", "events", "rules", "evidence", "changes", "board", "wakes", "squadron"];
   const receiverKinds = kinds.filter(kind => !["board", "wakes", "squadron"].includes(kind));
   const facets = ["summary", "full", "directive", "authority", "standing", "policy", "policy-detail", "rehearsal", "history", "trace", "doctrine", "captain-timeline", "effective-captain", "current", "escape", "bodies", "gateways", "layers", "deployment", "catalogue",
-    "contacts", "bearings", "operations", "messages", "friendly", "survey", "public", "actions", "conditions", "resources", "groups", "routes", "fire-control", "fire-control-detail", "fire-history", "engagement", "report", "lineage", "addresses", "schedules", "defence", "effective-orders", "acquisition", "sensing", "cues", "noise", "payload-risk", "threats", "audit", "jamming", "lookup", "briefing", "picture", "apertures", "feasibility", "strikes", "crisis", "experiments", "experiment-detail", "departure", "defense", "pattern", "facets"];
+    "contacts", "bearings", "operations", "messages", "friendly", "survey", "cargo", "public", "actions", "conditions", "resources", "groups", "routes", "fire-control", "fire-control-detail", "fire-history", "engagement", "report", "lineage", "addresses", "schedules", "defence", "effective-orders", "acquisition", "sensing", "cues", "noise", "payload-risk", "threats", "audit", "jamming", "lookup", "briefing", "picture", "apertures", "feasibility", "strikes", "crisis", "experiments", "experiment-detail", "departure", "defense", "pattern", "facets"];
   const receiverFacets = facets.filter(f => !["deployment", "catalogue", "payload-risk", "picture", "strikes"].includes(f));
   const kindFacets = { ship: ["summary", "full", "conditions", "resources", "fire-control", "fire-control-detail", "fire-history", "engagement", "acquisition", "sensing", "cues", "noise", "jamming", "doctrine", "captain-timeline", "effective-captain", "effective-orders", "crisis", "experiments", "experiment-detail", "departure", "defense", "pattern"], flight: ["summary", "full", "history", "routes", "feasibility", "strikes"], modules: ["summary", "full"],
     orders: ["summary", "full", "schedules", "defence", "effective-orders"], officers: ["summary", "full", "directive", "authority", "standing", "policy", "policy-detail", "rehearsal", "history", "trace", "current", "escape", "schedules", "defence", "effective-orders"],
-    survey: ["summary", "full", "history"], contact: ["summary", "full", "history", "lineage", "addresses", "fire-control", "payload-risk", "audit", "lookup", "picture", "apertures", "acquisition"], region: ["summary", "full"],
+    survey: ["summary", "full", "history", "cargo"], contact: ["summary", "full", "history", "lineage", "addresses", "fire-control", "payload-risk", "audit", "lookup", "picture", "apertures", "acquisition"], region: ["summary", "full"],
     map: ["summary", "full", "bodies", "gateways", "layers", "deployment", "catalogue"], events: ["summary", "full", "history", "groups", "report"],
     changes: ["summary", "full"], board: ["summary", "full", "groups", "threats", "briefing"],
     rules: ["summary", "full", "facets"], wakes: ["summary"], squadron: ["summary"],
@@ -1247,7 +1242,7 @@
     };
     const root = { kind: { type: "string", enum: kinds },
       facet: { type: "string", description: "Choose a facet of the selected kind." }, ...base,
-      id: { ...text, description: "Subject ID: own hull for orders, own hull or physical module for modules, public site for board, delivered address for contact. Omit for an index." },
+      id: { ...text, description: "Subject ID: own hull for orders, own hull or physical module for modules, public site for board, delivered address for contact, delivered mobile track for survey facet cargo. Omit for an index." },
       ...(phase === "deployment" ? {} : { ...eventFilterFields, ...fields.flight, ...fields.ship, ...fields.changes,
         shipId: { ...fields.contact.shipId, description: "For contact, selects an own receiver; for events, filters the subject. For modules or orders use id instead." },
         draftHash: { ...text, maxLength: 128 } }) };
@@ -2285,10 +2280,108 @@
       omittedRecords: view.source.turnReport?.omittedNotices ?? 0,
       meaning: "Delivered records grouped by severity, subject and reason; sources may describe the same physical event." };
   }
+  const cargoFields = ["kind", "layer", "epoch", "x", "y", "vx", "vy", "positionSigma", "velocitySigma",
+    "centroidSigma", "extentSigma", "observations", "baseline"];
+  const cargoKey = id => JSON.stringify(["mobile", null, id, null]);
+  const cargoStatuses = {
+    "need-bearings": "More bearings needed.", "need-mobile-bearings": "Too few mobile bearings.",
+    "need-baseline": "Insufficient sensor separation.", "poor-mobile-geometry": "Poor bearing geometry or fit quality.",
+    "unreliable-motion-fit": "Motion fit rejected.", "need-unambiguous-association": "No unambiguous mobile association.",
+    "independent-cargo-tracks": null, "mobile-fix": null,
+  };
+  function deliveredCargo(view) {
+    return (view.relic?.mobile?.tracks || []).filter(t => t.id && t.fix &&
+      (!t.fix.kind || t.fix.kind === "mobile") && !(t.fix.epoch > view.time) &&
+      !(t.deliveredAt > view.time || t.fix.deliveredAt > view.time));
+  }
+  function snapshotIdentity(view, scopeId) {
+    const s = view.source;
+    return { scope: view.scope, matchId: s.matchId ?? null, buildId: s.buildId ?? null, side: s.side ?? null,
+      receiverId: view.scope === "receiver" ? view.own[0]?.id ?? null : null, scopeId };
+  }
+  // The channel contains rays for *all* mobile hypotheses. Its latest measurement
+  // is neither evidence of association with this track nor a new motion epoch.
+  function cargoIntelligence(input, { id, limit = 3, cursor = 0, baseline, scopeId = null } = {}) {
+    const view = input.scope ? input : { scope: "commander", source: input, time: input.time, relic: input.relic };
+    const mobile = view.relic?.mobile;
+    if (!mobile) return null;
+    const tracks = deliveredCargo(view).filter(t => id === undefined || id === t.id);
+    const measured = t => finite(t) && t <= view.time;
+    const rays = (mobile.bearings || []).filter(ray => ray.anchored !== true && measured(ray.receivedAt) && !(ray.deliveredAt > view.time));
+    const rawEpoch = rays.reduce((at, ray) => at === null || ray.receivedAt > at ? ray.receivedAt : at,
+      measured(mobile.lastReceivedAt) ? mobile.lastReceivedAt : null);
+    if (!tracks.length && (id !== undefined || rawEpoch === null)) return null;
+    const rawAgeSeconds = rawEpoch === null ? null : view.time - rawEpoch;
+    const status = mobile.identification?.status;
+    const rawStatus = Object.hasOwn(cargoStatuses, status) ? status : "unknown";
+    const reason = cargoStatuses[rawStatus] || null;
+    const comparable = baseline?.schemaVersion === 2 && baseline.epoch <= view.time && Array.isArray(baseline.evidence) &&
+      JSON.stringify(baseline.identity) === JSON.stringify(snapshotIdentity(view, scopeId));
+    const prior = new Map();
+    if (comparable) for (const row of baseline.evidence) if (row.state.kind === "mobile") prior.set(row.id, row.state.fix);
+    const ranked = tracks.map(track => {
+      const fix = track.fix, old = prior.get(cargoKey(track.id));
+      const change = old ? cargoFields.some(k => old[k] !== fix[k]) ? "changed" : "unchanged" :
+        comparable && baseline.omitted?.evidence === 0 ? "new" : "unknown";
+      return { track, change, updated: change === "new" || change === "changed" };
+    }).sort((a, b) => b.updated - a.updated || b.track.fix.epoch - a.track.fix.epoch || a.track.id.localeCompare(b.track.id));
+    const rows = ranked.slice(cursor, cursor + limit).map(({ track, change }) => {
+      const { fix } = track, { x, y, vx, vy } = fix;
+      const fitEpoch = measured(fix.epoch) ? fix.epoch : null, age = fitEpoch === null ? null : view.time - fitEpoch;
+      const rawLeadSeconds = rawEpoch === null || fitEpoch === null ? null : rawEpoch - fitEpoch;
+      const settled = measured(track.settlement?.confirmedAt) && track.settlement.confirmedAt >= fitEpoch;
+      const stale = age === null || age > 180 || fix.stale === true;
+      const newer = rawLeadSeconds > 0 ? rays.filter(r => r.receivedAt > fitEpoch) : [];
+      const observers = new Set(newer.map(r => r.observerId).filter(Boolean)).size;
+      let cv = null;
+      if (!settled && age !== null && [x, y, vx, vy].every(finite)) {
+        const px = x + age * vx, py = y + age * vy, radiusKm = Math.hypot(px, py);
+        const radialKmS = radiusKm ? (px * vx + py * vy) / radiusKm : null;
+        cv = { x: px, y: py, vx, vy, speedKmS: Math.hypot(vx, vy), radiusKm, radialKmS,
+          trend: radialKmS === null ? "unknown" : radialKmS > 0 ? "outward" : radialKmS < 0 ? "inward" : "tangential" };
+      }
+      const projectedSigmaKm = !cv ? null : fix.projectedPositionSigma ?? (age === 0 ? fix.positionSigma ?? null :
+        finite(fix.positionSigma) && finite(fix.velocitySigma) ? fix.positionSigma + age * fix.velocitySigma : null);
+      return { id: track.id, change, layer: fix.layer ?? 0, fitEpoch, fitAgeSeconds: age, stale, rawLeadSeconds,
+        fit: pick(fix, ["x", "y", "vx", "vy", "observations", "baseline"]),
+        positionSigmaKm: fix.positionSigma ?? null, velocitySigmaKmS: fix.velocitySigma ?? null, projectedSigmaKm,
+        ...(finite(fix.extentSigma) ? { extentSigmaKm: fix.extentSigma } : {}), cv,
+        ...(newer.length ? { newerRetainedRays: newer.length, newerObservers: observers } : {}),
+        reason: settled ? "Settlement inferred; historical fit only." : age === null ? "Fit epoch unknown." :
+          rawLeadSeconds > 0 ? "Newer rays may belong to another track. " +
+            (reason || (observers === 1 ? "Only one identified observer in newer retained rays; cause unknown." :
+              "No unique update reported; cause unknown.")) :
+          stale ? "No newer fit delivered; cause unknown." : null };
+    });
+    return { rawEpoch, rawAgeSeconds, rawStatus, reason: reason || (!tracks.length ? "No delivered motion fit; cause unknown." : null),
+      retainedRays: rays.length, tracks: rows, total: ranked.length, omitted: Math.max(0, ranked.length - cursor - rows.length),
+      meaning: "Channel rays are not track updates. CV assumes constant velocity; sigma excludes manoeuvres. Ownership, pickup and site occupancy unknown.",
+      ...(!tracks.length || rows.some(r => r.rawLeadSeconds > 0 || r.stale) ? {
+        guidance: "Seek overlapping looks from separated observers. A unique fit needs at least two observers with three consistent rays each; retained rays alone cannot identify the failed gate." } : {}),
+      inspect: { kind: "survey", facet: "cargo" } };
+  }
+  function cargoBrief(view, context) {
+    const cargo = cargoIntelligence(view, { baseline: context.baseline, scopeId: context.scopeId, limit: 2 });
+    if (!cargo) return {};
+    return { mobileCargo: { ...pick(cargo, ["rawEpoch", "rawAgeSeconds", "rawStatus", "total", "omitted", "inspect"]),
+      ...(cargo.tracks.length ? { tracks: cargo.tracks.map(row => ({
+        ...pick(row, ["id", "change", "fitEpoch", "fitAgeSeconds", "stale"]),
+        projectedSigmaKm: rounded(row.projectedSigmaKm),
+        ...(row.cv ? { conditionalCV: { trend: row.cv.trend, radiusKm: rounded(row.cv.radiusKm), radialKmS: rounded(row.cv.radialKmS) } } : {}),
+        ...(row.reason ? { reason: row.reason } : {}) })), ownership: "unknown" } : { reason: cargo.reason }) } };
+  }
   function semanticEvidence(view) {
+    const cargo = deliveredCargo(view);
     const rows = [], stats = { keyed: 0, unkeyed: 0, messages: 0, operations: 0, friendly: 0,
-      bearings: view.relic.bearings?.length || 0, mobile: view.relic.mobile?.tracks?.length || 0 };
+      bearings: view.relic.bearings?.length || 0, mobile: cargo.length };
     const signature = collectionSignature();
+    for (const track of cargo) {
+      const row = { id: cargoKey(track.id), facet: "survey", cargoId: track.id,
+        state: { kind: "mobile", fix: pick(track.fix, cargoFields) } };
+      signature.add(row);
+      stats.keyed++;
+      if (rows.length < 1024) rows.push(row);
+    }
     const list = value => Array.isArray(value) ? value : Object.values(value || {});
     const add = (kind, values, facet, receiverId = null) => {
       for (const value of list(values)) {
@@ -2298,9 +2391,7 @@
             ...(value.provenance?.originId ? { originId: value.provenance.originId } : {}),
             content: checksum(pick(value, ["type", "shipId", "senderId", "from", "text", "message", "subject", "code", "reason",
               "status", "bodyId", "cargoId", "progress", "excavation", "coupling", "stage", "amount", "value"])).toString(16),
-            ...(kind === "friendly" ? pick(value, ["layer", "x", "y", "vx", "vy", "alive", "ended"]) : {}),
-            ...(kind === "mobile" ? { fix: pick(value.fix, ["kind", "layer", "epoch", "x", "y", "vx", "vy",
-              "positionSigma", "velocitySigma"]), identification: value.identification?.status ?? null } : {}) } };
+            ...(kind === "friendly" ? pick(value, ["layer", "x", "y", "vx", "vy", "alive", "ended"]) : {}) } };
         signature.add(row);
         if (!id) { stats.unkeyed++; continue; }
         stats.keyed++;
@@ -2320,7 +2411,6 @@
       add("operation", intel.operations, view.scope === "receiver" ? "operations" : "full", id);
       add("friendly", intel.friendly, view.scope === "receiver" ? "friendly" : "full", id);
     }
-    add("mobile", view.relic.mobile?.tracks, "survey");
     return { rows, stats, signature: signature.value() };
   }
   // Why a capture task has no operation yet, from own hardware/flight and public body state only.
@@ -2466,8 +2556,7 @@
   function semanticSnapshot(view, { scopeId = null } = {}) {
     const s = view.source, evidence = semanticEvidence(view);
     const current = { schemaVersion: 2, snapshotId: snapshot(view), epoch: view.time,
-      identity: { scope: view.scope, matchId: s.matchId ?? null, buildId: s.buildId ?? null, side: s.side ?? null,
-        receiverId: view.scope === "receiver" ? view.own[0]?.id ?? null : null, scopeId },
+      identity: snapshotIdentity(view, scopeId),
       commit: pick(s, ["phase", "submitted", "resolving", "outcome", "objectives"]),
       ships: view.own.map(ship => {
         const slots = captureSlots(view, ship), nav = hullNavigation(view, ship);
@@ -2575,10 +2664,10 @@
       if (current.signatures?.[key] && current.signatures[key] === previous.signatures?.[key]) continue;
       const prior = new Map(previous[key].map(row => [row.id, row])), now = new Map(current[key].map(row => [row.id, row]));
       for (const row of current[key]) {
-        const old = prior.get(row.id), id = row.contactId ?? row.id;
+        const old = prior.get(row.id), id = row.contactId ?? row.cargoId ?? row.id;
         const details = key === "ships" ? { kind: "ship", id } : key === "contacts" ?
           { kind: "contact", id, ...(row.receiverId ? { shipId: row.receiverId } : {}) } :
-          key === "evidence" ? { kind: "evidence", facet: row.facet } : key === "events" ?
+          row.cargoId ? { kind: "survey", facet: "cargo", id } : key === "evidence" ? { kind: "evidence", facet: row.facet } : key === "events" ?
             { kind: "events", id: row.eventGroupId, facet: "history", snapshotId: current.snapshotId } : { kind: "survey", id };
         if (!old && key === "ships" && previous.commit?.phase === "deployment" && current.commit?.phase === "planning") continue;
         if (!old) { push(key, id, previous.omitted[key] ? "not-in-retained-baseline" : "newly-in-delivered-index", null, row.state,
@@ -2600,7 +2689,7 @@
         if (key === "survey" && old.localStatus !== row.localStatus) push(key, id, "localStatus", old.localStatus, row.localStatus, { details });
       }
       if (!current.omitted[key]) for (const old of previous[key]) if (!now.has(old.id)) {
-        push(key, old.contactId ?? old.id, ["contacts", "evidence", "events"].includes(key) ? "no-longer-in-delivered-index" : "no-longer-in-own-index", old.state, null,
+        push(key, old.contactId ?? old.cargoId ?? old.id, ["contacts", "evidence", "events"].includes(key) ? "no-longer-in-delivered-index" : "no-longer-in-own-index", old.state, null,
           { interpretation: key === "contacts" ? "not-destruction-or-known-signal-end" : ["evidence", "events"].includes(key) ?
             "not-present-in-current-collection; not-proof-of-retraction-or-destruction" :
             "inspect-current-topology; not-proof-of-hardware-destruction" });
@@ -2620,7 +2709,7 @@
     }
     const priority = row => row.subject === "ships" && (row.field === "failure" && row.after || row.field === "alive" && row.after === false) ||
       row.subject === "events" && /fail|block|gate|reject/.test(String(row.after?.type || row.after?.reason || "")) ? 0 :
-      row.subject === "contacts" && row.field === "weapon" ? 1 :
+      row.subject === "contacts" && row.field === "weapon" || row.details?.facet === "cargo" ? 1 :
       ["ships", "survey"].includes(row.subject) ? 2 : 3;
     rows.sort((a, b) => priority(a) - priority(b));
     return { ...base, status: "compared", changes: rows, total: rows.length };
@@ -2639,13 +2728,15 @@
       ["ship", "ships"].includes(row.subject) &&
       /(?:^|\.)(?:x|y|vx|vy|pose|kinematics)(?:\.|$)/.test(row.field));
     const visible = comparison.changes.filter(row => !navigation.includes(row) && !ownReports.includes(row)).filter(row => {
+      if (row.details?.facet === "cargo") return true;
       const summarize = v => Array.isArray(v) ? { items: v.length } : v && typeof v === "object" ?
         pick(v, ["code", "status", "reason", "mode", "bodyId", "contactId", "legIndex", "kind", "missing"]) : v;
       return JSON.stringify(summarize(row.before)) !== JSON.stringify(summarize(row.after));
     });
     const bySubject = {};
     for (const row of comparison.changes) bySubject[row.subject] = (bySubject[row.subject] || 0) + 1;
-    const value = v => Array.isArray(v) ? { items: v.length } : v && typeof v === "object" ?
+    const value = v => v?.kind === "mobile" ? { kind: "mobile", ...pick(v.fix || v, ["epoch", "x", "y", "vx", "vy", "positionSigma", "velocitySigma"]) } :
+      Array.isArray(v) ? { items: v.length } : v && typeof v === "object" ?
       pick(v, ["code", "status", "reason", "mode", "bodyId", "contactId", "legIndex", "kind", "missing"]) : v;
     return { status: comparison.status, total: comparison.total, bySubject,
       ...(navigation.length ? { navigationUpdates: navigation.length } : {}),
@@ -3271,7 +3362,7 @@
   Object.assign(ctx, combatApi, situationApi, inspectApi, routesApi, {
     actionable, active, advisoryRecovery, ageState, arcContacts, assemblyBudget, basicRules, boardHulls, bubbleBrief,
     bytes, candidates, canonicalContact, captain, captureAttention, captureBlockageWarning, captureGoal, captureSlots,
-    captureTimelines, cargoMargins, changeDigest, changes, clone, combatEffectivenessWarnings, commander, commanderBrief,
+    captureTimelines, cargoBrief, cargoIntelligence, cargoMargins, changeDigest, changes, clone, combatEffectivenessWarnings, commander, commanderBrief,
     conditions, contactAge, contactLookup, contactMeasurementFacts, contactPins, contactProximity, contactRow, contactState,
     currentBubbleCaptureReport, decisionCaptureRows, driftWarnings, driftingOrder, effectiveDeceivers, endRules, error, eventFilterFields,
     parseReference: Targeting.parseReference, referenceDetails: Targeting.referenceDetails, referenceAddress: Targeting.address,
@@ -3293,7 +3384,7 @@
   return {
     commander, captain, patternKit, captainOwnState, publicGeometry, snapshot, situation, inspect,
     commanderInspectSchema, resolveReceiverDesignations, mission, geometry, publicRoutes, routeAssumptions,
-    captureTasks, captureTimelines, timelineAssumptions, captureAttention, captureReadiness, captureBlockages,
+    captureTasks, captureTimelines, timelineAssumptions, captureAttention, captureReadiness, captureBlockages, cargoIntelligence,
     rules, briefing, basicRules, commanderBrief, gameFraming, incomingPayloadWarning, kinds, facets, kindFacets,
     receiverFacets, receiverKinds, topics, commitmentLedger, savedPreviewStatus,
     jammingSummary, jammingWarnings, receiverNoiseDiagnostic, receiverNoiseWarning, sensorTrustAnomalies, hardwareCapabilityWarning,

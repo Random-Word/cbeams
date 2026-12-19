@@ -72,6 +72,78 @@ test("carrier race shows conditional outward time for live layer 0 carriers only
   assert.deepEqual(summary.decisionBrief.objective.carrierRace[0], cards[0]);
   assert.ok(Buffer.byteLength(JSON.stringify(summary)) <= 4096);
 });
+test("new and revised mobile fits lead an empty-contact brief, with scoped comparison and direct paged inspection", () => {
+  const o = observation(), mobile = o.relic.mobile = { tracks: [] };
+  for (let i = 0; i < 12; i++) mobile.tracks.push({ id: `cargo-${i}`, fix: {
+    kind: "mobile", epoch: 580 - i, x: 2300, y: 0, vx: 12, vy: 0, positionSigma: 70, velocitySigma: .5 } });
+  const baseline = P.semanticSnapshot(P.commander(o));
+  o.turn++; o.time += 60;
+  mobile.tracks[9].fix.vx = -1;
+  mobile.tracks.push({ id: "cargo-new", fix: { ...mobile.tracks[0].fix, epoch: 575 } });
+  const v = P.commander(o), context = { baseline }, turn = P.decisionTurnBrief(v, context);
+  const cargo = turn.decisionBrief.mobileCargo;
+  assert.deepEqual(cargo.tracks.map(t => [t.id, t.change, t.conditionalCV.trend]),
+    [["cargo-new", "new", "outward"], ["cargo-9", "changed", "inward"]]);
+  assert.equal(cargo.omitted, 11);
+  const situation = P.decisionSituation(v, context), summary = P.situationSummary(situation);
+  assert.equal(situation.contacts.total, 0);
+  assert.deepEqual(situation.mobileCargo, cargo);
+  assert.deepEqual(P.situationBoard(v, context).mobileCargo, cargo);
+  assert.equal(summary.mobileCargo.tracks[0].id, "cargo-new");
+  assert.ok(Buffer.byteLength(JSON.stringify(summary)) <= 4096);
+  assert.ok(Buffer.byteLength(JSON.stringify(cargo)) < 900);
+  const delta = situation.changes.digest.changes.find(r => r.id === "cargo-9");
+  assert.deepEqual([delta.before.vx, delta.after.vx], [12, -1]);
+  assert.equal(P.inspect(v, delta.inspect, context).data.tracks[0].change, "changed");
+  const index = P.inspect(v, cargo.inspect, context);
+  assert.equal(index.data.tracks.length, 3);
+  assert.equal(P.inspect(v, index.next, context).data.tracks[0].id, "cargo-1");
+  const direct = P.inspect(v, { ...cargo.inspect, id: "cargo-11" }, context);
+  assert.equal(direct.data.tracks[0].change, "unchanged");
+  const partial = { ...baseline, omitted: { evidence: 1 } };
+  assert.equal(P.cargoIntelligence(v, { id: "cargo-new", baseline: partial }).tracks[0].change, "unknown");
+  assert.equal(P.cargoIntelligence(v, { baseline, scopeId: "elsewhere" }).tracks[0].change, "unknown");
+});
+test("fresh channel bearings and relays never freshen or identify a stale fit, even near an own carrier", () => {
+  const o = observation(), fix = { kind: "mobile", epoch: 300, x: -100, y: 0, vx: 1, vy: 0,
+    positionSigma: 20, velocitySigma: .5, deliveredAt: 600, cargoOrigin: "hidden-origin" };
+  o.relic.mobile = { lastReceivedAt: 589, tracks: [{ id: "cargo-local", lastReceivedAt: 599, fix }],
+    bearings: [{ observerId: "a-1", receivedAt: 590, deliveredAt: 600, sourceId: "hidden-source" },
+      { observerId: "a-2", receivedAt: 598, anchored: true }, { receivedAt: 610 }] };
+  o.relic.ownCargo = [{ shipId: "a-1", x: 200, y: 0, epoch: 600 }];
+  const result = P.cargoIntelligence(o), [track] = result.tracks;
+  assert.deepEqual([result.rawEpoch, result.rawAgeSeconds, track.fitEpoch, track.fitAgeSeconds, track.rawLeadSeconds],
+    [590, 10, 300, 300, 290]);
+  assert.equal(track.stale, true);
+  assert.equal(track.projectedSigmaKm, 170);
+  assert.equal(track.cv.x, 200);
+  assert.equal(track.cv.radialKmS, 1);
+  assert.match(track.reason, /one identified observer.*unknown/);
+  assert.doesNotMatch(JSON.stringify([result, brief(o)]), /hidden-origin|hidden-source/);
+  const moved = structuredClone(o);
+  moved.relic.ownCargo[0].x = 1000000;
+  moved.relic.mobile.tracks[0].fix.cargoOrigin = "another";
+  moved.relic.mobile.bearings[0].sourceId = "another";
+  moved.relic.mobile.tracks[0].bearings = [{ receivedAt: 300 }];
+  moved.relic.operations = [{ receivedAt: 290, bodyId: "site" }];
+  assert.deepEqual(P.cargoIntelligence(moved), result);
+  assert.equal(P.siteObjectiveGone(P.commander(moved), "site"), null);
+  moved.relic.mobile.tracks[0].settlement = { confirmedAt: 510, bodyId: "hidden" };
+  const settled = P.cargoIntelligence(moved).tracks[0];
+  assert.equal(settled.cv, null); assert.match(settled.reason, /historical/);
+});
+test("captains see only their own delivered mobile channel and never acquire a commander fit from ambiguous rays", () => {
+  const o = observation();
+  o.relic.mobile = { tracks: [{ id: "fleet-track", fix: { kind: "mobile", epoch: 540 } }] };
+  const captain = P.captain({ ...o, own: o.own[0], intelligence: { survey: { mobile: {
+    bearings: [{ receivedAt: 590 }], identification: { status: "need-unambiguous-association" } } } } });
+  const cargo = P.situation(captain).mobileCargo;
+  assert.match(cargo.reason, /No unambiguous/);
+  assert.equal(cargo.total, 0);
+  assert.deepEqual(P.inspect(captain, cargo.inspect).data.tracks, []);
+  assert.throws(() => P.inspect(captain, { ...cargo.inspect, id: "fleet-track" }), { code: "INVALID_COMMAND" });
+  assert.doesNotMatch(JSON.stringify(P.briefing(captain)), /fleet-track/);
+});
 test("phase-constrained orbit warns only near target altitude with excessive body-relative velocity mismatch", () => {
   const o = observation(), s = o.own[0];
   Object.assign(o.bodies[0], { x: 900, y: 0, vx: 20, vy: 10, mu: 400 });

@@ -44,10 +44,11 @@ function situationBoard(view, context = {}, full = false) {
       return priority(a) - priority(b) || a.id.localeCompare(b.id);
     });
     const comparison = ctx.changes(context.current || ctx.semanticSnapshot(view, context), context.baseline, context);
-    const relevant = comparison.changes.filter(c => c.subject === "contacts" || c.subject === "ships" && ["alive", "owned-hardware", "failure", "program"].includes(c.field))
+    const relevant = comparison.changes.filter(c => c.subject === "contacts" || c.details?.facet === "cargo" ||
+      c.subject === "ships" && ["alive", "owned-hardware", "failure", "program"].includes(c.field))
       .sort((a, b) => Number(b.subject === "ships") - Number(a.subject === "ships") ||
         Number(/index/.test(b.field)) - Number(/index/.test(a.field)));
-    return { schema: "commander-board/1", sites, hullGroups: groups, changes: { status: comparison.status,
+    return { schema: "commander-board/1", sites, ...ctx.cargoBrief(view, context), hullGroups: groups, changes: { status: comparison.status,
       baselineEpoch: context.baseline?.epoch ?? null, items: relevant.slice(0, 4).map(row => ({
         ...ctx.pick(row, ["subject", "id", "field", "details", "interpretation"]),
         ...(["alive", "failure"].includes(row.field) ? ctx.pick(row, ["before", "after"]) : {}) })),
@@ -1858,7 +1859,7 @@ function briefing(view, { publicOnly = false, ...context } = {}) {
       detail: { own: { kind: "ship", id }, modules: { kind: "modules", id }, geometry: { kind: "map", facet: "bodies" } },
       state: { snapshotId: state.snapshotId, epoch: view.time, own: state.ships[0], contacts: state.contacts,
         contactHistory: state.contactHistory,
-        survey: state.survey, notices: state.notices, omitted: state.omitted } };
+        survey: state.survey, ...ctx.pick(state, ["mobileCargo"]), notices: state.notices, omitted: state.omitted } };
     }
     if (!publicOnly && s.phase !== "deployment") return { role: "fleet commander",
       state: ctx.situation(view, { ...context, board: true }), ...(s.phase === "planning" ? { reviewQuestion: ctx.planningQuestion, lifecycle: ctx.orderLifecycle } : {}) };

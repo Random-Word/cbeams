@@ -1443,7 +1443,7 @@ function situationSummary(value, maxBytes = 4096) {
     const hullKey = value.ownHulls ? "ownHulls" : "orderStatus", rowsKey = value.ownHulls ? "hullRows" : "orderRows";
     if (!hulls) {
       const summary = { ...ctx.pick(value, ["snapshotId", "sameAsTurnPrompt", "phase", "turn", "epoch", "mustSee", "activeStrikeReview", "squadrons", "exceptions", "lossesSinceBoundary",
-        "result", "acceptedReceipt", "orderCoverage", "draft", "rejected", "captainCoverage", "decisionBrief", "submission", "decisionLifecycle", "wakes"]),
+        "result", "acceptedReceipt", "orderCoverage", "draft", "rejected", "captainCoverage", "decisionBrief", "submission", "decisionLifecycle", "wakes", "mobileCargo"]),
         ...(value.combat ? { combat: ctx.pick(value.combat, ["ownPulsesEmitted", "fireStatus", "engagement", "ownHpLost", "ownModulesDestroyed"]) } : {}),
         ...(value.notices ? { notices: { ...ctx.pick(value.notices, ["transitionFailure", "urgent", "idleOutbound", "driftingOrders", "beamLanes", "doctrineErrors"]),
           ...ctx.pick(value.notices, ["captainCoverage"]),
@@ -1457,7 +1457,7 @@ function situationSummary(value, maxBytes = 4096) {
       }
       return fitWatchReviews(summary);
     }
-    const summary = { ...ctx.pick(value, ["result", "acceptedReceipt", "warning", "decisionBrief", "activeStrikeReview", "squadrons", "lossesSinceBoundary", "sensorCues", "snapshotId", "phase", "epoch", "turn", "commit", "captainCoverage", "outcome", "score", "submission", "decisionLifecycle", "wakes"]),
+    const summary = { ...ctx.pick(value, ["result", "acceptedReceipt", "warning", "decisionBrief", "activeStrikeReview", "squadrons", "lossesSinceBoundary", "sensorCues", "snapshotId", "phase", "epoch", "turn", "commit", "captainCoverage", "outcome", "score", "submission", "decisionLifecycle", "wakes", "mobileCargo"]),
       ...(value.schema === "commander-decision/1" ? { window: value.window,
         changes: { ...ctx.pick(value.changes, ["status", "sinceEpoch", "reason", "damage"]), details: { path: ["changes"] } },
         combat: ctx.pick(value.combat, ["ownPulsesEmitted", "fireStatus", "engagement", "ownHpLost", "ownModulesDestroyed"]),
@@ -1489,6 +1489,12 @@ function situationSummary(value, maxBytes = 4096) {
     }
     const size = () => typeof Buffer !== "undefined" ? Buffer.byteLength(JSON.stringify(summary)) :
       new TextEncoder().encode(JSON.stringify(summary)).length;
+    if (summary.mobileCargo?.tracks?.length && size() > maxBytes - 1200) {
+      const cargo = summary.mobileCargo;
+      summary.mobileCargo = { ...ctx.pick(cargo, ["rawEpoch", "total", "inspect"]),
+        tracks: [ctx.pick(cargo.tracks[0], ["id", "change", "fitEpoch", "fitAgeSeconds", "stale", "projectedSigmaKm", "conditionalCV"])],
+        omitted: cargo.total - 1 };
+    }
     // Advisory awareness warnings yield first: keep their must-see line, page their recovery.
     const advisory = Object.keys(ctx.advisoryRecovery);
     if (summary.decisionBrief && size() > maxBytes - 1200) {
@@ -2786,6 +2792,7 @@ function decisionSituation(view, context = {}) {
       const warnings = ctx.shieldFireWarnings(view);
       const result = { ...(outcomeSummary(s) ? { result: outcomeSummary(s) } : {}),
         schema: "commander-decision/1", snapshotId: ctx.snapshot(view), phase: s.phase, turn: s.turn, epoch: view.time,
+        ...ctx.cargoBrief(view, context),
         ...(s.wakeRules ? { wakes: WakeRules.counts(s.wakeRules) } : {}),
         ...(lossesSinceBoundary(view, damage) ? { lossesSinceBoundary: lossesSinceBoundary(view, damage) } : {}),
         changes: { status: compared ? current.snapshotId === previous.snapshotId ? "same-snapshot" : "compared" : "unavailable",
@@ -3058,7 +3065,7 @@ function decisionBriefing(view, context = {}) {
     }
 function decisionTurnBrief(view, context = {}) {
     if (view.scope !== "commander" || view.source.phase !== "planning") return ctx.briefing(view, context);
-    const board = decisionSituation(view, { ...context, coalesceWarnings: true }).decisionBrief, s = view.source;
+    const { decisionBrief: board, mobileCargo } = decisionSituation(view, { ...context, coalesceWarnings: true }), s = view.source;
     const inspect = (id, facet = "full", kind = "ship") => ({ tool: "inspect", kind, ...(id ? { id } : {}), facet });
     const warnings = [board.mustSee, ...(board.alsoMustSee || [])].filter(Boolean).map(w => {
       if (w.correctiveCall || w.code === "MATERIAL_CHANGE_REVIEW" || w.code === "OWN_STRIKE_RECEIPTS") return w;
@@ -3137,6 +3144,7 @@ function decisionTurnBrief(view, context = {}) {
         ...(board.watchReviews ? { watchReviews: board.watchReviews } : {}),
         ...(board.activeStrikeReview ? { activeStrikeReview: board.activeStrikeReview } : {}),
         ...(board.squadrons ? { squadrons: board.squadrons } : {}),
+        ...(mobileCargo ? { mobileCargo } : {}),
         ...(Object.keys(threats).length ? { threats } : {}),
         commitment: { status: context.pendingMutation ? "receipt-uncertain" : s.resolving ? "resolving" : s.submitted ? "sealed" : "unsealed",
           ...(s.planningClock ? { clock: ctx.pick(s.planningClock, ["remainingSeconds", "incrementSeconds", "state", "flagFall"]) } : {}),
@@ -4108,6 +4116,7 @@ function situation(view, context = {}) {
           (captainTriggerReport(view, ship, 1)) : {}),
         ...(ship.captain?.capabilityRecovery?.status === "terminated" ?
           { captainCapabilityLoss: ctx.pick(ship.captain.capabilityRecovery, ["missing", "fallback"]) } : {}) })),
+      ...(context.board && view.scope === "commander" ? {} : ctx.cargoBrief(view, context)),
       survey: bodyRows.filter(r => r.status !== "unknown" || r.localSearch || r.qualified).slice(0, 16).map(r => ({
         ...ctx.pick(r, ["bodyId", "status", "evidenceSpan", "requiredEvidenceSeconds", "qualified", "localSearch", "age"]),
         ...(ctx.finite(r.evidenceSeconds) ? { evidenceSeconds: Number(r.evidenceSeconds.toPrecision(5)) } : {}),
@@ -4180,7 +4189,7 @@ function situation(view, context = {}) {
     if (view.scope === "receiver" && !result.notices.ownDamage?.affectedShips) delete result.notices.ownDamage;
     if (view.scope === "receiver") return { schemaVersion: 1, snapshotId: ctx.snapshot(view), scope: "receiver", epoch: view.time,
       ...(captureWarning ? { mustSee: captureWarning } : {}),
-      ships: [captainOwnState(view)], contacts: result.contacts, survey: result.survey,
+      ships: [captainOwnState(view)], contacts: result.contacts, survey: result.survey, ...ctx.pick(result, ["mobileCargo"]),
       ...(result.notices ? { notices: Object.fromEntries(Object.entries(result.notices).filter(([, value]) =>
         value !== undefined && value !== null && (!Array.isArray(value) || value.length))) } : {}),
       contactHistory: ctx.pick(result.contactHistory, ["current", "aging", "stale", "unknown"]),
