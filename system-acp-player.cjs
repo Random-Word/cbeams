@@ -220,14 +220,15 @@ function draftSummary(result, budget = 2800) {
   const grouped = rows => {
     const groups = new Map();
     for (const row of rows || []) {
-      const code = row.code ?? "UNSPECIFIED", group = groups.get(code) || { code, count: 0, ships: [] };
+      const code = row.code ?? "UNSPECIFIED", key = row.dropsCaptureEligibility ? `${code}:flight-loss` : code;
+      const group = groups.get(key) || { code, count: 0, ships: [] };
       group.count += row.count && !row.shipId && !row.shipIds ? row.count : 1;
       group.ships.push(...[row.shipId, ...(row.shipIds || [])].filter(Boolean));
       group.path ??= row.path; group.recovery ??= row.recovery; group.correctiveCall ??= row.correctiveCall;
-      if (row.dropsCaptureEligibility) group.message = row.message;
+      if (row.dropsCaptureEligibility) group.message = "Flight replacement stops active capture and contest eligibility. Omit flight to continue.";
       if (["BODY_LAYER", "PREDICTED_GOAL_TIMEOUT"].includes(code))
         for (const field of ["shipId", "legIndex", "condition", "gap"]) group[field] ??= row[field];
-      groups.set(code, group);
+      groups.set(key, group);
     }
     return [...groups.values()].map(({ ships, recovery, ...g }) => ({ ...g, ...ids(ships),
       ...(recovery ? { recovery: String(recovery).slice(0, 220) } : {}) }));
@@ -3395,14 +3396,16 @@ function playerRuntime(dir, { provider, maxToolCalls = COMMANDER_TOOL_CALLS, req
             throw error;
           } finally { solvingEncounter = false; }
         } };
-        tools.stage_encounter = { ...stageEncounter, mutating: true, call: async ({ snapshotId: at, optionId }) => {
+        tools.stage_encounter = { ...stageEncounter, mutating: true,
+          summary: result => ({ ...draftSummary(result), staged: true, sealed: false, validationRequired: true }),
+          call: async ({ snapshotId: at, optionId }) => {
           const review = encounterReview, steps = review?.choices.get(optionId);
           if (!steps || at !== review.origin.snapshotId || !samePlanningRevision(review.origin)) throw staleEncounter();
-          const { draftId, hash, revision, flightOnly } = await tools.draft_edit.call({
+          const { draftId, hash, revision, flightOnly, warnings } = await tools.draft_edit.call({
             snapshotId: at, ...(review.draftId && { draftId: review.draftId }),
           }, null, { steps, programs: [], encounterOrigin: review.origin });
           if (encounterReview === review) encounterReview = undefined;
-          return { snapshotId: at, draftId, hash, revision, staged: true, sealed: false, validationRequired: true, flightOnly,
+          return { snapshotId: at, draftId, hash, revision, staged: true, sealed: false, validationRequired: true, flightOnly, warnings,
             next: checkedCall(tools, "validate_draft", { snapshotId: at, draftId }) };
         } };
       }

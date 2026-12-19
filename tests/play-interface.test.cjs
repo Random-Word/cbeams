@@ -1466,6 +1466,9 @@ test("sensing separates automatic focus from authored width and reports the cont
   assert.equal(expired.pinExpiresAt, undefined);
   assert.equal(expired.widthRad, 2 * Math.PI);
   assert.equal(expired.autoFocused, false);
+  ship.systems.sensor.mode = "fixed";
+  ship.systemOwners.sensor.heading = { kind: "captain-response", id: "sector" };
+  assert.equal(P.sensorControls(P.commander(o), ship)[0].pointingWriter, "captain-response:sector");
 });
 test("SA coverage judges the group union, not a deliberately sensorless member, and ignores insignificant hulls", () => {
   const o = coverageFixture(), [a, b, c] = o.own;

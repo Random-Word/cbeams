@@ -108,7 +108,6 @@ test("cargo inspection keeps a fresh channel bearing separate from the older mot
     const fix = { kind: "mobile", layer: 0, epoch: o.time - 210, x: 120000, y: 25000, vx: 2, vy: 0,
       positionSigma: 12, velocitySigma: .2, projectedPositionSigma: 54, stale: true };
     o.relic.mobile = { lastReceivedAt: o.time - 3, tracks: [{ id, fix }], bearings: [{ receivedAt: o.time - 3 }] };
-    o.contacts.push({ ...fix, kind: "cargo", id });
     s.selected.clear(); s.layer = 0; s.follow = null;
     s.camera = { ...s.camera, x: fix.x, y: fix.y, radius: 9000 };
     ui.render(); ui.draw();

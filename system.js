@@ -3753,8 +3753,9 @@
     const o = past ? state.timeView : state.mapEpoch === null ? state.view : null;
     const selectedGhost = !past && o?.contacts.find(c => c.id === state.picked && local(c) && contactMark(c));
     const id = past || selectedGhost ? state.picked : state.hoverContact || state.picked;
-    const c = id && o?.phase !== "deployment" ? o?.contacts.find(c => c.id === id && local(c)) : null;
-    const marker = c && state.markers.find(m => m.kind === (c.kind === "cargo" ? "cargo" : "contact") && m.id === c.id);
+    const cargo = id && !past && o?.phase === "planning" && state.markers.find(m => m.kind === "cargo" && m.id === id);
+    const c = cargo?.contact || (id && o?.phase !== "deployment" ? o?.contacts.find(c => c.id === id && local(c)) : null);
+    const marker = cargo || c && state.markers.find(m => m.kind === "contact" && m.id === c.id);
     const badges = marker && c.kind !== "cargo" && display.overlays.spectra ? UI.bandStripHTML(UI.bandStrip(c.bands, o.time)) : "";
     if (!marker) { el.hidden = true; el.dataset.key = ""; return; }
     const observer = o.own.find(s => s.id === (c.provenance?.originId ?? c.origin?.observerId ?? c.ownerId));

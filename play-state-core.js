@@ -2949,7 +2949,8 @@
     const writer = field => Commands.ownerLabel(Commands.moduleOwner(ship, module, field, null, view.time));
     return { shipId: ship.id, moduleId: module.id, mode: aperture.mode, status: aperture.status,
       widthRad: aperture.width, configuredWidthRad: setting.width, autoFocused: focus,
-      widthWriter: writer(focus ? "focusWidth" : "width"), pointingWriter: writer(active.targetId ? "targetId" : "mode"),
+      widthWriter: writer(focus ? "focusWidth" : "width"),
+      pointingWriter: writer(active.mode === "fixed" ? "heading" : active.targetId ? "targetId" : "mode"),
       ...(active.targetId && ["auto", "track"].includes(active.mode) && finite(active.pinExpiresAt) &&
         active.pinExpiresAt > view.time && { pinExpiresAt: active.pinExpiresAt }) };
   }

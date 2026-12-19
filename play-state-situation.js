@@ -851,7 +851,7 @@ function validationSummary(full, budget = 4096) {
     const groups = new Map();
     for (const [severity, rows] of [["blocker", issues], ["warning", warnings], ["information", information]]) for (const row of rows) {
       const flightSource = row.code === "STRIKE_TERMINAL_RISK" ? row.flightSource : undefined;
-      const id = `${severity}:${row.code ?? "UNSPECIFIED"}${flightSource ? `:${flightSource}` : ""}`;
+      const id = `${severity}:${row.code ?? "UNSPECIFIED"}${flightSource ? `:${flightSource}` : ""}${row.dropsCaptureEligibility ? ":flight-loss" : ""}`;
       if (!groups.has(id)) groups.set(id, { severity, code: row.code ?? "UNSPECIFIED", flightSource, count: 0, shipIds: new Set(), rows: [] });
       const group = groups.get(id); group.count++; group.rows.push(row);
       for (const shipId of [row.shipId, ...(row.shipIds || [])].filter(Boolean)) group.shipIds.add(shipId);
@@ -1075,7 +1075,7 @@ function validationSummary(full, budget = 4096) {
         result[field].pop();
         if (field === "warnings") {
           const compact = ctx.pick(row, ["code", "reason", "shipId", "shipIds", "moduleIds", "path", "targetId", "targetIds", "message", "recovery", "removed",
-            "contactId", "tcaSeconds", "missKm", "sigmaKm", "flightSource"]);
+            "contactId", "tcaSeconds", "missKm", "sigmaKm", "flightSource", "dropsCaptureEligibility"]);
           compact.omittedFields = Object.keys(row).filter(k => !Object.hasOwn(compact, k)).length;
           compact.detail = "validate_draft detail:true warnings";
           result[field].push(compact);
@@ -1099,7 +1099,8 @@ function validationSummary(full, budget = 4096) {
     const rowsFor = [...groups.values()];
     for (const [i, group] of result.byCode.entries()) {
       if ((group.severity === "blocker" ? result.issues : group.severity === "information" ? result.information : result.warnings)
-        ?.some(r => (r.code ?? "UNSPECIFIED") === group.code && (!group.flightSource || r.flightSource === group.flightSource))) continue;
+        ?.some(r => (r.code ?? "UNSPECIFIED") === group.code && !!r.dropsCaptureEligibility === !!group.dropsCaptureEligibility &&
+          (!group.flightSource || r.flightSource === group.flightSource))) continue;
       if (group.message) continue;
       group.message = String(rowsFor[i].rows[0].message ?? "").slice(0, 160);
       if (ctx.bytes(result) > budget) delete group.message;

@@ -240,11 +240,24 @@ test("staged orders, validation and preview flag active capture lost to an in-sh
     assert.equal(checked.valid, true);
     assert.match(checked.byCode.find(w => w.dropsCaptureEligibility).message, /contest eligibility/);
     assert.match(tools.validate_draft.summary(checked).warnings.find(w => w.code === warning.code).message, /contest/);
+    const mixed = require("../play-state.js").validationSummary({ valid: true, warnings: [warning,
+      { code: warning.code, shipId: "other", path: "groups[1].moduleMissions.slot", message: "Module task cancelled." }] });
+    for (const rows of [mixed.byCode, tools.validate_draft.summary({ ...mixed, ...ids }).warnings]) {
+      assert.deepEqual(rows.find(row => row.message?.includes("contest eligibility")).shipIds, [ship.id]);
+      assert.deepEqual(rows.find(row => row.shipIds.includes("other")).shipIds, ["other"]);
+    }
     const preview = await tools.preview_draft.call({ ...ids, horizon: 60 });
     assert.equal(preview.warnings.rows.find(w => w.dropsCaptureEligibility).shipId, ship.id);
     const restored = await tools.orders.call({ ...ids, stage: true, changes: [
       { hulls: [ship.id], actions: [{ action: "capture", bodyId }] }] });
     assert.ok(!restored.warnings.some(w => w.dropsCaptureEligibility));
+    const comparison = await tools.preview_encounter.call({ ...ids, intent: { bodyId, after: 100, minCoast: 0,
+      timeLocked: true, groups: [{ shipIds: [ship.id], x: body.radius + 500, y: 0, vx: 0, vy: 0,
+        spacingKm: 0, offsetSeconds: 0 }] } });
+    const fit = comparison.options.find(o => o.feasible);
+    assert.ok(fit, JSON.stringify(comparison.options));
+    const encounter = await tools.stage_encounter.call(fit.next.arguments);
+    assert.equal(encounter.warnings.find(w => w.dropsCaptureEligibility)?.shipId, ship.id);
     verified = true;
   });
   assert.ok(verified, JSON.stringify(result.lastError));
