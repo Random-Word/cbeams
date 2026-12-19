@@ -886,6 +886,16 @@
     return `${contactFixLabel(c)} · ${Number.isFinite(c.positionSigma) ? `±${number(c.positionSigma)} km` : "uncertainty unknown"} · age ${age}`;
   }
   function contactInspection(c, view = state.view) {
+    if (c.kind === "cargo") {
+      const channel = Play.cargoIntelligence(view, { id: c.id }), row = channel?.tracks[0];
+      if (row) return [
+        `${row.id} · ${row.stale ? "Historical fit" : "Motion fit"} · ${row.fitAgeSeconds == null ? "age unknown" : `${number(row.fitAgeSeconds)} s old`}`,
+        row.cv && `Constant velocity · ${number(row.cv.speedKmS)} km/s · ${row.cv.trend}`,
+        row.projectedSigmaKm != null && `Projected uncertainty ±${number(row.projectedSigmaKm)} km`,
+        channel.rawAgeSeconds != null && `Mobile channel · last bearing ${number(channel.rawAgeSeconds)} s old`,
+        row.reason,
+      ].filter(Boolean);
+    }
     const fix = c.crossFix, pins = contactMark(c) ? Play.contactPins(view, c, view === state.view ? state.groups : []) : [];
     const aligned = Play.bearingSiteCue(view, c, Time.bodyPose)?.siteRay.sites;
     const marked = c.sweptClear, observedBy = view.own.find(ship => ship.id === marked?.observerId)?.name;
@@ -2761,8 +2771,16 @@
     const warnings = tasks.filter(r => r.attention || riskNames[r.timeline.risk])
       .sort((a, b) => Number(b.attention?.reason === "contested") - Number(a.attention?.reason === "contested"));
     const alert = $("extractionAlert");
-    alert.hidden = o.phase !== "planning" || !warnings.length;
-    const html = warnings.map(row => {
+    const losses = o.phase === "planning" && !o.submitted ?
+      currentDraftWarnings().filter(w => w.dropsCaptureEligibility) : [];
+    alert.hidden = o.phase !== "planning" || !(warnings.length || losses.length);
+    const html = losses.map(w => {
+      const site = o.bodies.find(b => b.id === w.bodyId)?.name || w.bodyId;
+      const reset = w.coupling > 0 ? ` · ${number(w.coupling)} s coupling lost` : "";
+      const tip = "Excavation stays at the site. Undo the flight edit to keep the current capture task.";
+      return `<button type="button" data-capture-ship="${esc(w.shipId)}" data-tip="${tip}">` +
+        `${esc(ownShipName(w.shipId))} · ${esc(site)} · Draft stops capture and contest${reset}</button>`;
+    }).join("") + warnings.map(row => {
       const { ship, timeline: t, attention: a } = row;
       const problem = a ? captureLabel(o, row) : `${ship.name} · ${captureTargetName(o, t)} · ${riskNames[t.risk]}`;
       const estimate = !state.selected.has(ship.id) && riskNames[t.risk] ? ` · ${timelineText(t).split(" · ")[0]}` : "";
@@ -3402,6 +3420,28 @@
     }
     state.systemHardwareScope = hardwareScope;
   }
+  function showSensorControl(ship, moduleId) {
+    const el = $("sensorControl");
+    el.hidden = true;
+    if (!ship || state.view.phase !== "planning" || state.mapEpoch !== null) return;
+    const view = Play.commander(state.view), current = view.own.find(s => s.id === ship.id);
+    if (!current) return;
+    const rows = Play.sensorControls(view, current).filter(r => !moduleId || r.moduleId === moduleId);
+    if (!rows.length) return;
+    const coverage = Play.sensorCoverage(view, { shipId: ship.id }).rows[0];
+    const gap = coverage && `${coverage.hulls > 1 ? "Group" : "Hull"} gap ${Math.round(100 * coverage.uncoveredFraction)}%`;
+    const arc = rad => Number.isFinite(rad) ? `${number(degrees(rad))}°` : "—";
+    const descriptions = [...new Set(rows.map(r => {
+      const width = r.status === "off" ? "Off" : r.status === "cue-not-on-receiver" ? "Cue unavailable" :
+        r.autoFocused ? `Auto ${arc(r.configuredWidthRad)} → ${arc(r.widthRad)}` : `${r.mode} ${arc(r.widthRad)}`;
+      const writer = r.pointingWriter === r.widthWriter ? r.widthWriter : `aim ${r.pointingWriter} · width ${r.widthWriter}`;
+      const pin = r.pinExpiresAt ? ` · pin ends in ${number(r.pinExpiresAt - view.time)} s` : "";
+      return `${width} · ${writer}${pin}`;
+    }))];
+    el.textContent = ["Now", descriptions.length === 1 ? descriptions[0] : `${descriptions.length} sensor settings`, gap].filter(Boolean).join(" · ");
+    el.dataset.tip = [...descriptions, "Standing arcs before draft edits. Group gaps ignore distance, obstructions and intermittent duty. Automatic focus can change with the next measurement."].join("\n");
+    el.hidden = false;
+  }
   function loadArcPane(s, draft, type) {
     const modules = liveArcModules(s, type), moduleId = $(type + "Hardware").value, mod = modules.find(m => m.id === moduleId);
     const settings = mod ? Commands.moduleSettings(s, mod, draft) :
@@ -3412,6 +3452,7 @@
       $("sensorMode").value = settings.mode; $("sensorWidth").value = degrees(settings.width).toFixed(1);
       $("activeSensor").checked = settings.active;
       const selected = subjectShips().filter(ship => ship.modules.sensor);
+      showSensorControl(selected.length === 1 ? selected[0] : null, mod?.id);
       const flags = selected.map(ship => shipDraft(ship)?.systems?.sensor?.excludeFromFusion ??
         !!ship.systems.sensor.excludeFromFusion);
       const exclusion = $("sensorFusionExclusion");
@@ -3712,12 +3753,14 @@
     const o = past ? state.timeView : state.mapEpoch === null ? state.view : null;
     const selectedGhost = !past && o?.contacts.find(c => c.id === state.picked && local(c) && contactMark(c));
     const id = past || selectedGhost ? state.picked : state.hoverContact || state.picked;
-    const c = id && o?.phase !== "deployment" ? o?.contacts.find(c => c.id === id && local(c)) : null;
-    const marker = c && state.markers.find(m => m.kind === "contact" && m.id === c.id);
-    const badges = marker && display.overlays.spectra ? UI.bandStripHTML(UI.bandStrip(c.bands, o.time)) : "";
+    const cargo = id && !past && o?.phase === "planning" && state.markers.find(m => m.kind === "cargo" && m.id === id);
+    const c = cargo?.contact || (id && o?.phase !== "deployment" ? o?.contacts.find(c => c.id === id && local(c)) : null);
+    const marker = cargo || c && state.markers.find(m => m.kind === "contact" && m.id === c.id);
+    const badges = marker && c.kind !== "cargo" && display.overlays.spectra ? UI.bandStripHTML(UI.bandStrip(c.bands, o.time)) : "";
     if (!marker) { el.hidden = true; el.dataset.key = ""; return; }
     const observer = o.own.find(s => s.id === (c.provenance?.originId ?? c.origin?.observerId ?? c.ownerId));
-    const heading = contactMark(c) || (c.kind === "bearing" ? `Bearing · ${observer?.name ?? "own receiver"}` : contactFixLabel(c));
+    const heading = c.kind === "cargo" ? "Mobile cargo estimate" :
+      contactMark(c) || (c.kind === "bearing" ? `Bearing · ${observer?.name ?? "own receiver"}` : contactFixLabel(c));
     const details = contactInspection(c, o);
     const drop = selectedGhost && Play.contactPins(o, c, state.groups).some(pin =>
       o.own.some(ship => ship.id === pin.shipId && ship.editable));
@@ -12984,7 +13027,7 @@
       if (cargo.id) {
         if (display.overlays.evidence) circle(p, cargo.projectedPositionSigma, "#a88fff66", [3, 6]);
         state.markers.push({ id: cargo.id, kind: "cargo", contact: { ...p, kind: "cargo" }, ...q, radius: 12 });
-        label({ ...q, labelKey: `cargo:${cargo.id}` }, `${cargo.id}${cargo.stale ? " / HISTORICAL" : ""} · ±${number(cargo.projectedPositionSigma)} km · ${number(age)} s`, "#baabed", 8);
+        label({ ...q, labelKey: `cargo:${cargo.id}`, contactId: cargo.id }, `${cargo.id}${cargo.stale ? " / HISTORICAL" : ""} · ±${number(cargo.projectedPositionSigma)} km · fit ${number(age)} s`, "#baabed", 8);
       } else label({ ...q, labelKey: `cargo:${cargo.shipId}` }, `◇ ${cargo.count} CARGO ABOARD`, "#baabed", 8);
     }
     if (fix && local(fix)) {
@@ -13610,7 +13653,10 @@
       const ships = selectedOwnShips(), reasons = selectionAvailability(ships);
       const drafts = new Map(state.groups.flatMap(g => g.shipIds.map(id => [id, g])));
       for (const s of ships) {
-        if (s.layer !== (target.layer ?? 0)) reasons.push(`${s.name}: move to the contact layer first.`);
+        if (target.kind === "body") {
+          if (s.layer && !s.modules.drive) reasons.push(`${s.name}: gateway transit needs a drive.`);
+          if (s.layer && (s.carryingRelic || s.cargoCount > 0)) reasons.push(`${s.name}: cargo prevents transit.`);
+        } else if (s.layer !== (target.layer ?? 0)) reasons.push(`${s.name}: move to the contact layer first.`);
         if (s.docking || state.reconfigure.some(op => [op.shipId, op.targetId, op.childId].includes(s.id)))
           reasons.push(`${s.name}: finish regrouping first.`);
         if (Commands.captainFlightLocked(s, state.view.time) || drafts.get(s.id)?.flight?.captainFlightLock)
@@ -14843,6 +14889,13 @@
         if ($("siteCourse").open) $("siteCourse").addEventListener("close", restore, { once: true });
         else restore();
       } });
+      const coordinate = encounters.action({ ...body, kind: "body" });
+      actions.push({ ...coordinate, run: () => {
+        if (key !== selectionDrawerKey() || !publicSite(body.id)) return;
+        coordinate.run();
+        if ($("encounter").open) $("encounter").addEventListener("close", restore, { once: true });
+        else restore();
+      } });
     }
     actions.push({ id: "focus-site", label: "Keep in view", glyph: "focus", run: () => canvas.focus() },
       { id: "all-sites", label: "All public starts", glyph: "site", run: () => { restore(); openPublicSites(anchor); } });
@@ -14974,6 +15027,7 @@
     else if (target.kind === "body") actions = [
       ...(state.layer === 0 && selectedOwnShips().some(s => s.layer > 0) ?
         [siteCourses.action(target, { x: e.clientX, y: e.clientY })] : []),
+      encounters.action(target),
       action("orbit", "Orbit", "rendezvous", "O"),
       action("capture-approach", "Approach + capture", "capture", "C", "Achieve capture-band orbit, then capture. Each selected hull has its own goal clock; preview all members."),
       action("capture-ready", "Capture-ready orbits", "rendezvous", "R", "Orbit-only for the entire selection. Independent arrival clocks; task capture explicitly once ready."),
@@ -15527,7 +15581,7 @@
       state.hoverBodyTick = bodyMarker?.kind === "body-turn" ? bodyMarker.id : null;
       state.hoverGateway = marker?.kind === "gateway" ? marker.id : null;
       const previousContact = state.hoverContact;
-      state.hoverContact = contactHit(e)?.id ?? null;
+      state.hoverContact = marker?.kind === "cargo" ? marker.id : contactHit(e)?.id ?? null;
       const r = canvas.getBoundingClientRect(), near = state.selected.size ? pathTime(e.clientX - r.left, e.clientY - r.top) : null;
       const routeBurn = !marker && !state.boxMode && burnPathHit(e.clientX - r.left, e.clientY - r.top, true);
       state.hoverTime = near?.distance <= 16 ? near.time : null;

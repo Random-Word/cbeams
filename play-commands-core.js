@@ -1725,6 +1725,58 @@ Examples:
   function briefingOnlyGroup(group) {
     return !!group.briefing && !hasOrder({ ...group, briefing: undefined });
   }
+  // Only the flight-bound extractor is retired by a flight edit. An explicit
+  // module mission survives even if its hull is no longer steering for the site.
+  function capturesAt(group, ship, bodyId) {
+    const sameSite = leg => leg?.mode === "capture" && leg.bodyId === bodyId;
+    const legs = group.flight?.mode === "sequence" ? group.flight.legs : [group.flight];
+    return legs.some(sameSite) || Object.entries(group.moduleMissions || {}).some(([id, mission]) =>
+      sameSite(mission) && ship.inventory.some(m => m.id === id && m.type === "capture"));
+  }
+  function captureFlightWarning(ship, group, groupIndex) {
+    const index = ship.flightProgress?.index ?? 0;
+    const current = ship.flight?.mode === "sequence" ? ship.flight.legs[index] : ship.flight;
+    if (ship.alive === false || current?.mode !== "capture" || !current.bodyId || !group.flight) return;
+    const legs = group.flight.mode === "sequence" ? group.flight.legs : [group.flight];
+    const sameSite = leg => leg?.mode === "capture" && leg.bodyId === current.bodyId;
+    if (!legs?.length || legs[0].mode === "capture") return;
+    const slot = ship.inventory?.find(m => {
+      const state = m.captureState;
+      return m.type === "capture" && m.hp > 0 && !m.cargo && state?.originId === ship.id &&
+        !state.binding?.startsWith("explicit:") && sameSite(state.flight) && state.extraction?.active &&
+        state.extraction.bodyId === current.bodyId && !state.extraction.complete;
+    });
+    if (!slot || sameSite(group.moduleMissions?.[slot.id])) return;
+    const { bodyId, excavation, coupling = 0 } = slot.captureState.extraction;
+    const resumes = capturesAt(group, ship, bodyId);
+    return { code: coupling > 0 ? "CAPTURE_PROGRESS_RESET" : "CAPTURE_TASK_PAUSED", blocking: false,
+      mustSee: true, dropsCaptureEligibility: true, shipId: ship.id, moduleId: slot.id, bodyId,
+      path: `groups[${groupIndex}].flight`, task: "cancelled", work: resumes ? "paused-until-new-task-active" : "paused-until-retasked",
+      excavation, excavationStatus: "retained", coupling, couplingStatus: coupling > 0 ? "reset" : "none",
+      message: `Switching to ${legs[0].mode} stops this module's capture work at ${bodyId} and its eligibility to contest unfinished excavation, even in capture geometry. Site excavation is retained.` +
+        (coupling > 0 ? ` ${coupling.toFixed(1)} s of final coupling is reset.` : ""),
+      recovery: `Omit flight to keep capture uninterrupted, or assign moduleMissions.${slot.id} {mode:"capture",bodyId:"${bodyId}"} and maintain capture geometry.` };
+  }
+  function captureFlightWarnings(own, command) {
+    const warnings = [];
+    if (command.reconfigure?.length) own = projectTopology(own, command);
+    for (const [index, group] of (command.groups || []).entries()) {
+      if (!group.flight) continue;
+      for (const id of group.shipIds) {
+        const ship = own.find(s => s.id === id);
+        const warning = ship && captureFlightWarning(ship, group, index);
+        if (!warning) continue;
+        // The plot editor may keep the completed prefix before the live capture.
+        // Validation resolves exact clock continuity after order normalization.
+        const active = ship.flightProgress?.index;
+        if (active && group.flight.legs?.[active]?.mode === "capture" &&
+            ship.flight.legs?.slice(0, active + 1).every((leg, i) =>
+              Object.entries(group.flight.legs[i]).every(([k, v]) => samePolicyFields(leg[k], v)))) continue;
+        warnings.push(warning);
+      }
+    }
+    return warnings;
+  }
   function standingOrderSummary(ship, time = 0) {
     const flight = ship.flight?.mode === "sequence" ? ship.flight.legs[ship.flightProgress?.index ?? 0] ??
       (["complete", "completed"].includes(ship.flightProgress?.status) ? ship.flight.legs.at(-1) : null) : ship.flight;
@@ -2869,7 +2921,7 @@ Examples:
     childOrders, separation, scopedOrders, patch, editPatch, preset, presets, reconfigure, reconfigureChildId, validSeparationChildId, hypotheses, command, patternPreview, strikeEnvelope,
     missileStrikeRequest, quickFallbackMaxSeconds, strikeSupport, strikeRequest, strikeSolve, strikeStage, strikeAbort, stageFormationRole, strikePresets,
     arrivalGroup, deployFormed, deployment, deploymentFor, validation, edit, forObservation, validate, compose, wireSchema, rangeGate, ballisticAim, coordinateSalvo, projectTopology, resolveOwnHull, resolveOwnModule, canHoldWithGroup,
-    ownerLabel, overrideModule, moduleOrderPreview, moduleOrderLine, orderOwnership, ownerView, responseScope, shieldScheduleDiagnostics, normalizeDeployment, deploymentDefaults, defaultInactiveSystems, captureApproach, captureConditions, brakingEstimate, gatewayRoutes, ftlTransit, bodyClearEscapeHeading, standaloneStrikeTerrain, standaloneStrikeImpactDiagnostics, forecastDiagnostics, forecastResult, standingOrderSummary, timedFlight, remainingExecutableLegs, sequenceInProgress, outboundCoastOrders, ballisticDeparture, taskSummary, deploymentPosition, deploymentPositions, deploymentSlots, defenderPlacement, defenderPlacementIssue, formedRadialIssue, friendlySectorWarnings, orderCoverage, holdIds, normalizeHold, withoutHeld, idleWarnings, hasOrder,
+    ownerLabel, overrideModule, moduleOrderPreview, moduleOrderLine, orderOwnership, ownerView, responseScope, shieldScheduleDiagnostics, normalizeDeployment, deploymentDefaults, defaultInactiveSystems, captureApproach, captureConditions, brakingEstimate, gatewayRoutes, ftlTransit, bodyClearEscapeHeading, standaloneStrikeTerrain, standaloneStrikeImpactDiagnostics, forecastDiagnostics, forecastResult, capturesAt, captureFlightWarning, captureFlightWarnings, standingOrderSummary, timedFlight, remainingExecutableLegs, sequenceInProgress, outboundCoastOrders, ballisticDeparture, taskSummary, deploymentPosition, deploymentPositions, deploymentSlots, defenderPlacement, defenderPlacementIssue, formedRadialIssue, friendlySectorWarnings, orderCoverage, holdIds, normalizeHold, withoutHeld, idleWarnings, hasOrder,
     strikeGuidanceCapSeconds, captainFlightLocked, strikePositionSigma, fuseQuality, fusePassReport, rendezvousForecast, circularHitProbability, editForPhase, validateEditPhase, expandShieldStagger, responseWrites, responseAudit, responseWriteRoutes, moduleSettings, moduleOwner, mergeMission, settingEffects, shadowCorrection,
     effectiveCaptainDirective, withCaptainBriefing, executableCaptainProgram, patchModuleMission, resetsModule, samePolicyFields,
     normalizeCaptainBriefings, patternParticipantConflict };

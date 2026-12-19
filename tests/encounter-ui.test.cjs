@@ -1,7 +1,7 @@
 "use strict";
 const test = require("node:test"), assert = require("node:assert/strict");
 const S = require("../system-model.js");
-const { launch, findMapObject, openMapContext, systemFixtureAssets } = require("./helpers/browser.cjs");
+const { launch, findMapObject, openMapContext, openShipTask, clearMapSelection, systemFixtureAssets } = require("./helpers/browser.cjs");
 const { deliverContact } = require("./helpers/delivered-contact.cjs");
 let chromium;
 try { ({ chromium } = require(process.env.PLAYWRIGHT || "playwright")); }
@@ -64,6 +64,120 @@ test("bearing inspection shows a public site crossing without claiming range or 
   await page.mouse.move(36, 400);
   await page.keyboard.press("Escape");
   await inspection.waitFor({ state: "hidden" });
+  assert.deepEqual(await drafts(), before);
+  assert.deepEqual(errors, []);
+});
+
+test("the draft capture warning survives deselection and clears on undo", { skip: !chromium }, async t => {
+  const w = S.create(9636, 2654428189, { deploymentBudgetPolicy: "exact-v1" });
+  for (const side of ["a", "b"]) S.deploy(w, side, S.observe(w, side).plan);
+  const ship = w.ships[0], body = w.bodies.find(b => b.id === w.relics[0].bodyId);
+  const p = S.bodyPose(w.bodies, body.id, 0), radius = body.radius + 80;
+  Object.assign(ship, { layer: 0, x: p.x + radius, y: p.y, vx: p.vx, vy: p.vy + Math.sqrt(body.mu / radius) });
+  S.applyCommands(w, "a", { groups: [{ shipIds: [ship.id], flight: { mode: "capture", bodyId: body.id } }],
+    continue: S.observe(w, "a").own.slice(1).map(s => s.id) }, { assess: false });
+  S.capture(w, 0);
+  assert.equal(ship.extraction.active, true);
+  const { page, ready, errors } = await planningPage(t, w);
+  await findMapObject(page, ship.id);
+  await openShipTask(page, "sensor");
+  await page.waitForSelector("#sensorControl");
+  await page.screenshot({ path: ".test-work/standing-sensor.png" });
+  await page.click("#closeSocket");
+  await openMapContext(page, body.id, "body");
+  await page.click('[data-context-action="orbit"]');
+  await ready();
+  const alert = page.locator("#extractionAlert button").filter({ hasText: "Draft stops capture" });
+  await alert.waitFor();
+  assert.ok((await alert.innerText()).includes(body.name));
+  await clearMapSelection(page);
+  assert.ok(await alert.isVisible());
+  await page.screenshot({ path: ".test-work/capture-warning.png" });
+  await page.click("#undoTarget");
+  await ready();
+  assert.ok(!await alert.count());
+  assert.deepEqual(errors, []);
+});
+
+test("cargo inspection keeps a fresh channel bearing separate from the older motion fit", { skip: !chromium }, async t => {
+  const w = S.create(9636, 2654428189, { deploymentBudgetPolicy: "exact-v1" });
+  for (const side of ["a", "b"]) S.deploy(w, side, S.observe(w, side).plan);
+  const { page, drafts, errors } = await planningPage(t, w);
+  const point = await page.evaluate(() => {
+    const ui = window.__systemUI, s = ui.state, o = s.view, id = "cargo-a-1";
+    const fix = { kind: "mobile", layer: 0, epoch: o.time - 210, x: 120000, y: 25000, vx: 2, vy: 0,
+      positionSigma: 12, velocitySigma: .2, projectedPositionSigma: 54, stale: true };
+    o.relic.mobile = { lastReceivedAt: o.time - 3, tracks: [{ id, fix }], bearings: [{ receivedAt: o.time - 3 }] };
+    s.selected.clear(); s.layer = 0; s.follow = null;
+    s.camera = { ...s.camera, x: fix.x, y: fix.y, radius: 9000 };
+    ui.render(); ui.draw();
+    const { x, y } = s.markers.find(m => m.id === id && m.kind === "cargo");
+    return { x, y };
+  });
+  await page.mouse.move(point.x, point.y);
+  const panel = page.locator("#contactBands");
+  await panel.waitFor();
+  const text = await panel.innerText();
+  assert.match(text, /210 s old/);
+  assert.match(text, /bearing 3 s old/);
+  assert.match(text, /54 km/);
+  await page.screenshot({ path: ".test-work/cargo-evidence.png" });
+  assert.deepEqual(await drafts(), []);
+  assert.deepEqual(errors, []);
+});
+
+test("Coordinate a public moon before first contact, transit from L2 and undo without ordering capture", { skip: !chromium }, async t => {
+  const w = S.create(9636, 2654428189, { deploymentBudgetPolicy: "exact-v1" });
+  for (const side of ["a", "b"]) S.deploy(w, side, S.observe(w, side).plan);
+  const { page, ready, drafts, observation, errors } = await planningPage(t, w);
+  const bodyId = observation.publicRelicSites.find(site => site.bodyId.includes("moon")).bodyId;
+  const moon = observation.bodies.find(b => b.id === bodyId);
+  assert.equal(observation.contacts.length, 0);
+  await findMapObject(page, "a-1");
+  await page.click("#continueRemaining");
+  await ready();
+  await page.click('[data-layer="0"]');
+  await findMapObject(page, bodyId);
+  const before = await drafts();
+  const open = async () => {
+    await openMapContext(page, bodyId, "body");
+    await page.locator('[data-context-action="coordinate-encounter"]').click();
+    await page.waitForSelector("#encounter[open]");
+  };
+  await open();
+  assert.ok((await page.textContent("#encSource")).includes(moon.name));
+  await page.keyboard.press("Escape");
+  assert.deepEqual(await drafts(), before);
+  await open();
+  await page.fill('[data-slot="x"]', "0");
+  await page.fill('[data-slot="y"]', "0");
+  await page.click("#encSolve");
+  await page.waitForSelector("#encOptions button");
+  assert.equal(await page.getAttribute("#encStage", "aria-disabled"), "true");
+  await page.fill('[data-slot="x"]', String(Math.ceil(moon.radius) + 2000));
+  await page.fill("#encAfter", "10800");
+  await page.fill("#encCoast", "20");
+  await page.click("#encFit");
+  await page.click("#encSolve");
+  await page.waitForSelector("#encOptions button", { timeout: 60000 });
+  await page.mouse.move(15, 15);
+  await page.screenshot({ path: ".test-work/encounter-moon.png" });
+  assert.equal(await page.getAttribute("#encStage", "aria-disabled"), "false", await page.textContent("#encStatus"));
+  assert.deepEqual(await drafts(), before);
+  await page.click("#encOverview");
+  await page.click("#encNow");
+  await page.screenshot({ path: ".test-work/encounter-transit.png" });
+  await page.click("#encStage");
+  await ready();
+  const staged = await drafts();
+  assert.equal(staged.length, 1);
+  assert.deepEqual(staged[0].shipIds, ["a-1"]);
+  const legs = staged[0].flight.legs;
+  assert.deepEqual(legs.filter(l => l.mode === "translate").map(l => l.toLayer), [1, 0]);
+  assert.ok(legs.slice(2).every(l => ["burn", "coast"].includes(l.mode)));
+  S.validateCommands(w, "a", { groups: staged, duration: 600, continue: observation.own.slice(1).map(s => s.id) });
+  await page.click("#undoTarget");
+  await ready();
   assert.deepEqual(await drafts(), before);
   assert.deepEqual(errors, []);
 });

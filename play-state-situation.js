@@ -486,6 +486,8 @@ function decisionReview(view, command, issues = [], assessment = {}, strikeShipI
         const ship = view.own.find(s => s.id === row.shipId), patches = (command.groups || []).filter(g => g.shipIds.includes(ship.id));
         const topology = (command.reconfigure || []).filter(op => op.shipId === ship.id || op.targetId === ship.id);
         const fields = [...new Set([...patches.flatMap(g => Object.keys(g).filter(k => k !== "shipIds")), ...(topology.length ? ["topology"] : [])])], warnings = [], information = [];
+        for (const warning of assessment.warnings || [])
+          if (warning.dropsCaptureEligibility && warning.shipId === ship.id) warnings.push(warning);
         for (const diagnostic of deps.Commands.shieldScheduleDiagnostics(ship, patches.at(-1),
           patches.some(p => p.captain) ? stagedProgram(ship, patches) : null))
           (diagnostic.severity === "information" ? information : warnings).push(diagnostic);
@@ -843,12 +845,13 @@ function validationSummary(full, budget = 4096) {
       if (seen.has(key(row))) continue;
       seen.add(key(row)); (row.severity === "information" ? information : warnings).push(row);
     }
-    const warningPriority = w => w.code === "OWN_SHIELD_FIRE_OBSTRUCTION" ? 0 : w.code === "WEAPON_RANGE_INADEQUATE" ? 2 : 1;
+    const warningPriority = w => w.dropsCaptureEligibility ? -1 :
+      w.code === "OWN_SHIELD_FIRE_OBSTRUCTION" ? 0 : w.code === "WEAPON_RANGE_INADEQUATE" ? 2 : 1;
     warnings.sort((a, b) => warningPriority(a) - warningPriority(b));
     const groups = new Map();
     for (const [severity, rows] of [["blocker", issues], ["warning", warnings], ["information", information]]) for (const row of rows) {
       const flightSource = row.code === "STRIKE_TERMINAL_RISK" ? row.flightSource : undefined;
-      const id = `${severity}:${row.code ?? "UNSPECIFIED"}${flightSource ? `:${flightSource}` : ""}`;
+      const id = `${severity}:${row.code ?? "UNSPECIFIED"}${flightSource ? `:${flightSource}` : ""}${row.dropsCaptureEligibility ? ":flight-loss" : ""}`;
       if (!groups.has(id)) groups.set(id, { severity, code: row.code ?? "UNSPECIFIED", flightSource, count: 0, shipIds: new Set(), rows: [] });
       const group = groups.get(id); group.count++; group.rows.push(row);
       for (const shipId of [row.shipId, ...(row.shipIds || [])].filter(Boolean)) group.shipIds.add(shipId);
@@ -910,6 +913,8 @@ function validationSummary(full, budget = 4096) {
       byCode: [...groups.values()].map(g => {
         const links = [...new Map(g.rows.filter(row => row.inspect).map(row => [JSON.stringify(row.inspect), row.inspect])).values()];
         return { severity: g.severity, code: g.code, count: g.count, shipIds: [...g.shipIds].sort(),
+          ...(g.rows.some(row => row.dropsCaptureEligibility) ? {
+            dropsCaptureEligibility: true, message: "Flight replacement stops active capture and contest eligibility. Omit flight to continue." } : {}),
           ...(g.flightSource ? { flightSource: g.flightSource } : {}),
           ...(["CAPTAIN_SETTING_SHADOWED", "EFFECTIVE_SETTING_SHADOWED"].includes(g.code) ? { winning: g.rows.slice(0, 2).map(row => ({
             ship: row.shipId, field: `${row.system}.${row.field}`, value: ctx.bytes(row.effective ?? null) <= 120 ? row.effective ?? null :
@@ -1070,7 +1075,7 @@ function validationSummary(full, budget = 4096) {
         result[field].pop();
         if (field === "warnings") {
           const compact = ctx.pick(row, ["code", "reason", "shipId", "shipIds", "moduleIds", "path", "targetId", "targetIds", "message", "recovery", "removed",
-            "contactId", "tcaSeconds", "missKm", "sigmaKm", "flightSource"]);
+            "contactId", "tcaSeconds", "missKm", "sigmaKm", "flightSource", "dropsCaptureEligibility"]);
           compact.omittedFields = Object.keys(row).filter(k => !Object.hasOwn(compact, k)).length;
           compact.detail = "validate_draft detail:true warnings";
           result[field].push(compact);
@@ -1094,7 +1099,9 @@ function validationSummary(full, budget = 4096) {
     const rowsFor = [...groups.values()];
     for (const [i, group] of result.byCode.entries()) {
       if ((group.severity === "blocker" ? result.issues : group.severity === "information" ? result.information : result.warnings)
-        ?.some(r => (r.code ?? "UNSPECIFIED") === group.code && (!group.flightSource || r.flightSource === group.flightSource))) continue;
+        ?.some(r => (r.code ?? "UNSPECIFIED") === group.code && !!r.dropsCaptureEligibility === !!group.dropsCaptureEligibility &&
+          (!group.flightSource || r.flightSource === group.flightSource))) continue;
+      if (group.message) continue;
       group.message = String(rowsFor[i].rows[0].message ?? "").slice(0, 160);
       if (ctx.bytes(result) > budget) delete group.message;
     }
@@ -1443,7 +1450,7 @@ function situationSummary(value, maxBytes = 4096) {
     const hullKey = value.ownHulls ? "ownHulls" : "orderStatus", rowsKey = value.ownHulls ? "hullRows" : "orderRows";
     if (!hulls) {
       const summary = { ...ctx.pick(value, ["snapshotId", "sameAsTurnPrompt", "phase", "turn", "epoch", "mustSee", "activeStrikeReview", "squadrons", "exceptions", "lossesSinceBoundary",
-        "result", "acceptedReceipt", "orderCoverage", "draft", "rejected", "captainCoverage", "decisionBrief", "submission", "decisionLifecycle", "wakes"]),
+        "result", "acceptedReceipt", "orderCoverage", "draft", "rejected", "captainCoverage", "decisionBrief", "submission", "decisionLifecycle", "wakes", "mobileCargo"]),
         ...(value.combat ? { combat: ctx.pick(value.combat, ["ownPulsesEmitted", "fireStatus", "engagement", "ownHpLost", "ownModulesDestroyed"]) } : {}),
         ...(value.notices ? { notices: { ...ctx.pick(value.notices, ["transitionFailure", "urgent", "idleOutbound", "driftingOrders", "beamLanes", "doctrineErrors"]),
           ...ctx.pick(value.notices, ["captainCoverage"]),
@@ -1457,7 +1464,7 @@ function situationSummary(value, maxBytes = 4096) {
       }
       return fitWatchReviews(summary);
     }
-    const summary = { ...ctx.pick(value, ["result", "acceptedReceipt", "warning", "decisionBrief", "activeStrikeReview", "squadrons", "lossesSinceBoundary", "sensorCues", "snapshotId", "phase", "epoch", "turn", "commit", "captainCoverage", "outcome", "score", "submission", "decisionLifecycle", "wakes"]),
+    const summary = { ...ctx.pick(value, ["result", "acceptedReceipt", "warning", "decisionBrief", "activeStrikeReview", "squadrons", "lossesSinceBoundary", "sensorCues", "snapshotId", "phase", "epoch", "turn", "commit", "captainCoverage", "outcome", "score", "submission", "decisionLifecycle", "wakes", "mobileCargo"]),
       ...(value.schema === "commander-decision/1" ? { window: value.window,
         changes: { ...ctx.pick(value.changes, ["status", "sinceEpoch", "reason", "damage"]), details: { path: ["changes"] } },
         combat: ctx.pick(value.combat, ["ownPulsesEmitted", "fireStatus", "engagement", "ownHpLost", "ownModulesDestroyed"]),
@@ -1489,6 +1496,12 @@ function situationSummary(value, maxBytes = 4096) {
     }
     const size = () => typeof Buffer !== "undefined" ? Buffer.byteLength(JSON.stringify(summary)) :
       new TextEncoder().encode(JSON.stringify(summary)).length;
+    if (summary.mobileCargo?.tracks?.length && size() > maxBytes - 1200) {
+      const cargo = summary.mobileCargo;
+      summary.mobileCargo = { ...ctx.pick(cargo, ["rawEpoch", "total", "inspect"]),
+        tracks: [ctx.pick(cargo.tracks[0], ["id", "change", "fitEpoch", "fitAgeSeconds", "stale", "projectedSigmaKm", "conditionalCV"])],
+        omitted: cargo.total - 1 };
+    }
     // Advisory awareness warnings yield first: keep their must-see line, page their recovery.
     const advisory = Object.keys(ctx.advisoryRecovery);
     if (summary.decisionBrief && size() > maxBytes - 1200) {
@@ -2176,7 +2189,7 @@ function boundaryReviewFacts(view) {
       const invalidFor = (target, flight) => target?.status === "invalidated" && target.bodyId === flight.bodyId;
       const hullCapture = legs.filter(l => l?.mode === "capture" && slotsAvailable(l));
       const loaded = slots.hardware?.some(m => m.hp > 0 && slots.occupied.has(m.id));
-      const departing = loaded && alive && (ship.layer ?? 0) === 0 && (plannedDeparture(ship, legs) ||
+      const departing = loaded && alive && (ship.layer ?? 0) === 0 && (plannedDeparture(view, ship, legs) ||
         deps.Commands.ballisticDeparture(ship, view.time, view));
       if (departing) departureRoutes.push(ship.id);
       const route = hullCapture.some(f => !invalidFor(ship.captureTarget, f));
@@ -2465,34 +2478,50 @@ function terminalDecisionInput(view, draft) {
       return { command: draft.input.command, flightSource: "draft" };
     return {};
   }
-function plannedDeparture(ship, legs) {
+function extractionRadius(view) {
+    const layers = view.source.layers || view.source.public?.layers || [];
+    return layers.find(l => l.layer === 0)?.outerRadius ?? view.rules.outerRadius ?? 4000000;
+  }
+function plannedDeparture(view, ship, legs) {
     const escape = legs.findIndex(leg => leg.mode === "escape");
     if (escape >= 0) return escape === 0 ? "escaping" : "queued";
     if ((ship.layer ?? 0) !== 0 || !(ship.x * ship.vx + ship.y * ship.vy >= 0)) return null;
     // A tangential heading can have a tiny positive dot product from trig roundoff.
     const radialTolerance = Number.EPSILON * Math.hypot(ship.x, ship.y);
-    const outward = leg => leg.mode === "burn" && leg.power > 0 && ctx.finite(leg.heading) &&
-      ctx.finite(leg.duration) && leg.duration > 0 &&
-      ship.x * Math.cos(leg.heading) + ship.y * Math.sin(leg.heading) > radialTolerance;
+    const outward = leg => {
+      if (leg.mode === "burn") return leg.power > 0 && ctx.finite(leg.heading) &&
+        ctx.finite(leg.duration) && leg.duration > 0 &&
+        ship.x * Math.cos(leg.heading) + ship.y * Math.sin(leg.heading) > radialTolerance;
+      const p = leg.point;
+      if (leg.mode !== "waypoint" || !p || (leg.layer ?? p.layer ?? 0) !== 0) return false;
+      // A moving waypoint's epoch is leg activation, not the current boundary.
+      const age = leg === legs[0] ? view.time - (ship.flightProgress?.startedAt ?? ship.flight.startedAt ?? view.time) : 0;
+      const x = p.x + p.vx * age, y = p.y + p.vy * age;
+      const edge = extractionRadius(view);
+      if (!(Math.hypot(x, y) > edge && (x - ship.x) * ship.x + (y - ship.y) * ship.y > 0 &&
+          x * p.vx + y * p.vy >= 0)) return false;
+      // Even at the speed cap an active timed leg may run out before the edge.
+      return leg !== legs[0] || !ctx.finite(leg.timeout) ||
+        (leg.timeout - age) * (view.rules.maxSpeed ?? 600) > edge - Math.hypot(ship.x, ship.y);
+    };
     const first = legs.findIndex(outward);
     if (first === -1) return null;
-    // A subsequent incompatible order can cancel an outward burn. Examine the
+    // A subsequent incompatible order can cancel a departure. Examine the
     // authored suffix even if it is not itself reachable.
     const authored = ship.flight.mode === "sequence" ? ship.flight.legs : legs;
     const start = ship.flight.mode === "sequence" ? ship.flightProgress?.index ?? 0 : 0;
     if (!authored.slice(start + first + 1).every(leg => leg.mode === "coast" || outward(leg))) return null;
-    return first === 0 ? "outward-burn" : "queued-outward-burn";
+    return `${first === 0 ? "" : "queued-"}outward-${legs[first].mode}`;
   }
 function carrierRace(view, live, departureRoutes) {
-    const layers = view.source.layers || view.source.public?.layers || [];
-    const outerRadiusKm = layers.find(l => l.layer === 0)?.outerRadius ?? view.rules.outerRadius ?? 4000000;
+    const outerRadiusKm = extractionRadius(view);
     return live.filter(s => (s.layer ?? 0) === 0 &&
       (s.carryingRelic || s.cargoCount > 0 || ctx.captureSlots(view, s).loaded > 0) &&
       [s.x, s.y].every(ctx.finite)).map(s => {
       const radius = Math.hypot(s.x, s.y), remaining = Math.max(0, outerRadiusKm - radius);
       const outward = [s.vx, s.vy].every(ctx.finite) && radius > 0 ? (s.x * s.vx + s.y * s.vy) / radius : null;
       const legs = deps.Commands.remainingExecutableLegs(s, view.time);
-      const departureStatus = plannedDeparture(s, legs) ?? (departureRoutes.includes(s.id) ? "coast-crossing-forecast" :
+      const departureStatus = plannedDeparture(view, s, legs) ?? (departureRoutes.includes(s.id) ? "coast-crossing-forecast" :
         outward > 0 && ["burn", "coast"].includes(legs[0]?.mode ?? ctx.active(s).mode) ?
           "outbound-crossing-unverified" : "no-qualifying-departure");
       return { shipId: s.id, radiusKm: r1(radius), outerRadiusKm, remainingToBoundaryKm: r1(remaining),
@@ -2786,6 +2815,7 @@ function decisionSituation(view, context = {}) {
       const warnings = ctx.shieldFireWarnings(view);
       const result = { ...(outcomeSummary(s) ? { result: outcomeSummary(s) } : {}),
         schema: "commander-decision/1", snapshotId: ctx.snapshot(view), phase: s.phase, turn: s.turn, epoch: view.time,
+        ...ctx.cargoBrief(view, context),
         ...(s.wakeRules ? { wakes: WakeRules.counts(s.wakeRules) } : {}),
         ...(lossesSinceBoundary(view, damage) ? { lossesSinceBoundary: lossesSinceBoundary(view, damage) } : {}),
         changes: { status: compared ? current.snapshotId === previous.snapshotId ? "same-snapshot" : "compared" : "unavailable",
@@ -3058,7 +3088,7 @@ function decisionBriefing(view, context = {}) {
     }
 function decisionTurnBrief(view, context = {}) {
     if (view.scope !== "commander" || view.source.phase !== "planning") return ctx.briefing(view, context);
-    const board = decisionSituation(view, { ...context, coalesceWarnings: true }).decisionBrief, s = view.source;
+    const { decisionBrief: board, mobileCargo } = decisionSituation(view, { ...context, coalesceWarnings: true }), s = view.source;
     const inspect = (id, facet = "full", kind = "ship") => ({ tool: "inspect", kind, ...(id ? { id } : {}), facet });
     const warnings = [board.mustSee, ...(board.alsoMustSee || [])].filter(Boolean).map(w => {
       if (w.correctiveCall || w.code === "MATERIAL_CHANGE_REVIEW" || w.code === "OWN_STRIKE_RECEIPTS") return w;
@@ -3137,6 +3167,7 @@ function decisionTurnBrief(view, context = {}) {
         ...(board.watchReviews ? { watchReviews: board.watchReviews } : {}),
         ...(board.activeStrikeReview ? { activeStrikeReview: board.activeStrikeReview } : {}),
         ...(board.squadrons ? { squadrons: board.squadrons } : {}),
+        ...(mobileCargo ? { mobileCargo } : {}),
         ...(Object.keys(threats).length ? { threats } : {}),
         commitment: { status: context.pendingMutation ? "receipt-uncertain" : s.resolving ? "resolving" : s.submitted ? "sealed" : "unsealed",
           ...(s.planningClock ? { clock: ctx.pick(s.planningClock, ["remainingSeconds", "incrementSeconds", "state", "flagFall"]) } : {}),
@@ -3274,7 +3305,7 @@ function taskInspection(view, ship, facet, context) {
         { record: "route", flight: ship.flight, progress: ship.flightProgress ?? null, goal: m.goal,
           task: deps.Commands.taskSummary(ship, view.time, view), geometry: ctx.geometry(view, ship),
           recovery: ship.flightRecovery || ship.captain?.flightRecovery || null },
-        { record: "extraction", layer: 0, outerRadiusKm: view.rules.outerRadius ?? 4000000,
+        { record: "extraction", layer: 0, outerRadiusKm: extractionRadius(view),
           ownLayer: ship.layer, ownRadiusKm: Math.hypot(ship.x, ship.y), geometryOnly: true },
         { record: "guidance", blockers: c.remaining, status: c.status,
           inspect: { kind: "ship", id: ship.id, facet: "conditions" } },
@@ -4108,6 +4139,7 @@ function situation(view, context = {}) {
           (captainTriggerReport(view, ship, 1)) : {}),
         ...(ship.captain?.capabilityRecovery?.status === "terminated" ?
           { captainCapabilityLoss: ctx.pick(ship.captain.capabilityRecovery, ["missing", "fallback"]) } : {}) })),
+      ...(context.board && view.scope === "commander" ? {} : ctx.cargoBrief(view, context)),
       survey: bodyRows.filter(r => r.status !== "unknown" || r.localSearch || r.qualified).slice(0, 16).map(r => ({
         ...ctx.pick(r, ["bodyId", "status", "evidenceSpan", "requiredEvidenceSeconds", "qualified", "localSearch", "age"]),
         ...(ctx.finite(r.evidenceSeconds) ? { evidenceSeconds: Number(r.evidenceSeconds.toPrecision(5)) } : {}),
@@ -4180,7 +4212,7 @@ function situation(view, context = {}) {
     if (view.scope === "receiver" && !result.notices.ownDamage?.affectedShips) delete result.notices.ownDamage;
     if (view.scope === "receiver") return { schemaVersion: 1, snapshotId: ctx.snapshot(view), scope: "receiver", epoch: view.time,
       ...(captureWarning ? { mustSee: captureWarning } : {}),
-      ships: [captainOwnState(view)], contacts: result.contacts, survey: result.survey,
+      ships: [captainOwnState(view)], contacts: result.contacts, survey: result.survey, ...ctx.pick(result, ["mobileCargo"]),
       ...(result.notices ? { notices: Object.fromEntries(Object.entries(result.notices).filter(([, value]) =>
         value !== undefined && value !== null && (!Array.isArray(value) || value.length))) } : {}),
       contactHistory: ctx.pick(result.contactHistory, ["current", "aging", "stale", "unknown"]),

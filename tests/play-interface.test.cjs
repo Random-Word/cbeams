@@ -1445,6 +1445,31 @@ test("SA own-group coverage honours off/duty-0 sensors, warns on gaps and clears
   const facet = P.inspect(P.commander(o), { kind: "ship", id: "a-2", facet: "sensing" }).data.coverage;
   assert.deepEqual(facet.rows.map(r => [r.shipIds, r.minModules, r.minHulls]), [[["a-1", "a-2", "a-3"], 1, 1]]);
 });
+test("sensing separates automatic focus from authored width and reports the controlling field", () => {
+  const o = coverageFixture(), [ship] = o.own;
+  o.own = [ship];
+  ship.systems.sensor = { mode: "auto", active: false, heading: 0, width: 2 * Math.PI, focusWidth: .12 };
+  ship.systemOwners = { sensor: { focusWidth: { kind: "captain", id: "watch" } } };
+  o.contacts = [{ kind: "track", id: "fix", ownerId: ship.id, layer: 0, x: 13000, y: 2000,
+    vx: 0, vy: 0, deliveredAt: o.time, epoch: o.time }];
+  const view = P.commander(o), [row] = P.sensorControls(view, ship);
+  assert.equal(row.widthRad, .12);
+  assert.equal(row.configuredWidthRad, 2 * Math.PI);
+  assert.equal(row.widthWriter, "captain:watch");
+  assert.equal(row.autoFocused, true);
+  assert.deepEqual(P.sensorCoverageWarning(view).autoFocus, row);
+  assert.deepEqual(P.inspect(view, { kind: "ship", id: ship.id, facet: "sensing" }).data.rows[0].control, row);
+  Object.assign(ship.systems.sensor, { mode: "track", targetId: "fix", pinExpiresAt: o.time + 10 });
+  assert.equal(P.sensorControls(view, ship)[0].pinExpiresAt, o.time + 10);
+  o.time += 200;
+  const [expired] = P.sensorControls(P.commander(o), ship);
+  assert.equal(expired.pinExpiresAt, undefined);
+  assert.equal(expired.widthRad, 2 * Math.PI);
+  assert.equal(expired.autoFocused, false);
+  ship.systems.sensor.mode = "fixed";
+  ship.systemOwners.sensor.heading = { kind: "captain-response", id: "sector" };
+  assert.equal(P.sensorControls(P.commander(o), ship)[0].pointingWriter, "captain-response:sector");
+});
 test("SA coverage judges the group union, not a deliberately sensorless member, and ignores insignificant hulls", () => {
   const o = coverageFixture(), [a, b, c] = o.own;
   a.systems.sensor.width = 2 * Math.PI;

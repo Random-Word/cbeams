@@ -30,6 +30,16 @@ test("one encounter request can coordinate a dozen hulls across independent grou
   assert.deepEqual(Registry.planningEncounters().preview_encounter.decode(request, { ownHullIds }), request);
 });
 
+test("encounter addresses select a public body or a delivered track with optional picture owner", () => {
+  const tool = Registry.planningEncounters().preview_encounter;
+  const request = address => ({ snapshotId: "s1", intent: { ...address, after: 600, minCoast: 20, maxPeak: 5,
+    groups: [{ shipIds: ["a-1"], x: 5000, y: 10, vx: 0, vy: 1, offsetSeconds: -2.5, spacingKm: 5 }] } });
+  for (const address of [{ bodyId: "planet-1-moon-1" }, { contactId: "track", ownerId: "a-2" }])
+    assert.deepEqual(tool.decode(request(address), scope), request(address));
+  for (const address of [{}, { ownerId: "a-1" }, { bodyId: "planet-1", ownerId: "a-1" },
+    { bodyId: "planet-1", contactId: "track" }]) issue(tool, request(address), "input.intent", scope);
+});
+
 test("commander inspect schema and dispatcher accept the recorded r6 inspection forms", () => {
   const schema = Typed.wire(Play.commanderInspectSchema("planning"));
   const inspect = args => Play.inspect(view, Typed.validate(args, schema, { tool: "inspect" })).data;

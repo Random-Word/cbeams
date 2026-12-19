@@ -44,10 +44,11 @@ function situationBoard(view, context = {}, full = false) {
       return priority(a) - priority(b) || a.id.localeCompare(b.id);
     });
     const comparison = ctx.changes(context.current || ctx.semanticSnapshot(view, context), context.baseline, context);
-    const relevant = comparison.changes.filter(c => c.subject === "contacts" || c.subject === "ships" && ["alive", "owned-hardware", "failure", "program"].includes(c.field))
+    const relevant = comparison.changes.filter(c => c.subject === "contacts" || c.details?.facet === "cargo" ||
+      c.subject === "ships" && ["alive", "owned-hardware", "failure", "program"].includes(c.field))
       .sort((a, b) => Number(b.subject === "ships") - Number(a.subject === "ships") ||
         Number(/index/.test(b.field)) - Number(/index/.test(a.field)));
-    return { schema: "commander-board/1", sites, hullGroups: groups, changes: { status: comparison.status,
+    return { schema: "commander-board/1", sites, ...ctx.cargoBrief(view, context), hullGroups: groups, changes: { status: comparison.status,
       baselineEpoch: context.baseline?.epoch ?? null, items: relevant.slice(0, 4).map(row => ({
         ...ctx.pick(row, ["subject", "id", "field", "details", "interpretation"]),
         ...(["alive", "failure"].includes(row.field) ? ctx.pick(row, ["before", "after"]) : {}) })),
@@ -1486,10 +1487,14 @@ function previewSummary(value, budget = 4096) {
         objectiveSlackSeconds: row.chain.objective?.slackSeconds ?? null,
         inspect: row.chain.inspect })),
       omitted: Math.max(0, rescueRisks.length - 2), meaning: "Rescue readiness is not safe departure or survival." };
-    const warnings = [...(value.defence?.warnings || []), ...(value.forecast?.jammingWarnings || []),
+    const warnings = [...(value.forecast?.warnings || []).filter(w => w.dropsCaptureEligibility),
+      ...(value.alternatives || []).flatMap(a => (a.forecast?.warnings || []).filter(w => w.dropsCaptureEligibility)
+        .map(w => ({ ...w, alternative: a.name }))),
+      ...(value.defence?.warnings || []), ...(value.forecast?.jammingWarnings || []),
       ...(value.forecast?.warnings || []).filter(w => w.code === "POWERED_PAYLOAD_APPROACH")];
     if (warnings.length) result.warnings = { count: warnings.length, omitted: Math.max(0, warnings.length - 4),
-      rows: warnings.slice(0, 4).map(w => ctx.pick(w, ["code", "shipId", "legIndex", "thrustOnSeconds", "message"])) };
+      rows: warnings.slice(0, 4).map(w => ctx.pick(w, ["code", "shipId", "legIndex", "thrustOnSeconds", "message",
+        "alternative", "dropsCaptureEligibility"])) };
     result.coordination = summaries;
     const readiness = summaries.flatMap(s => (s.coordination?.rows || []).filter(r => r.capability?.captureReadiness)
       .map(r => ({ ...(s.name ? { name: s.name } : {}), shipId: r.shipId,
@@ -1858,7 +1863,7 @@ function briefing(view, { publicOnly = false, ...context } = {}) {
       detail: { own: { kind: "ship", id }, modules: { kind: "modules", id }, geometry: { kind: "map", facet: "bodies" } },
       state: { snapshotId: state.snapshotId, epoch: view.time, own: state.ships[0], contacts: state.contacts,
         contactHistory: state.contactHistory,
-        survey: state.survey, notices: state.notices, omitted: state.omitted } };
+        survey: state.survey, ...ctx.pick(state, ["mobileCargo"]), notices: state.notices, omitted: state.omitted } };
     }
     if (!publicOnly && s.phase !== "deployment") return { role: "fleet commander",
       state: ctx.situation(view, { ...context, board: true }), ...(s.phase === "planning" ? { reviewQuestion: ctx.planningQuestion, lifecycle: ctx.orderLifecycle } : {}) };

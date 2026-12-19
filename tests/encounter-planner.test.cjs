@@ -6,7 +6,7 @@ const { replaceDeliveredContacts } = require("./helpers/delivered-contact.cjs");
 const group = (shipIds, values = {}) => ({
   shipIds, x: 0, y: 0, vx: 0, vy: 0, spacingKm: 0, offsetSeconds: 0, ...values,
 });
-function fixture() {
+function fixture({ folded = false } = {}) {
   const w = System.create(1573, 12, { rulesVersion: 21 });
   for (const side of ["a", "b"]) {
     const plan = System.initialPlan(side, w.entryBearings[side], w.arrival);
@@ -15,13 +15,16 @@ function fixture() {
     if (side === "a") plan.ships[1].modules = { drive: 1 };
     System.deploy(w, side, plan);
   }
-  w.time = 100.01234;
-  w.bodies[0].radius = 100;
   const [lead, wing] = w.ships;
-  Object.assign(lead, { layer: 0, x: 6000, y: 0, vx: 0, vy: 1 });
-  Object.assign(wing, { layer: 0, x: 6020, y: 35, vx: 0, vy: 1 });
-  replaceDeliveredContacts(w, "a", [{ id: "track", ownerId: lead.id, kind: "track", epoch: 99,
-    x: 6010, y: 10, vx: 0, vy: 1, positionSigma: 6, velocitySigma: .03 }]);
+  if (folded) wing.layer = 1;
+  else {
+    w.time = 100.01234;
+    w.bodies[0].radius = 100;
+    Object.assign(lead, { layer: 0, x: 6000, y: 0, vx: 0, vy: 1 });
+    Object.assign(wing, { layer: 0, x: 6020, y: 35, vx: 0, vy: 1 });
+    replaceDeliveredContacts(w, "a", [{ id: "track", ownerId: lead.id, kind: "track", epoch: 99,
+      x: 6010, y: 10, vx: 0, vy: 1, positionSigma: 6, velocitySigma: .03 }]);
+  }
   const observation = System.observe(w, "a");
   const forecast = async (flights, horizon) => System.preview(w, "a", {
     duration: 60, groups: [...flights].map(([shipId, flight]) => ({ shipIds: [shipId], flight })),
@@ -31,6 +34,108 @@ function fixture() {
       group([wing.id], { x: 78, y: 30, offsetSeconds: 11.35 })] };
   return { w, observation, intent, forecast };
 }
+
+const bodyIntent = (observation, after) => ({
+  bodyId: "planet-1-moon-1", after, timeLocked: true, minCoast: 12,
+  groups: observation.own.map((s, i) => group([s.id],
+    { offsetSeconds: i * 50.35, x: 3000, y: i * 50, vx: .2, vy: -.4 })),
+});
+
+test("public moon and planet slots follow orbital motion, not a snapshot or a rotating frame", async () => {
+  const { w, forecast } = fixture();
+  const moon = System.bodyPose(w.bodies, "planet-1-moon-1", w.time);
+  for (const [i, ship] of w.ships.slice(0, 2).entries())
+    Object.assign(ship, { ...moon, x: moon.x + 2100 + i * 50 });
+  const observation = System.observe(w, "a");
+  delete observation.contacts;
+  for (const id of ["planet-1", "planet-1-moon-1"]) {
+    const ref = Encounter.bodyReference(observation, id);
+    assert.equal(ref.body.id, id);
+    assert.deepEqual(ref.at(55000), { ...System.bodyPose(w.bodies, id, 55000), sigma: null });
+  }
+  const intent = bodyIntent(observation, 240);
+  intent.timeLocked = false;
+  for (const g of intent.groups) g.x = 2000;
+  const { options } = await Encounter.solve({ observation, intent, forecast });
+  for (const option of [options[0], options.find(o => o.name === "Later")]) {
+    assert.ok(option.ok, option.issue);
+    for (const [index, row] of option.rows.entries()) {
+      const g = intent.groups[index], at = observation.time + (option.after + g.offsetSeconds);
+      const point = row.path.points.find(p => Math.abs(p.time - at) < 1e-8);
+      const body = System.bodyPose(w.bodies, intent.bodyId, at);
+      assert.ok(Math.hypot(point.x - body.x - g.x, point.y - body.y - g.y) <= .1);
+      assert.ok(Math.hypot(point.vx - body.vx - g.vx, point.vy - body.vy - g.vy) <= .01);
+      assert.equal(row.trackSigma, null);
+    }
+  }
+});
+
+test("public references exclude stars, unknown bodies, mixed subjects and spaced slots inside the surface", async () => {
+  const { observation } = fixture(), intent = bodyIntent(observation, 240);
+  for (const bodyId of ["star", "unknown"]) assert.equal(Encounter.bodyReference(observation, bodyId), null);
+  assert.equal(Encounter.bodyReference({ bodies: observation.bodies.slice(1) }, intent.bodyId), null);
+  for (const [patch, issue] of [
+    [{ bodyId: "star" }, /planet or moon/],
+    [{ contactId: "track" }, /either/], [{ ownerId: "a-1" }, /either/],
+    [{ groups: [group(["a-1", "a-2"], { x: 200, vy: 1, spacingKm: 400 })] }, /surface/],
+  ]) {
+    const { options: [result] } = await Encounter.solve({ observation, intent: { ...intent, ...patch },
+      forecast: () => assert.fail("invalid reference must not reach preview") });
+    assert.equal(result.ok, false);
+    assert.match(result.issue, issue);
+  }
+});
+
+test("mixed L2 and L1 groups solve after their own gateway exit and verify the complete integrated sequence", async () => {
+  const { observation, forecast } = fixture({ folded: true }), intent = bodyIntent(observation, 3600);
+  const calls = [];
+  const { options: [requested] } = await Encounter.solve({ observation, intent, forecast: async (...args) => {
+    calls.push(args[0]);
+    return forecast(...args);
+  } });
+  assert.ok(requested.ok, requested.issue);
+  assert.ok(calls.length > 1 && calls.length <= 13 && calls.includes(requested.flights));
+  const integrated = await forecast(requested.flights, 3650.35);
+  for (const [i, row] of requested.rows.entries()) {
+    const legs = requested.flights.get(row.shipId).legs, hops = observation.own[i].layer;
+    assert.deepEqual(legs.slice(0, hops).map(l => l.mode), Array(hops).fill("translate"));
+    assert.deepEqual(calls[0].get(row.shipId).legs.map(l => l.mode), [...Array(hops).fill("translate"), "coast"]);
+    const path = integrated.paths.find(p => p.id === row.shipId);
+    const exit = path.points.find(p => p.layer === 0);
+    assert.ok(row.segments.some(segment => segment.from < exit.time && segment.brightness > 0));
+    assert.ok(row.segments.some(segment => segment.from >= exit.time && segment.brightness > 0));
+    assert.equal(row.segments.at(-1).through, row.at);
+    assert.ok(row.coast >= intent.minCoast && row.positionError <= .1 && row.velocityError <= .01);
+    assert.deepEqual(row.path.points, path.points);
+    assert.deepEqual(path.fallbacks, []);
+  }
+});
+
+test("a transit probe cannot authorize staging with missing exits, clearance, emissions or a fallback", async () => {
+  const { observation, forecast } = fixture({ folded: true }), intent = bodyIntent(observation, 3600);
+  intent.groups.pop();
+  for (const [edit, issue] of [
+    [p => { p.transitions.length = 0; }, /gateway exit/],
+    [p => { p.surfaceAssessment.through = 3599; }, /surface clearance/],
+    [p => { p.payloadEmissions.rows.shift(); }, /drive activity/],
+    [p => { p.fallbacks.push({ fromLeg: 0, toLeg: 1 }); }, /fallback/],
+  ]) {
+    let probe = true;
+    const { options } = await Encounter.solve({ observation, intent, forecast: async (...args) => {
+      const preview = await forecast(...args);
+      if (!probe) edit(preview.paths[0]);
+      probe = false;
+      return preview;
+    } });
+    assert.ok(options.every(o => !o.ok && !o.flights.size));
+    assert.match(options[0].issue, issue);
+  }
+  const short = await Encounter.solve({ observation, intent: { ...intent, after: 60 }, forecast });
+  assert.match(short.options[0].issue, /gateway exit/);
+  const capped = await Encounter.solve({ observation, intent: { ...intent, maxPeak: 10 }, forecast });
+  assert.ok(capped.options.every(o => !o.ok && !o.flights.size));
+  assert.match(capped.options[0].issue, /peak drive cap/);
+});
 
 test("projection uses the state epoch and retains unknown uncertainty; slots are centered in order", () => {
   const contact = { x: 3, y: -2, vx: 5, vy: -2, epoch: 2, stateEpoch: 8, positionSigma: 1, velocitySigma: .2 };

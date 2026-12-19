@@ -244,6 +244,7 @@ function rules(view, topic = "basics", registry) {
       text.capture = text.capture.replace("delivered site qualification", "public starting-site knowledge or delivered site qualification")
         .replace("Standalone capture can wait for evidence; sequence capture requires it.", "Public site knowledge also qualifies sequence capture; neither form bypasses physical geometry, excavation or coupling.");
     }
+    text.survey += " Inspect survey facet:cargo for delivered mobile fits, optionally by local track id. Newer channel bearings may belong to another track. Only a revised fit updates its motion estimate; constant-velocity projections cannot establish ownership or site occupancy.";
     if (r.signalPropagation === "instant-v1") {
       text.combat = text.combat.replace("directed retarded passive", "directed instantaneous passive")
         .replace("Light propagates with delay and occlusion", "Information propagates without travel delay, with occlusion");
@@ -1849,6 +1850,15 @@ function parseInspectRequest(view, args, context) {
         maxRules: WakeRules.MAX_RULES, minSeverity: WakeRules.SEVERITIES,
         catalog: WakeRules.catalog,
       };
+    } else if (kind === "survey" && facet === "cargo") {
+      data = ctx.cargoIntelligence(view, { id, cursor, baseline: context.baseline, scopeId: context.scopeId });
+      if (!data && id !== undefined) {
+        const failure = ctx.error("id", "Choose a delivered cargo track ID from survey facet cargo.");
+        failure.issues[0].retry = { kind, facet };
+        throw failure;
+      }
+      if (!data) data = { tracks: [], total: 0, omitted: 0, reason: "No delivered mobile evidence. Occupancy unknown." };
+      if (data.omitted) data.next = { kind, facet, cursor: cursor + data.tracks.length, snapshotId: ctx.snapshot(view) };
     } else if (kind === "survey") {
       if (id && !view.bodies.some(b => b.id === id))
         throw ctx.error("id", "Choose a public body ID.", view.bodies.map(b => b.id));

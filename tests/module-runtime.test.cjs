@@ -329,6 +329,7 @@ test("flight-only edits keep explicit capture module missions and progress; rese
   const orbit = { groups: [{ shipIds: [ship.id], flight: { mode: "orbit", bodyId, altitude: 140 } }] };
   const validation = S.validateCommands(w, "a", orbit, { assess: false });
   assert.ok(!(validation.warnings || []).some(x => x.code === "CAPTURE_PROGRESS_RESET"));
+  assert.ok(!validation.warnings?.some(x => x.dropsCaptureEligibility));
   S.applyCommands(w, "a", orbit, { assess: false });
   assert.equal(slot.captureState.flight.bodyId, bodyId);
   assert.equal(slot.captureState.extraction.excavation, 10);
@@ -350,9 +351,16 @@ test("replacing a hull capture flight labels a pause with retained site excavati
   S.applyCommands(w, "a", { groups: [{ shipIds: [ship.id], flight: { mode: "capture", bodyId, moduleId: slot.id } }] });
   S.capture(w, 0); w.time += 10; atBody(w, ship, bodyId); S.capture(w, 10);
   const command = { groups: [{ shipIds: [ship.id], flight: { mode: "orbit", bodyId, altitude: 140 } }] };
+  for (const patch of [{ flight: { mode: "capture", bodyId, moduleId: slot.id } },
+    { systems: { laser: { enabled: false } } }]) {
+    const review = S.validateCommands(w, "a", { groups: [{ shipIds: [ship.id], ...patch }] }, { assess: false });
+    assert.ok(!review.warnings?.some(x => x.dropsCaptureEligibility));
+  }
   const warnings = S.validateCommands(w, "a", command, { assess: false }).warnings;
   assert.ok(!warnings.some(x => x.code === "CAPTURE_PROGRESS_RESET"), "excavation is site work; nothing is discarded");
   const warning = warnings.find(x => x.code === "CAPTURE_TASK_PAUSED");
+  assert.equal(warning.dropsCaptureEligibility, true);
+  assert.equal(warning.mustSee, true);
   assert.equal(warning.shipId, ship.id); assert.equal(warning.path, "groups[0].flight");
   assert.deepEqual([warning.task, warning.work, warning.excavation, warning.excavationStatus, warning.coupling, warning.couplingStatus],
     ["cancelled", "paused-until-retasked", 10, "retained", 0, "none"]);
@@ -381,6 +389,7 @@ test("replacing a capture flight during final coupling warns of the coupling res
   const command = { groups: [{ shipIds: [ship.id], flight: { mode: "sequence", legs: [
     { mode: "orbit", bodyId, altitude: 140, direction: 1, timeout: 600 }, { mode: "capture", bodyId, timeout: 3600 }] } }] };
   const warning = S.validateCommands(w, "a", command, { assess: false }).warnings.find(x => x.code === "CAPTURE_PROGRESS_RESET");
+  assert.equal(warning.dropsCaptureEligibility, true);
   assert.deepEqual([warning.task, warning.work, warning.excavation, warning.excavationStatus, warning.coupling, warning.couplingStatus],
     ["cancelled", "paused-until-new-task-active", R.excavationDwell, "retained", 10, "reset"]);
   assert.match(warning.message, /coupling is reset/);
@@ -403,6 +412,7 @@ test("departing with authenticated module-bound cargo ends the site task without
   const command = { groups: [{ shipIds: [ship.id], flight: { mode: "escape", heading: 0 } }] };
   const warnings = S.validateCommands(w, "a", command, { assess: false }).warnings;
   assert.ok(!warnings.some(r => r.code === "CAPTURE_PROGRESS_RESET"));
+  assert.ok(!warnings.some(r => r.dropsCaptureEligibility));
   const warning = warnings.find(r => r.code === "CAPTURE_TASK_ENDED_WITH_CARGO");
   assert.equal(warning.cargoStatus, "retained-aboard");
   assert.equal(warning.couplingStatus, "complete");

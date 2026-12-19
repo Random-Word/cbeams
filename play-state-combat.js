@@ -1279,14 +1279,15 @@ function sensingDiagnostics(view, ship) {
       const owners = Object.fromEntries(["mode", "targetId", "active", "heading", "width", "schedule"]
         .map(field => [field, ctx.pick(deps.Commands.moduleOwner(ship, module, field, null, view.time) || {}, ["kind", "id", "at"])]));
       const cue = cues.get(a.moduleId);
-      if (cue) return { shipId: ship.id, mode: a.mode, activity: a.status, owners, ...cue };
+      const control = ctx.sensorControl(view, ship, a);
+      if (cue) return { shipId: ship.id, mode: a.mode, activity: a.status, owners, control, ...cue };
       const latest = view.contacts.filter(c => ctx.receiverHoldsContact(view, ship, c) &&
         ctx.finite(c.deliveredAt) && c.deliveredAt <= view.time && ctx.finite(ctx.measurementEpoch(c)) && ctx.measurementEpoch(c) <= view.time &&
         (c.sensorSourceId ?? c.sourceId ?? c.origin?.observerId) === ship.id &&
         ((c.measurement?.sensorModuleIds ?? c.sensorModuleIds)?.includes(module.id) || c.exposureId?.startsWith(`${module.id}:`)))
         .sort((a, b) => ctx.measurementEpoch(b) - ctx.measurementEpoch(a))[0];
       return { shipId: ship.id, moduleId: module.id, ...(a.groupId ? { groupId: a.groupId } : {}),
-        mode: a.mode, activity: a.status, status: a.status, owners, cue: a.cue ?? null,
+        mode: a.mode, activity: a.status, status: a.status, owners, control, cue: a.cue ?? null,
         ...ctx.pick(a, ["cueStatus", "effectiveWriter"]),
         aperture: { headingRad: ctx.finite(a.heading) ? +a.heading.toPrecision(6) : null, widthRad: a.width,
           active: a.status === "active", schedule: settings.schedule ? ctx.pick(settings.schedule, ["period", "duty", "phase"]) : null,
